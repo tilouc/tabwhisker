@@ -22,6 +22,14 @@ export interface RunState {
   error: string | null;
 }
 
+export interface RunResult {
+  text: string;
+  reasoning: string;
+  usage: Usage | null;
+  price: Price | null;
+  model: string;
+}
+
 const EMPTY: RunState = {
   status: 'idle',
   reasoning: '',
@@ -36,14 +44,16 @@ export interface StartOptions {
   turns: Turn[];
   settings: Settings;
   keys: Keys;
-  /** called once with the finished answer, if it finished at all. */
-  onFinish?(text: string): void;
+  /** called once with the finished result, if any text arrived without error. */
+  onFinish?(result: RunResult): void;
 }
 
 export interface Run extends RunState {
   start(options: StartOptions): Promise<void>;
   stop(): void;
   reset(): void;
+  /** clears the live stream text/reasoning while keeping the last usage/price readout. */
+  clearLive(): void;
 }
 
 export function useRun(): Run {
@@ -52,15 +62,25 @@ export function useRun(): Run {
   const frame = useRef<number | null>(null);
   const abort = useRef<AbortController | null>(null);
   const live = useRef(true);
+  // monotonic token prevents an unwinding/aborted stream from clobbering a newer run.
+  const runId = useRef(0);
 
   useEffect(
     () => () => {
       live.current = false;
+      runId.current += 1;
       abort.current?.abort();
       if (frame.current !== null) cancelAnimationFrame(frame.current);
     },
     [],
   );
+
+  const cancelFrame = useCallback(() => {
+    if (frame.current !== null) {
+      cancelAnimationFrame(frame.current);
+      frame.current = null;
+    }
+  }, []);
 
   const flush = useCallback(() => {
     frame.current = null;
@@ -75,29 +95,52 @@ export function useRun(): Run {
   }, [flush]);
 
   const stop = useCallback(() => {
+    runId.current += 1;
+    cancelFrame();
     abort.current?.abort();
     abort.current = null;
-  }, []);
+    setState((current) => (current.status === 'running' ? { ...current, status: 'done' } : current));
+  }, [cancelFrame]);
 
   const reset = useCallback(() => {
-    stop();
+    runId.current += 1;
+    cancelFrame();
+    abort.current?.abort();
+    abort.current = null;
     buffer.current = { reasoning: '', text: '' };
     setState(EMPTY);
-  }, [stop]);
+  }, [cancelFrame]);
+
+  const clearLive = useCallback(() => {
+    cancelFrame();
+    buffer.current = { reasoning: '', text: '' };
+    setState((current) => ({
+      ...current,
+      status: 'idle',
+      reasoning: '',
+      text: '',
+      error: null,
+    }));
+  }, [cancelFrame]);
 
   const start = useCallback(
     async ({ system, turns, settings, keys, onFinish }: StartOptions) => {
-      stop();
+      const id = (runId.current += 1);
+      cancelFrame();
+      abort.current?.abort();
       const controller = new AbortController();
       abort.current = controller;
       buffer.current = { reasoning: '', text: '' };
 
       const provider = settings.provider;
       const model = modelFor(settings.models, provider);
+      const price = findPrice(provider, model);
+      let usage: Usage | null = null;
+
       setState({
         ...EMPTY,
         status: 'running',
-        price: findPrice(provider, model),
+        price,
       });
 
       const stream = runStream({
@@ -113,7 +156,7 @@ export function useRun(): Run {
 
       let failed = false;
       for await (const event of stream) {
-        if (!live.current) return;
+        if (!live.current || runId.current !== id) return;
         switch (event.type) {
           case 'reasoning':
             buffer.current.reasoning += event.text;
@@ -124,6 +167,7 @@ export function useRun(): Run {
             schedule();
             break;
           case 'usage':
+            usage = event.usage;
             setState((current) => ({ ...current, usage: event.usage }));
             break;
           case 'error':
@@ -135,22 +179,21 @@ export function useRun(): Run {
         }
       }
 
-      if (!live.current) return;
-      if (frame.current !== null) {
-        cancelAnimationFrame(frame.current);
-        frame.current = null;
-      }
+      if (!live.current || runId.current !== id) return;
+      cancelFrame();
       const { reasoning, text } = buffer.current;
       setState((current) =>
         failed || current.status === 'error'
           ? { ...current, reasoning, text }
           : { ...current, reasoning, text, status: 'done' },
       );
-      if (!failed && text.trim()) onFinish?.(text);
-      abort.current = null;
+      if (abort.current === controller) abort.current = null;
+      if (!failed && text.trim()) {
+        onFinish?.({ text, reasoning, usage, price, model });
+      }
     },
-    [schedule, stop],
+    [cancelFrame, schedule],
   );
 
-  return { ...state, start, stop, reset };
+  return { ...state, start, stop, reset, clearLive };
 }

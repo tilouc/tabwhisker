@@ -2,7 +2,7 @@
 // rendered: katex for the maths, highlight.js for the code, and a copy button
 // on every block, because copying the code is the whole point of a code answer.
 
-import { memo, useCallback, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeKatex from 'rehype-katex';
 import remarkGfm from 'remark-gfm';
@@ -11,7 +11,15 @@ import { rehypeHighlightLite } from './highlight';
 
 function CodeBlock({ children }: { children: ReactNode }): JSX.Element {
   const ref = useRef<HTMLPreElement>(null);
+  const timerRef = useRef<number | null>(null);
   const [copied, setCopied] = useState(false);
+
+  useEffect(
+    () => () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    },
+    [],
+  );
 
   const copy = useCallback(() => {
     const text = ref.current?.textContent ?? '';
@@ -19,7 +27,8 @@ function CodeBlock({ children }: { children: ReactNode }): JSX.Element {
     void navigator.clipboard.writeText(text).then(
       () => {
         setCopied(true);
-        setTimeout(() => setCopied(false), 1400);
+        if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+        timerRef.current = window.setTimeout(() => setCopied(false), 1400);
       },
       () => setCopied(false),
     );
@@ -27,14 +36,21 @@ function CodeBlock({ children }: { children: ReactNode }): JSX.Element {
 
   return (
     <div className="group relative my-2">
-      <pre ref={ref} className="tw-pre">
+      <pre
+        ref={ref}
+        className="m-0 overflow-x-auto rounded-lg border border-border bg-canvas px-3 py-2.5 font-mono text-[11.5px] leading-relaxed text-foreground"
+      >
         {children}
       </pre>
       <button
         type="button"
         onClick={copy}
-        className="tw-copy"
-        aria-label={copied ? 'copied' : 'copy this code'}
+        className={`absolute top-1.5 right-1.5 cursor-pointer rounded-md border px-2 py-0.5 text-[10.5px] leading-tight transition-all duration-150 focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft ${
+          copied
+            ? 'border-success bg-success-soft text-success-foreground opacity-100'
+            : 'border-border bg-surface/95 text-muted opacity-0 hover:border-border-strong hover:text-foreground group-hover:opacity-100'
+        }`}
+        aria-label={copied ? 'copied to clipboard' : 'copy this code'}
       >
         {copied ? 'copied' : 'copy'}
       </button>
@@ -44,7 +60,7 @@ function CodeBlock({ children }: { children: ReactNode }): JSX.Element {
 
 function Markdown({ children }: { children: string }): JSX.Element {
   return (
-    <div className="tw-prose">
+    <div className="tw-prose text-foreground">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex, rehypeHighlightLite]}

@@ -127,9 +127,13 @@ export async function* streamOpenai(request: Request): AsyncGenerator<StreamEven
 }
 
 /** retrieving the model validates key and id in one free call. */
-export async function verifyOpenai(model: string, apiKey: string): Promise<void> {
-  const response = await fetch(`${OPENAI_BASE}/models/${encodeURIComponent(model.trim())}`, {
-    headers: { authorization: `Bearer ${apiKey}` },
-  });
+export async function verifyOpenai(
+  model: string,
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  const init: RequestInit = { headers: { authorization: `Bearer ${apiKey}` } };
+  if (signal) init.signal = signal;
+  const response = await fetch(`${OPENAI_BASE}/models/${encodeURIComponent(model.trim())}`, init);
   if (!response.ok) throw new Error(describeHttpError(response.status, await response.text()));
 }

@@ -167,41 +167,37 @@ try {
     `${Math.round(opened.width)}×${Math.round(opened.height)}`,
   );
 
-  const header = await frame.$eval('.tw-name', (node) => node.textContent);
-  const tabs = await frame.$$eval('.tw-tabbtn', (nodes) => nodes.map((n) => n.textContent.trim()));
+  const header = await frame.$eval('[data-brand-name]', (node) => node.textContent);
+  const tabs = await frame.$$eval('[role="tab"]', (nodes) => nodes.map((n) => n.textContent.trim()));
   check('title bar reads tabwhisker', header === 'tabwhisker', header);
   check('three tabs, all lowercase', tabs.length === 3, JSON.stringify(tabs));
 
-  const warned = await frame.$eval('.tw-note-bad', (n) => n.textContent.trim()).catch(() => '');
+  const warned = await frame.$eval('[role="alert"]', (n) => n.textContent.trim()).catch(() => '');
   check('a new user is told there is no key yet', warned.includes('no api key'), warned);
   say(`  screenshot: ${await shot('01-solve-empty')}`);
 
   // ------------------------------------------------------------- settings
   say('\nsettings');
   const clickTab = async (name) => {
-    await frame.$$eval(
-      '.tw-tabbtn',
-      (nodes, wanted) => nodes.find((n) => n.textContent.trim().startsWith(wanted))?.click(),
-      name,
-    );
+    await frame.$eval(`[data-tab="${name}"]`, (node) => node.click());
     await pause(350);
   };
   await clickTab('settings');
 
-  const modelField = '.tw-settings .tw-input';
+  const modelField = '[data-model-input]';
   const defaultModel = await frame.$eval(modelField, (node) => node.value);
   check('anthropic is the default provider', defaultModel === 'claude-opus-5-5', defaultModel);
 
   const effortForAnthropic = await frame.evaluate(() =>
-    [...document.querySelectorAll('.tw-label')].some((n) => n.textContent.includes('reasoning effort')),
+    [...document.querySelectorAll('legend')].some((n) => n.textContent.includes('reasoning effort')),
   );
   check('the effort dial is shown for anthropic', effortForAnthropic);
   say(`  screenshot: ${await shot('02-settings')}`);
 
-  await frame.$$eval('.tw-seg', (nodes) => nodes.find((n) => n.textContent.includes('openai'))?.click());
+  await frame.$eval('[data-provider="openai"]', (node) => node.click());
   await pause(350);
   const effortForOpenai = await frame.evaluate(() =>
-    [...document.querySelectorAll('.tw-label')].some((n) => n.textContent.includes('reasoning effort')),
+    [...document.querySelectorAll('legend')].some((n) => n.textContent.includes('reasoning effort')),
   );
   const openaiModel = await frame.$eval(modelField, (node) => node.value);
   check('and hidden for a provider without one', !effortForOpenai);
@@ -215,7 +211,7 @@ try {
   });
   await frame.type(modelField, 'some-unreleased-model');
   await pause(300);
-  const hint = await frame.$$eval('.tw-settings .tw-hint', (nodes) =>
+  const hint = await frame.$$eval('[data-settings] p', (nodes) =>
     nodes.map((n) => n.textContent).join(' | '),
   );
   check('an unknown model id says no cost will be shown', hint.includes('no cost will be shown'));
@@ -226,14 +222,14 @@ try {
     node.dispatchEvent(new Event('input', { bubbles: true }));
   });
   await frame.type(modelField, 'gpt-6.2-sol');
-  await frame.$$eval('.tw-seg', (nodes) => nodes.find((n) => n.textContent.includes('anthropic'))?.click());
+  await frame.$eval('[data-provider="anthropic"]', (node) => node.click());
   await pause(300);
 
   // accent
   const accentBefore = await frame.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--tw-accent').trim(),
   );
-  await frame.$$eval('.tw-swatch', (nodes) => nodes[2]?.click());
+  await frame.$$eval('[data-swatch]', (nodes) => nodes[2]?.click());
   await pause(350);
   const accentAfter = await frame.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--tw-accent').trim(),
@@ -249,7 +245,7 @@ try {
   check('and picks a legible ink for it', ink === '#0b0b0e', `amber -> ${ink}`);
   say(`  screenshot: ${await shot('03-settings-amber')}`);
 
-  await frame.$$eval('.tw-swatch', (nodes) => nodes[0]?.click());
+  await frame.$$eval('[data-swatch]', (nodes) => nodes[0]?.click());
   await pause(300);
 
   // settings must survive a reload
@@ -264,21 +260,19 @@ try {
   // wider than the 1568px cap, so the downscale has something to do.
   await page.setViewport({ width: 1900, height: 1000 });
   await pause(400);
-  await frame.$$eval('.tw-btn', (nodes) =>
-    nodes.find((n) => n.textContent.trim() === 'screenshot')?.click(),
-  );
+  await frame.$eval('[data-action="screenshot"]', (node) => node.click());
   await pause(2500);
 
-  const shotCount = await frame.$$eval('.tw-shot', (nodes) => nodes.length);
+  const shotCount = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
   check('a capture lands in the strip', shotCount === 1, `${shotCount} thumbnail(s)`);
 
   const picture = await frame
-    .$eval('.tw-shot-open img', (node) => node.src)
+    .$eval('[data-shot-open] img', (node) => node.src)
     .catch(() => '');
   check('it is a downscaled jpeg, not the raw png', picture.startsWith('data:image/jpeg'), picture.slice(0, 24));
 
   const measured = await frame.evaluate(async () => {
-    const img = document.querySelector('.tw-shot-open img');
+    const img = document.querySelector('[data-shot-open] img');
     const bitmap = await createImageBitmap(await (await fetch(img.src)).blob());
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const context = canvas.getContext('2d');
@@ -311,14 +305,12 @@ try {
 
   const fiveShots = await (async () => {
     for (let i = 0; i < 5; i += 1) {
-      await frame.$$eval('.tw-btn', (nodes) =>
-        nodes.find((n) => n.textContent.trim() === 'screenshot')?.click(),
-      );
+      await frame.$eval('[data-action="screenshot"]', (node) => node.click());
       await pause(1200);
     }
-    return frame.$$eval('.tw-shot', (nodes) => nodes.length);
+    return frame.$$eval('[data-shot]', (nodes) => nodes.length);
   })();
-  const limitNote = await frame.$$eval('.tw-note-bad', (nodes) =>
+  const limitNote = await frame.$$eval('[role="alert"]', (nodes) =>
     nodes.map((n) => n.textContent.trim()).join(' | '),
   );
   check('the strip stops at five', fiveShots === 5, `${fiveShots} thumbnails`);
@@ -326,9 +318,9 @@ try {
   say(`  screenshot: ${await shot('05-five-shots')}`);
 
   // removing one
-  await frame.$$eval('.tw-shot-remove', (nodes) => nodes[0]?.click());
+  await frame.$$eval('[data-shot-remove]', (nodes) => nodes[0]?.click());
   await pause(300);
-  const afterRemove = await frame.$$eval('.tw-shot', (nodes) => nodes.length);
+  const afterRemove = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
   check('one can be removed', afterRemove === 4, `${afterRemove} left`);
 
   // ------------------------------------------------------- answer rendering
@@ -364,7 +356,7 @@ try {
   await clickTab('chat');
   await pause(300);
   const rendered = await frame.evaluate(async (markdown) => {
-    const area = document.querySelector('.tw-textarea');
+    const area = document.querySelector('[data-chat-input]');
     const setter = Object.getOwnPropertyDescriptor(
       window.HTMLTextAreaElement.prototype,
       'value',
@@ -380,7 +372,7 @@ try {
   say('\nmoving and resizing');
   const boxBefore = await windowBox();
 
-  const bar = await frame.$eval('.tw-titlebar', (node) => {
+  const bar = await frame.$eval('[data-titlebar]', (node) => {
     const rect = node.getBoundingClientRect();
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
   });
@@ -423,7 +415,7 @@ try {
   );
 
   // resize from the corner
-  const corner = await frame.$eval('.tw-resize', (node) => {
+  const corner = await frame.$eval('[data-resize]', (node) => {
     const rect = node.getBoundingClientRect();
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
   });
@@ -447,7 +439,7 @@ try {
 
   // ---------------------------------------------------------------- opacity
   say('\nopacity');
-  await frame.$eval('.tw-opacity input', (node) => {
+  await frame.$eval('[data-opacity-control] input', (node) => {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
     setter.call(node, '0.35');
     node.dispatchEvent(new Event('input', { bubbles: true }));
@@ -460,7 +452,7 @@ try {
   check('the slider makes the window translucent and sticks', storedOpacity === 0.35, String(storedOpacity));
   say(`  screenshot: ${await shot('08-translucent')}`);
 
-  await frame.$eval('.tw-opacity input', (node) => {
+  await frame.$eval('[data-opacity-control] input', (node) => {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
     setter.call(node, '1');
     node.dispatchEvent(new Event('input', { bubbles: true }));
@@ -470,7 +462,7 @@ try {
 
   // ----------------------------------------------------------------- hiding
   say('\nhiding and coming back');
-  await frame.$eval('.tw-close', (node) => node.click());
+  await frame.$eval('[data-close]', (node) => node.click());
   await pause(600);
   const hiddenNow = await page.evaluate(() => {
     const host = document.getElementById('tabwhisker-host');

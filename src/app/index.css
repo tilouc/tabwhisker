@@ -2,609 +2,117 @@
 @import 'katex/dist/katex.min.css';
 @import 'highlight.js/styles/github-dark.css';
 
-/* the ui palette. the accent properties are rewritten at runtime from the
-   accent setting, so everything below follows along. */
-@theme {
-  --color-shell: #0b0b0e;
-  --color-panel: #141418;
-  --color-raise: #1b1b21;
-  --color-edge: #2a2a32;
-  --color-bar: #123c48;
-  --color-bar-soft: #1c4d5d;
-  --color-ink: #e4e4e7;
-  --color-ink-dim: #a1a1aa;
-}
-
+/* semantic design tokens backed by css variables.
+   the --tw-accent* variables are rewritten live from settings.tsx. */
 :root {
+  --tw-canvas: #09090c;
+  --tw-surface: #111115;
+  --tw-elevated: #18181f;
+  --tw-elevated-hover: #21212a;
+  --tw-border: #272731;
+  --tw-border-strong: #3c3c4a;
+
+  /* matched directly to the logo's deep ocean teal browser tab rail (#024552) */
+  --tw-header: #024552;
+  --tw-header-subtle: #0c5563;
+  --tw-header-border: #012e37;
+  --tw-header-ink: #f1f8fa;
+  --tw-header-muted: #c2dce3;
+
+  /* high-contrast zinc ink hierarchy (all >= 5.3:1 on surface/elevated) */
+  --tw-foreground: #ececf0;
+  --tw-muted: #a6a6b2;
+  --tw-subtle: #8f8f9c;
+
+  /* dynamic accent (runtime overridden by accentTokens) */
   --tw-accent: #dd2f7f;
   --tw-accent-hover: #e3588f;
   --tw-accent-soft: #dd2f7f38;
   --tw-accent-ink: #ffffff;
+
+  /* semantic status tones */
+  --tw-destructive: #e0564f;
+  --tw-destructive-ink: #f7c7c4;
+  --tw-destructive-soft: #e0564f1f;
+  --tw-success: #4fb477;
+  --tw-success-ink: #bce8cd;
+  --tw-success-soft: #4fb4771f;
+
   color-scheme: dark;
 }
 
-html,
-body,
-#root {
-  height: 100%;
+@theme inline {
+  --color-canvas: var(--tw-canvas);
+  --color-surface: var(--tw-surface);
+  --color-elevated: var(--tw-elevated);
+  --color-elevated-hover: var(--tw-elevated-hover);
+  --color-border: var(--tw-border);
+  --color-border-strong: var(--tw-border-strong);
+
+  --color-header: var(--tw-header);
+  --color-header-subtle: var(--tw-header-subtle);
+  --color-header-border: var(--tw-header-border);
+  --color-header-ink: var(--tw-header-ink);
+  --color-header-muted: var(--tw-header-muted);
+
+  --color-foreground: var(--tw-foreground);
+  --color-muted: var(--tw-muted);
+  --color-subtle: var(--tw-subtle);
+
+  --color-accent: var(--tw-accent);
+  --color-accent-hover: var(--tw-accent-hover);
+  --color-accent-soft: var(--tw-accent-soft);
+  --color-accent-foreground: var(--tw-accent-ink);
+
+  --color-destructive: var(--tw-destructive);
+  --color-destructive-foreground: var(--tw-destructive-ink);
+  --color-destructive-soft: var(--tw-destructive-soft);
+
+  --color-success: var(--tw-success);
+  --color-success-foreground: var(--tw-success-ink);
+  --color-success-soft: var(--tw-success-soft);
 }
 
-.tw-body {
-  margin: 0;
-}
-
-body {
-  background: var(--color-panel);
-  color: var(--color-ink);
-  font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-  font-size: 13px;
-  line-height: 1.5;
-  overflow: hidden;
-  /* the interface is lowercase on purpose; replies are not, so this is scoped
-     to the chrome and undone for answer text below. */
-  text-transform: lowercase;
-}
-
-::selection {
-  background: var(--tw-accent-soft);
-}
-
-/* ------------------------------------------------------------------ shell */
-
-.tw-shell {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  background: var(--color-panel);
-}
-
-.tw-titlebar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 8px;
-  background: var(--color-bar);
-  border-bottom: 1px solid #0d2c35;
-  cursor: grab;
-  user-select: none;
-  flex: none;
-}
-
-.tw-titlebar:active {
-  cursor: grabbing;
-}
-
-.tw-chip {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: #ffffff;
-  overflow: hidden;
-  flex: none;
-}
-
-/* the cropped icon, not the wide logo: the cat has to read at 22px. */
-.tw-chip img {
-  width: 24px;
-  height: 24px;
-  display: block;
-}
-
-.tw-name {
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: #eaf4f7;
-}
-
-.tw-opacity {
-  margin-left: auto;
-  display: flex;
-  align-items: center;
-}
-
-.tw-opacity input {
-  width: 72px;
-  accent-color: var(--tw-accent);
-  cursor: pointer;
-}
-
-.tw-close {
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  border: 0;
-  background: transparent;
-  color: #cfe4ea;
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.tw-close:hover {
-  background: #ffffff1f;
-  color: #ffffff;
-}
-
-/* ------------------------------------------------------------------- tabs */
-
-.tw-tabs {
-  display: flex;
-  gap: 2px;
-  padding: 4px 6px 0;
-  background: var(--color-bar-soft);
-  flex: none;
-}
-
-.tw-tabbtn {
-  position: relative;
-  border: 0;
-  border-radius: 7px 7px 0 0;
-  padding: 5px 12px;
-  background: transparent;
-  color: #bcd6dd;
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.tw-tabbtn:hover {
-  background: #ffffff14;
-}
-
-.tw-tabbtn-on {
-  background: var(--color-panel);
-  color: var(--color-ink);
-  box-shadow: inset 0 2px 0 var(--tw-accent);
-}
-
-.tw-dot {
-  display: inline-block;
-  width: 6px;
-  height: 6px;
-  margin-left: 5px;
-  border-radius: 50%;
-  background: var(--tw-accent);
-  vertical-align: middle;
-}
-
-.tw-main {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.tw-pane {
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.tw-pane[hidden] {
-  display: none;
-}
-
-.tw-tab {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 8px;
-  flex: 1;
-  min-height: 0;
-}
-
-.tw-settings {
-  overflow-y: auto;
-}
-
-/* --------------------------------------------------------------- controls */
-
-.tw-controls {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  flex: none;
-}
-
-.tw-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.tw-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--color-edge);
-  border-radius: 7px;
-  padding: 5px 11px;
-  background: var(--color-raise);
-  color: var(--color-ink);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.tw-btn:hover:not(:disabled) {
-  border-color: #3a3a45;
-  background: #22222a;
-}
-
-.tw-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.tw-btn-accent {
-  background: var(--tw-accent);
-  border-color: var(--tw-accent);
-  color: var(--tw-accent-ink);
-  font-weight: 600;
-}
-
-.tw-btn-accent:hover:not(:disabled) {
-  background: var(--tw-accent-hover);
-  border-color: var(--tw-accent-hover);
-}
-
-.tw-btn-quiet {
-  background: transparent;
-  color: var(--color-ink-dim);
-}
-
-.tw-inline-btn {
-  border: 0;
-  background: none;
-  padding: 0;
-  color: var(--tw-accent);
-  font: inherit;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.tw-link {
-  color: var(--tw-accent);
-  font-size: 12px;
-}
-
-.tw-input {
-  width: 100%;
-  box-sizing: border-box;
-  border: 1px solid var(--color-edge);
-  border-radius: 7px;
-  padding: 6px 8px;
-  background: var(--color-shell);
-  color: var(--color-ink);
-  font: inherit;
-  font-size: 12px;
-}
-
-.tw-input:focus {
-  outline: none;
-  border-color: var(--tw-accent);
-  box-shadow: 0 0 0 2px var(--tw-accent-soft);
-}
-
-.tw-textarea {
-  resize: none;
-  line-height: 1.45;
-}
-
-.tw-label {
-  display: block;
-  color: var(--color-ink-dim);
-  font-size: 11px;
-  letter-spacing: 0.03em;
-}
-
-.tw-hint {
-  display: block;
-  color: #71717a;
-  font-size: 11px;
-}
-
-.tw-fineprint {
-  margin: 4px 0 0;
-  color: #71717a;
-  font-size: 11px;
-}
-
-.tw-segment {
-  display: flex;
-  gap: 3px;
-  flex-wrap: wrap;
-}
-
-.tw-seg {
-  border: 1px solid var(--color-edge);
-  border-radius: 7px;
-  padding: 4px 9px;
-  background: var(--color-raise);
-  color: var(--color-ink-dim);
-  font: inherit;
-  font-size: 11px;
-  cursor: pointer;
-}
-
-.tw-seg-on {
-  border-color: var(--tw-accent);
-  background: var(--tw-accent-soft);
-  color: var(--color-ink);
-}
-
-.tw-accents {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.tw-swatch {
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  border: 2px solid transparent;
-  cursor: pointer;
-  padding: 0;
-}
-
-.tw-swatch-on {
-  border-color: var(--color-ink);
-  box-shadow: 0 0 0 2px var(--color-panel) inset;
-}
-
-.tw-colour {
-  width: 28px;
-  height: 24px;
-  padding: 0;
-  border: 1px solid var(--color-edge);
-  border-radius: 6px;
-  background: var(--color-raise);
-  cursor: pointer;
-}
-
-/* ------------------------------------------------------------ screenshots */
-
-.tw-shots {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  flex-wrap: wrap;
-  flex: none;
-}
-
-.tw-shot {
-  position: relative;
-  width: 62px;
-  height: 42px;
-  border-radius: 6px;
-  overflow: hidden;
-  border: 1px solid var(--color-edge);
-}
-
-.tw-shot-open {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  padding: 0;
-  background: var(--color-shell);
-  cursor: zoom-in;
-}
-
-.tw-shot-open img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: top left;
-}
-
-.tw-shot-remove {
-  position: absolute;
-  top: 1px;
-  right: 1px;
-  width: 15px;
-  height: 15px;
-  border: 0;
-  border-radius: 4px;
-  background: #000000b0;
-  color: #ffffff;
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.tw-shot-index {
-  position: absolute;
-  left: 2px;
-  bottom: 1px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: #000000b0;
-  font-size: 10px;
-}
-
-.tw-shot-count {
-  color: #71717a;
-  font-size: 11px;
-}
-
-.tw-preview {
-  position: fixed;
-  inset: 0;
-  z-index: 50;
-  display: grid;
-  place-items: center;
-  padding: 12px;
-  background: #000000d9;
-  cursor: zoom-out;
-}
-
-.tw-preview img {
-  max-width: 100%;
-  max-height: 100%;
-  border-radius: 6px;
-}
-
-/* ----------------------------------------------------------------- answer */
-
-.tw-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.tw-empty {
-  padding: 18px 10px;
-  color: #71717a;
-  text-align: center;
-  font-size: 12px;
-}
-
-.tw-waiting {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 8px 2px;
-  color: var(--color-ink-dim);
-  font-size: 12px;
-}
-
-.tw-spinner {
-  width: 11px;
-  height: 11px;
-  border: 2px solid var(--tw-accent);
-  border-right-color: transparent;
-  border-radius: 50%;
-  display: inline-block;
-  animation: tw-spin 0.7s linear infinite;
-}
-
-@keyframes tw-spin {
-  to {
-    transform: rotate(360deg);
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+
+  ::selection {
+    background: var(--tw-accent-soft);
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--tw-border-strong) transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 7px;
+    height: 7px;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: var(--tw-border-strong);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .tw-spinner {
-    animation-duration: 2s;
-  }
-}
-
-.tw-thinking {
-  margin-bottom: 8px;
-  border-left: 2px solid var(--color-edge);
-  padding-left: 8px;
-  color: #8b8b95;
-  font-size: 11.5px;
-}
-
-.tw-thinking summary {
-  cursor: pointer;
-  color: var(--color-ink-dim);
-}
-
-.tw-thinking p {
-  margin: 4px 0 0;
-  white-space: pre-wrap;
-}
-
-.tw-said {
-  padding: 6px 0;
-  border-bottom: 1px solid #1f1f26;
-}
-
-.tw-said:last-child {
-  border-bottom: 0;
-}
-
-.tw-said-user {
-  color: var(--color-ink-dim);
-}
-
-.tw-said-user p {
-  margin: 0;
-  white-space: pre-wrap;
-}
-
-.tw-said-shots {
-  display: flex;
-  gap: 4px;
-  margin-bottom: 4px;
-}
-
-.tw-said-shots img {
-  width: 54px;
-  height: 36px;
-  object-fit: cover;
-  object-position: top left;
-  border-radius: 5px;
-  border: 1px solid var(--color-edge);
-}
-
-.tw-composer {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  flex: none;
-}
-
-.tw-footer-actions {
-  display: flex;
-  justify-content: flex-end;
-  flex: none;
-}
-
-.tw-usage {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  color: #71717a;
-  font-size: 11px;
-  flex: none;
-}
-
-.tw-usage-model {
-  margin-left: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 45%;
-}
-
-.tw-note {
-  border: 1px solid var(--color-edge);
-  border-left: 2px solid var(--tw-accent);
-  border-radius: 6px;
-  padding: 6px 8px;
-  background: var(--color-raise);
-  font-size: 12px;
-  flex: none;
-}
-
-.tw-note-bad {
-  border-left-color: #e0564f;
-  color: #f3b9b6;
-}
-
-.tw-note-good {
-  border-left-color: #4fb477;
-  color: #b4e3c6;
-}
-
-/* --------------------------------------------------------------- markdown */
-
-/* model output keeps its own capitalisation — the lowercase rule is for our
-   own interface text only. */
+/* markdown answer typography — preserves original model casing and formatting */
 .tw-prose {
-  text-transform: none;
+  overflow-wrap: anywhere;
   word-break: break-word;
 }
 
@@ -613,7 +121,7 @@ body {
 .tw-prose ol,
 .tw-prose blockquote,
 .tw-prose table {
-  margin: 0 0 8px;
+  margin: 0 0 0.55rem;
 }
 
 .tw-prose > :last-child {
@@ -622,86 +130,73 @@ body {
 
 .tw-prose ul,
 .tw-prose ol {
-  padding-left: 18px;
+  padding-left: 1.15rem;
+}
+
+.tw-prose ul {
+  list-style: disc;
+}
+
+.tw-prose ol {
+  list-style: decimal;
 }
 
 .tw-prose li {
-  margin: 2px 0;
+  margin: 0.15rem 0;
 }
 
 .tw-prose h1,
 .tw-prose h2,
 .tw-prose h3 {
-  margin: 10px 0 5px;
+  margin: 0.65rem 0 0.35rem;
   font-size: 13px;
   font-weight: 600;
+  color: var(--tw-foreground);
 }
 
 .tw-prose a {
   color: var(--tw-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 
 .tw-prose blockquote {
-  border-left: 2px solid var(--color-edge);
-  padding-left: 8px;
-  color: var(--color-ink-dim);
+  border-left: 2px solid var(--tw-border-strong);
+  padding-left: 0.6rem;
+  color: var(--tw-muted);
 }
 
 .tw-prose code {
-  background: #000000;
+  background: var(--tw-canvas);
+  border: 1px solid var(--tw-border);
   border-radius: 4px;
-  padding: 1px 4px;
+  padding: 0.05rem 0.3rem;
   font-family: ui-monospace, 'SF Mono', 'Cascadia Code', monospace;
   font-size: 11.5px;
 }
 
-.tw-pre {
-  margin: 0;
-  overflow-x: auto;
-  border: 1px solid var(--color-edge);
-  border-radius: 8px;
-  padding: 9px 10px;
-  background: var(--color-shell);
-  font-family: ui-monospace, 'SF Mono', 'Cascadia Code', monospace;
-  font-size: 11.5px;
-  line-height: 1.5;
-}
-
-.tw-pre code {
-  background: none;
+.tw-prose pre code {
+  background: transparent;
+  border: 0;
   padding: 0;
 }
 
-.tw-copy {
-  position: absolute;
-  top: 5px;
-  right: 5px;
-  border: 1px solid var(--color-edge);
-  border-radius: 5px;
-  padding: 2px 7px;
-  background: #16161c;
-  color: var(--color-ink-dim);
-  font: inherit;
-  font-size: 10.5px;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 0.12s;
-}
-
-.group:hover .tw-copy,
-.tw-copy:focus-visible {
-  opacity: 1;
-}
-
 .tw-prose table {
+  width: 100%;
   border-collapse: collapse;
   font-size: 11.5px;
 }
 
 .tw-prose th,
 .tw-prose td {
-  border: 1px solid var(--color-edge);
-  padding: 3px 6px;
+  border: 1px solid var(--tw-border);
+  padding: 0.25rem 0.45rem;
+  text-align: left;
+}
+
+.tw-prose th {
+  background: var(--tw-elevated);
+  font-weight: 600;
 }
 
 .katex {
@@ -709,47 +204,19 @@ body {
 }
 
 .katex-display {
-  margin: 8px 0;
+  margin: 0.5rem 0;
   overflow-x: auto;
   overflow-y: hidden;
 }
 
-/* --------------------------------------------------------------- resizing */
-
-.tw-resize {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 16px;
-  height: 16px;
-  cursor: nwse-resize;
+/* subtle diagonal corner resize grip */
+.tw-resize-grip {
   background: linear-gradient(
     135deg,
     transparent 0 50%,
-    var(--color-edge) 50% 62%,
-    transparent 62% 74%,
-    var(--color-edge) 74% 86%,
-    transparent 86%
+    var(--tw-border-strong) 50% 60%,
+    transparent 60% 74%,
+    var(--tw-border-strong) 74% 84%,
+    transparent 84%
   );
-}
-
-/* ------------------------------------------------------------- scrollbars */
-
-* {
-  scrollbar-width: thin;
-  scrollbar-color: #35353f transparent;
-}
-
-::-webkit-scrollbar {
-  width: 9px;
-  height: 9px;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #35353f;
-  border-radius: 5px;
-}
-
-::-webkit-scrollbar-track {
-  background: transparent;
 }

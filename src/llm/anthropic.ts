@@ -165,7 +165,11 @@ export async function* streamAnthropic(request: Request): AsyncGenerator<StreamE
  * costs no tokens, and a wrong id comes back 404 rather than silently failing
  * on the first real question.
  */
-export async function verifyAnthropic(model: string, apiKey: string): Promise<void> {
+export async function verifyAnthropic(
+  model: string,
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<void> {
   const client = createClient(apiKey);
-  await client.models.retrieve(model.trim());
+  await client.models.retrieve(model.trim(), undefined, signal ? { signal } : undefined);
 }

@@ -144,10 +144,14 @@ export async function* streamGoogle(request: Request): AsyncGenerator<StreamEven
 }
 
 /** a metadata read: free, and it checks the model id as well as the key. */
-export async function verifyGoogle(model: string, apiKey: string): Promise<void> {
+export async function verifyGoogle(
+  model: string,
+  apiKey: string,
+  signal?: AbortSignal,
+): Promise<void> {
   const id = encodeURIComponent(model.trim());
-  const response = await fetch(`${GOOGLE_BASE}/models/${id}`, {
-    headers: { 'x-goog-api-key': apiKey },
-  });
+  const init: RequestInit = { headers: { 'x-goog-api-key': apiKey } };
+  if (signal) init.signal = signal;
+  const response = await fetch(`${GOOGLE_BASE}/models/${id}`, init);
   if (!response.ok) throw new Error(describeHttpError(response.status, await response.text()));
 }

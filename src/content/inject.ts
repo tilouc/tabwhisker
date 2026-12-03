@@ -62,6 +62,7 @@ async function setup(): Promise<void> {
   iframe.src = chrome.runtime.getURL('panel.html');
   iframe.title = 'tabwhisker';
   iframe.allow = 'clipboard-write';
+  const frameOrigin = new URL(iframe.src).origin;
 
   const sheet = document.createElement('div');
   sheet.className = 'sheet';
@@ -72,10 +73,11 @@ async function setup(): Promise<void> {
     .window {
       position: fixed;
       z-index: 2147483647;
-      border-radius: 12px;
+      border-radius: 14px;
+      border: 1.5px solid rgba(2, 69, 82, 0.72);
       overflow: hidden;
-      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
-      background: #141418;
+      box-shadow: 0 22px 54px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(0, 0, 0, 0.65);
+      background: #111115;
       display: none;
       contain: layout paint;
     }
@@ -134,7 +136,7 @@ async function setup(): Promise<void> {
   };
 
   const tellFrame = (message: HostMessage): void => {
-    iframe.contentWindow?.postMessage(message, '*');
+    iframe.contentWindow?.postMessage(message, frameOrigin);
   };
 
   apply(geometry, false);
@@ -207,7 +209,7 @@ async function setup(): Promise<void> {
   // --------------------------------------------------- messages from the ui
 
   window.addEventListener('message', (event: MessageEvent) => {
-    if (event.source !== iframe.contentWindow) return;
+    if (event.source !== iframe.contentWindow || event.origin !== frameOrigin) return;
     const message: unknown = event.data;
     if (!isFrameMessage(message)) return;
 

@@ -1,8 +1,18 @@
-// the solve tab: capture the question, get an answer, debug it if it was
-// wrong, or carry it into chat to dig further.
+// the solve tab: capture the question, get an answer, debug it with a fresh
+// screenshot if it failed, or carry it into chat to dig further.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Empty, Note, Spinner, UsageLine } from '~/app/components/bits';
+import {
+  AnswerSkeleton,
+  Button,
+  Empty,
+  INPUT_CLASSES,
+  Kbd,
+  Note,
+  Spinner,
+  ThinkingDisclosure,
+  UsageLine,
+} from '~/app/components/bits';
 import Markdown from '~/app/components/markdown';
 import { ShotStrip } from '~/app/components/shots';
 import { useRun } from '~/app/state/run';
@@ -37,38 +47,49 @@ export function SolveTab({
   const [mode, setMode] = useState<'solve' | 'debug'>('solve');
   const bodyRef = useRef<HTMLDivElement>(null);
 
-  const options = { replyLanguage: settings.replyLanguage, codeLanguage: settings.codeLanguage };
   const model = modelFor(settings.models, settings.provider);
   const hasAnswer = answer.trim().length > 0;
+  const running = run.status === 'running';
+  const live = Boolean(run.text || run.reasoning);
 
-  // the live answer follows the stream unless the user has scrolled up.
+  // follow the live stream unless the user scrolled up to read.
   useEffect(() => {
     const body = bodyRef.current;
-    if (!body || run.status !== 'running') return;
+    if (!body || !running) return;
     const atBottom = body.scrollHeight - body.scrollTop - body.clientHeight < 120;
     if (atBottom) body.scrollTop = body.scrollHeight;
-  }, [run.text, run.status]);
+  }, [run.text, running]);
+
+  const { start: startRun, reset: resetRun, stop: stopRun } = run;
+  const { clear: clearShots, capture: captureShot, parts: shotParts } = shots;
 
   const solve = useCallback(() => {
     if (!shots.shots.length) return;
     setMode('solve');
     setAnswer('');
     const turns: Turn[] = [
-      { role: 'user', parts: [...shots.parts(), textPart(solveWithNote(note))] },
+      { role: 'user', parts: [...shotParts(), textPart(solveWithNote(note))] },
     ];
-    void run.start({
-      system: solvePrompt(options),
+    void startRun({
+      system: solvePrompt({
+        replyLanguage: settings.replyLanguage,
+        codeLanguage: settings.codeLanguage,
+      }),
       turns,
       settings,
       keys,
-      onFinish: setAnswer,
+      onFinish(result) {
+        setAnswer(result.text);
+        // clear the consumed question shots so a subsequent debug capture never
+        // accidentally re-sends the original question as if it were the error.
+        clearShots();
+      },
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shots, note, settings, keys]);
+  }, [shots.shots.length, shotParts, note, startRun, settings, keys, clearShots]);
 
   /**
-   * debug re-reads the screen after the answer failed, so the new screenshots
-   * are the error and the old answer is the thing being corrected.
+   * debug re-reads the screen after the answer failed, so the newly captured
+   * screenshots show the error and the old answer is what gets corrected.
    */
   const debug = useCallback(() => {
     if (!shots.shots.length || !hasAnswer) return;
@@ -77,87 +98,151 @@ export function SolveTab({
     const turns: Turn[] = [
       { role: 'user', parts: [textPart('Here is the question I showed you.')] },
       { role: 'assistant', parts: [textPart(previous)] },
-      { role: 'user', parts: [...shots.parts(), textPart(DEBUG_INSTRUCTION)] },
+      { role: 'user', parts: [...shotParts(), textPart(DEBUG_INSTRUCTION)] },
     ];
-    void run.start({
-      system: debugPrompt(options),
+    void startRun({
+      system: debugPrompt({
+        replyLanguage: settings.replyLanguage,
+        codeLanguage: settings.codeLanguage,
+      }),
       turns,
       settings,
       keys,
-      onFinish: setAnswer,
+      onFinish(result) {
+        setAnswer(result.text);
+        clearShots();
+      },
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shots, answer, hasAnswer, settings, keys]);
+  }, [shots.shots.length, hasAnswer, answer, shotParts, startRun, settings, keys, clearShots]);
 
   const startOver = useCallback(() => {
-    run.reset();
-    shots.clear();
+    resetRun();
+    clearShots();
     setAnswer('');
     setNote('');
     setMode('solve');
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [resetRun, clearShots]);
 
-  // the keyboard shortcuts arrive here through the shell.
+  // keyboard shortcuts arrive here through the shell.
   useEffect(() => {
     register({
       run(command) {
-        if (command === 'capture') void shots.capture();
+        if (command === 'capture') void captureShot();
         else if (command === 'reset') startOver();
         else if (command === 'solve') {
-          if (hasAnswer && run.status !== 'running') debug();
+          if (hasAnswer && !running) debug();
           else solve();
         }
       },
     });
     return () => register(null);
-  }, [register, shots, startOver, solve, debug, hasAnswer, run.status]);
+  }, [register, captureShot, startOver, solve, debug, hasAnswer, running]);
 
-  const running = run.status === 'running';
-  const live = run.text || run.reasoning;
+  const debugReady = hasAnswer && shots.shots.length > 0;
 
   return (
-    <div className="tw-tab">
-      <div className="tw-controls">
-        <Button tone="plain" onClick={() => void shots.capture()} disabled={shots.busy || running}>
-          {shots.busy ? <Spinner /> : null} screenshot
+    <div className="flex min-h-0 flex-1 flex-col gap-2.5 p-2.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <Button
+          tone="plain"
+          data-action="screenshot"
+          onClick={() => void captureShot()}
+          disabled={shots.busy || running}
+          title={hasAnswer ? 'capture error or feedback to debug (alt+shift+s)' : 'capture tab (alt+shift+s)'}
+        >
+          {shots.busy ? <Spinner /> : null}
+          <span>{hasAnswer ? 'screenshot error' : 'screenshot'}</span>
         </Button>
+
         {hasAnswer ? (
-          <Button tone="accent" onClick={debug} disabled={running || !shots.shots.length}>
+          <Button
+            tone="accent"
+            data-action="debug"
+            onClick={debug}
+            disabled={running || !debugReady}
+            title={debugReady ? 'send error screenshot to fix answer (alt+shift+a)' : 'capture the error or feedback first'}
+          >
             debug
           </Button>
         ) : (
-          <Button tone="accent" onClick={solve} disabled={running || !shots.shots.length}>
+          <Button
+            tone="accent"
+            data-action="solve"
+            onClick={solve}
+            disabled={running || !shots.shots.length}
+            title={shots.shots.length ? 'solve captured screenshots (alt+shift+a)' : 'take a screenshot first'}
+          >
             solve
           </Button>
         )}
+
         {running ? (
-          <Button tone="quiet" onClick={run.stop}>
+          <Button tone="quiet" onClick={stopRun}>
             stop
           </Button>
         ) : (
-          <Button tone="quiet" onClick={startOver} disabled={!shots.shots.length && !hasAnswer}>
+          <Button
+            tone="quiet"
+            onClick={startOver}
+            disabled={!shots.shots.length && !hasAnswer && !note}
+            title="clear screenshots and answer (alt+shift+x)"
+          >
             start over
           </Button>
         )}
       </div>
 
-      <ShotStrip shots={shots.shots} onRemove={shots.remove} />
-
-      <input
-        className="tw-input"
-        value={note}
-        onChange={(event) => setNote(event.target.value)}
-        placeholder="optional: a hint, or which part to answer"
-        disabled={running}
+      <ShotStrip
+        shots={shots.shots}
+        onRemove={shots.remove}
+        label={hasAnswer ? 'error screenshots for debugging' : 'question screenshots'}
       />
+
+      {!hasAnswer ? (
+        <input
+          className={INPUT_CLASSES}
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !running && shots.shots.length > 0) {
+              event.preventDefault();
+              solve();
+            }
+          }}
+          placeholder="optional: a hint, or which part to answer"
+          aria-label="optional hint or instructions"
+          disabled={running}
+        />
+      ) : null}
 
       {shots.error ? <Note tone="bad">{shots.error}</Note> : null}
       {run.error ? <Note tone="bad">{run.error}</Note> : null}
 
-      <div className="tw-body" ref={bodyRef}>
+      <div
+        ref={bodyRef}
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5"
+        aria-busy={running}
+      >
         {!live && !running ? (
-          <Empty>
+          <Empty
+            showMark
+            hint={
+              shots.shots.length ? (
+                <>
+                  <Kbd>alt+shift+a</Kbd>
+                  <span>to solve</span>
+                </>
+              ) : (
+                <>
+                  <Kbd>alt+shift+s</Kbd>
+                  <span>capture</span>
+                  <span aria-hidden="true">·</span>
+                  <Kbd>alt+shift+a</Kbd>
+                  <span>solve</span>
+                </>
+              )
+            }
+          >
             {shots.shots.length
               ? `${shots.shots.length} screenshot${shots.shots.length > 1 ? 's' : ''} ready — hit solve.`
               : `screenshot the question, up to ${MAX_SHOTS} times, then hit solve.`}
@@ -165,27 +250,27 @@ export function SolveTab({
         ) : null}
 
         {run.reasoning ? (
-          <details className="tw-thinking">
-            <summary>thinking</summary>
-            <p>{run.reasoning}</p>
-          </details>
+          <ThinkingDisclosure reasoning={run.reasoning} streaming={running && !run.text} />
         ) : null}
 
         {run.text ? <Markdown>{run.text}</Markdown> : null}
 
         {running && !run.text ? (
-          <div className="tw-waiting">
-            <Spinner /> {mode === 'debug' ? 'looking at what went wrong…' : 'reading the screen…'}
-          </div>
+          <AnswerSkeleton
+            label={mode === 'debug' ? 'looking at what went wrong…' : 'reading the screen…'}
+          />
         ) : null}
       </div>
 
       <UsageLine usage={run.usage} price={run.price} model={model} />
 
       {hasAnswer && !running ? (
-        <div className="tw-footer-actions">
-          <Button tone="quiet" onClick={() => onFollowUp(answer)}>
-            ask a follow-up
+        <div className="flex shrink-0 items-center justify-between gap-2 pt-0.5">
+          <span className="text-[11px] text-subtle">
+            {shots.shots.length ? 'ready to debug.' : 'wrong answer? screenshot the error to debug.'}
+          </span>
+          <Button tone="quiet" size="sm" onClick={() => onFollowUp(answer)}>
+            ask a follow-up →
           </Button>
         </div>
       ) : null}

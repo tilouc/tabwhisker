@@ -204,6 +204,12 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
   switch (message.type) {
     case 'panel-ready': {
       void (async () => {
+        // only the active tab's panel should drain queued commands/quotes so an
+        // open window in a background tab cannot steal work meant for the front.
+        if (sender.tab && !sender.tab.active) {
+          sendResponse(EMPTY_PENDING);
+          return;
+        }
         const pending = await readPending();
         await chrome.storage.session.remove(PENDING_KEY);
         sendResponse(pending);

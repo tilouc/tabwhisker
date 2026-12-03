@@ -76,20 +76,22 @@ export async function verifyKey(
   provider: ProviderId,
   model: string,
   key: string,
+  signal?: AbortSignal,
 ): Promise<VerifyResult> {
   if (!key.trim()) return { ok: false, message: 'enter a key first.' };
   if (!model.trim()) return { ok: false, message: 'enter a model id first.' };
 
   try {
     if (provider === 'anthropic') {
-      await (await import('./anthropic')).verifyAnthropic(model, key);
+      await (await import('./anthropic')).verifyAnthropic(model, key, signal);
     } else if (provider === 'openai') {
-      await (await import('./openai')).verifyOpenai(model, key);
+      await (await import('./openai')).verifyOpenai(model, key, signal);
     } else {
-      await (await import('./google')).verifyGoogle(model, key);
+      await (await import('./google')).verifyGoogle(model, key, signal);
     }
     return { ok: true, message: `key works, and ${model.trim()} is reachable.` };
   } catch (error) {
+    if (isAbort(error)) return { ok: false, message: 'verification cancelled.' };
     return { ok: false, message: describeError(error) };
   }
 }

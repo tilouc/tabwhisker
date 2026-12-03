@@ -1,6 +1,7 @@
-// derives the toolbar icons from logo.png. the full logo is a wide scene (cat +
-// browser window) that turns to mush at 16px, so we crop to the head and sit it
-// on a white rounded chip, which is what the dark ui uses as well.
+// derives the extension icons and header logo mark from logo.png.
+// keeps the entire logo intact (cat, whiskers, magenta sparks, and browser tab)
+// using `fit: 'contain'` on a clean white rounded chip so nothing is ever cropped.
+
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { mkdirSync } from 'node:fs';
@@ -11,22 +12,36 @@ const source = resolve(root, 'logo.png');
 const outDir = resolve(root, 'public/icons');
 mkdirSync(outDir, { recursive: true });
 
-// square crop around the cat's head, in the 1254x1254 source.
-const CROP = { left: 285, top: 318, width: 690, height: 690 };
 const SIZES = [16, 32, 48, 128];
 
-const head = await sharp(source).extract(CROP).toBuffer();
+// trim outer white margin tightly to the full logo artwork (all whiskers, sparks, and tab).
+const trimmed = await sharp(source)
+  .flatten({ background: '#ffffff' })
+  .trim({ background: '#ffffff', threshold: 18 })
+  .png()
+  .toBuffer();
 
 for (const size of SIZES) {
   const radius = Math.round(size * 0.22);
   const mask = Buffer.from(
     `<svg width="${size}" height="${size}"><rect width="${size}" height="${size}" rx="${radius}" ry="${radius}" fill="#fff"/></svg>`,
   );
-  const inner = Math.round(size * 0.86);
-  const art = await sharp(head)
-    .resize(inner, inner, { fit: 'cover', kernel: 'lanczos3' })
+
+  // leave small balanced padding so whiskers and rounded corners never clip.
+  const padX = Math.max(1, Math.round(size * 0.06));
+  const padY = Math.max(1, Math.round(size * 0.1));
+  const innerW = Math.max(1, size - padX * 2);
+  const innerH = Math.max(1, size - padY * 2);
+
+  const art = await sharp(trimmed)
+    .resize(innerW, innerH, {
+      fit: 'contain',
+      background: '#ffffff',
+      kernel: 'lanczos3',
+    })
     .flatten({ background: '#ffffff' })
     .toBuffer();
+
   await sharp({
     create: { width: size, height: size, channels: 4, background: '#ffffff' },
   })
@@ -38,4 +53,15 @@ for (const size of SIZES) {
     .toFile(resolve(outDir, `icon-${size}.png`));
 }
 
-console.log(`icons: wrote ${SIZES.length} files to public/icons`);
+// crisp landscape mark for the ui header chip and empty states (preserves full 2:1 art).
+await sharp(trimmed)
+  .resize(256, 128, {
+    fit: 'contain',
+    background: '#ffffff',
+    kernel: 'lanczos3',
+  })
+  .flatten({ background: '#ffffff' })
+  .png()
+  .toFile(resolve(outDir, 'logo-mark.png'));
+
+console.log(`icons: wrote ${SIZES.length} icons + logo-mark.png to public/icons`);
