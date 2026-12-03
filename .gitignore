@@ -1,0 +1,9 @@
+node_modules/
+dist/
+public/icons/
+*.log
+
+# contains a provider api key, never commit it
+tabwhisker.docx
+.env
+.env.*

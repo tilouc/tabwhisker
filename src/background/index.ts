@@ -1,0 +1,262 @@
+// the service worker.
+//
+// it owns one piece of truth the rest of the extension cannot keep for itself:
+// whether the floating window is meant to be showing. a content script dies on
+// every navigation, so that flag lives here, in session storage, and the worker
+// puts the window back when the user moves to another page or tab.
+//
+// it also does the two things only it can do: capture the visible tab, and
+// inject the content script.
+
+import {
+  EMPTY_PENDING,
+  isInjectable,
+  queuePending,
+  type AckReply,
+  type CaptureReply,
+  type Pending,
+  type Quote,
+  type RuntimeMessage,
+  type UiCommand,
+} from '~/shared/protocol';
+
+const OPEN_KEY = 'window-open';
+const PENDING_KEY = 'pending-work';
+const MENU_ID = 'tabwhisker-ask-about-selection';
+
+/** long enough for the page to composite one frame with the window hidden. */
+const PAINT_DELAY_MS = 40;
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// ---------------------------------------------------------------- open state
+
+async function isOpen(): Promise<boolean> {
+  const stored = await chrome.storage.session.get(OPEN_KEY);
+  return stored[OPEN_KEY] === true;
+}
+
+async function setOpen(open: boolean): Promise<void> {
+  await chrome.storage.session.set({ [OPEN_KEY]: open });
+}
+
+async function readPending(): Promise<Pending> {
+  const stored = await chrome.storage.session.get(PENDING_KEY);
+  const value = stored[PENDING_KEY] as Partial<Pending> | undefined;
+  if (!value || !Array.isArray(value.commands)) return EMPTY_PENDING;
+  return value.quote
+    ? { commands: value.commands, quote: value.quote }
+    : { commands: value.commands };
+}
+
+/**
+ * queues work for the ui and nudges it. the ui always drains through
+ * `panel-ready`, so a command fired before it mounted and one fired after it
+ * did travel the same path, and neither can be applied twice.
+ */
+async function enqueue(addition: Partial<Pending>): Promise<void> {
+  const next = queuePending(await readPending(), addition);
+  await chrome.storage.session.set({ [PENDING_KEY]: next });
+  // no receiver yet is the normal case here, not an error.
+  chrome.runtime.sendMessage({ type: 'ui-poke' } satisfies RuntimeMessage).catch(() => {});
+}
+
+// ------------------------------------------------------------------- plumbing
+
+async function activeTab(): Promise<chrome.tabs.Tab | null> {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  return tab ?? null;
+}
+
+/** a tab's content script may be gone, or never have been there. */
+async function tell(tabId: number, message: RuntimeMessage): Promise<unknown> {
+  try {
+    return await chrome.tabs.sendMessage(tabId, message);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * makes sure the content script is running in a tab. it guards itself against
+ * being loaded twice, so re-running the file is cheap and always safe.
+ */
+async function ensureInjected(tab: chrome.tabs.Tab): Promise<boolean> {
+  if (tab.id === undefined || !isInjectable(tab.url)) return false;
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function showIn(tab: chrome.tabs.Tab): Promise<boolean> {
+  if (!(await ensureInjected(tab))) return false;
+  await tell(tab.id!, { type: 'show-window' });
+  return true;
+}
+
+/** opens the window in the current tab, remembering that it should stay open. */
+async function openWindow(): Promise<boolean> {
+  const tab = await activeTab();
+  if (!tab) return false;
+  const shown = await showIn(tab);
+  if (shown) await setOpen(true);
+  return shown;
+}
+
+async function closeWindow(tabId?: number): Promise<void> {
+  await setOpen(false);
+  const id = tabId ?? (await activeTab())?.id;
+  if (id !== undefined) await tell(id, { type: 'hide-window' });
+}
+
+async function toggleWindow(): Promise<void> {
+  if (await isOpen()) await closeWindow();
+  else await openWindow();
+}
+
+/**
+ * a shortcut that needs the ui. opening is unconditional: the window may be
+ * flagged open and still be absent from this tab, and showing one that is
+ * already there costs nothing.
+ */
+async function commandToUi(command: UiCommand): Promise<void> {
+  await openWindow();
+  await enqueue({ commands: [command] });
+}
+
+// -------------------------------------------------------------------- capture
+
+/**
+ * the window must not be in its own screenshot, so the content script hides it,
+ * confirms the page has painted without it, and only then does the capture run.
+ */
+async function captureTab(tab: chrome.tabs.Tab): Promise<CaptureReply> {
+  if (tab.id === undefined) return { ok: false, error: 'no tab to capture.' };
+  if (!isInjectable(tab.url)) {
+    return { ok: false, error: 'this page cannot be captured by an extension.' };
+  }
+
+  await tell(tab.id, { type: 'conceal-for-capture' });
+  await delay(PAINT_DELAY_MS);
+  try {
+    const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
+    return { ok: true, dataUrl };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'the capture failed.';
+    return { ok: false, error: message.toLowerCase() };
+  } finally {
+    await tell(tab.id, { type: 'reveal-after-capture' });
+  }
+}
+
+// ------------------------------------------------------------------- wiring up
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.contextMenus.removeAll(() => {
+    chrome.contextMenus.create({
+      id: MENU_ID,
+      title: 'ask tabwhisker about "%s"',
+      contexts: ['selection'],
+    });
+  });
+});
+
+chrome.action.onClicked.addListener(() => {
+  void toggleWindow();
+});
+
+chrome.commands.onCommand.addListener((command) => {
+  switch (command) {
+    case 'toggle-window':
+      void toggleWindow();
+      break;
+    case 'capture':
+      void commandToUi('capture');
+      break;
+    case 'solve':
+      void commandToUi('solve');
+      break;
+    case 'reset':
+      void commandToUi('reset');
+      break;
+    default:
+      break;
+  }
+});
+
+chrome.contextMenus.onClicked.addListener((info, tab) => {
+  if (info.menuItemId !== MENU_ID || !info.selectionText) return;
+  const quote: Quote = {
+    text: info.selectionText,
+    pageTitle: tab?.title ?? '',
+    pageUrl: info.pageUrl ?? tab?.url ?? '',
+  };
+  void (async () => {
+    await openWindow();
+    await enqueue({ quote });
+  })();
+});
+
+chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendResponse) => {
+  switch (message.type) {
+    case 'panel-ready': {
+      void (async () => {
+        const pending = await readPending();
+        await chrome.storage.session.remove(PENDING_KEY);
+        sendResponse(pending);
+      })();
+      return true;
+    }
+
+    case 'capture-tab': {
+      void (async () => {
+        // a message from the ui iframe carries the tab it is floating over.
+        const tab = sender.tab ?? (await activeTab());
+        sendResponse(tab ? await captureTab(tab) : { ok: false, error: 'no active tab.' });
+      })();
+      return true;
+    }
+
+    case 'close-window': {
+      void (async () => {
+        await closeWindow(sender.tab?.id);
+        sendResponse({ ok: true } satisfies AckReply);
+      })();
+      return true;
+    }
+
+    case 'window-state': {
+      // the content script tells us what it did; the flag lives here because a
+      // content script cannot write session storage.
+      void setOpen(message.open);
+      sendResponse({ ok: true } satisfies AckReply);
+      return false;
+    }
+
+    default:
+      return false;
+  }
+});
+
+// the window follows the user: back after a navigation, and into whichever tab
+// they switch to, as long as it was left open.
+
+chrome.tabs.onUpdated.addListener((_tabId, info, tab) => {
+  if (info.status !== 'complete') return;
+  void (async () => {
+    if (!(await isOpen())) return;
+    if (!tab.active) return;
+    await showIn(tab);
+  })();
+});
+
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void (async () => {
+    if (!(await isOpen())) return;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab) await showIn(tab);
+  })();
+});
