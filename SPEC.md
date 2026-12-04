@@ -6,13 +6,15 @@ with your own wording for every llm prompt. do not read or copy any existing cod
 
 ## concept
 
-**tabwhisker** is a chrome extension (manifest v3) that reads whatever question or content
-is on the user's screen and answers it with an llm, inside a small floating window
-injected into the page. the window can be moved, resized, made translucent, and hidden
-with a shortcut. the mascot is a black cat peeking over a browser window, whiskers over your tab.
+**tabwhisker** is a chrome extension (manifest v3) that acts as a universal browser
+copilot inside a small floating window injected into any page. it reads whatever
+form, email, document, web app, article, quiz, or code is on the user's screen,
+answers directly with an llm, and can suggest or apply autofill actions on visible
+page inputs. the window can be moved, resized, made translucent, and hidden with a
+shortcut. the mascot is a black cat peeking over a browser window, whiskers over your tab.
 
-it is a study and work copilot: screenshot any question, article, or problem, and get
-an answer. not pitched as a way to evade exam proctoring.
+it is a universal study and work copilot for everyday web tasks — not code-only,
+and not pitched as a way to evade supervision.
 
 bring-your-own-key, multi-provider: anthropic (claude), openai (gpt), google (gemini).
 keys stay in the browser and are sent only to the chosen provider. there is no server.
@@ -20,11 +22,14 @@ keys stay in the browser and are sent only to the chosen provider. there is no s
 ## tech
 
 - chrome mv3 extension, typescript, react 18, vite, tailwind.
-- a background service worker handles shortcuts, context menus, screen capture, and
-  injecting the window.
-- the floating window is injected into the page with `chrome.scripting`; the react ui
-  lives in an extension iframe inside that window (so the page can't read the api key
-  or the conversation). no chrome side panel.
+- a background service worker handles shortcuts, context menus, screen capture,
+  autofill message relaying, optional cdp trusted input, and injecting the window.
+- the floating window and suggestion border layer are injected into the page with
+  `chrome.scripting` inside a closed shadow root; the react ui lives in an extension
+  iframe inside that window (so the page cannot read the api key, conversation, or
+  autofill payloads). no chrome side panel.
+- autofill snapshots, plans, and execution messages travel exclusively over
+  `chrome.runtime` / `chrome.tabs`, never over `window.postMessage`.
 
 ## the floating window
 
@@ -32,29 +37,52 @@ keys stay in the browser and are sent only to the chosen provider. there is no s
   ~10%), and show/hide via a keyboard shortcut and the toolbar icon.
 - remembers its position and size; reappears on its own after the user navigates to a
   new page or switches tabs (re-injected by the service worker when it was left open).
-- hides itself for the moment a screenshot is taken, so it never appears in the capture.
+- hides itself (and any suggestion borders) for the moment a screenshot is taken, so
+  neither appears in the capture.
 - the open/closed state is owned by the service worker (a content script cannot write
   `chrome.storage.session` by default — have the window report its state by message).
 - cannot appear on chrome's own pages (`chrome://…`, the web store).
 
-## "solve" tab
+## "solve" tab & autofill
 
-- the user captures the current tab (up to ~5 screenshots for one question), then hits
-  solve.
-- the llm answers, streaming live: the direct answer first (the chosen option for a
-  multiple-choice question, the final result for a calculation, a complete code block
-  for a coding problem, the corrected sentence for a language exercise), then a short
-  justification adapted to the subject. include time/space complexity only when the
-  answer is code. it must work for any subject, not just code.
-- "debug": after an answer, re-capture the error / failing test / feedback and get a fix.
-- "ask a follow-up": switch to the chat tab, carrying the previous answer as grounding
-  context so the user can dig in without re-explaining.
+- auto-screenshot (enabled by default): hitting `solve`, `autofill`, or `debug`
+  with no queued screenshots captures the active tab and visible interactive fields
+  automatically; users can also manually queue up to ~5 screenshots.
+- the llm answers, streaming live: the direct answer first (ready-to-use form or
+  email text, the chosen option for multiple-choice, the final result for a
+  calculation, a complete code block for coding, the corrected sentence for a
+  language task), then a short justification adapted to the subject. include
+  time/space complexity only when the answer is code. it works for any web task.
+- structured `<AUTOFILL>` plans are stripped live during streaming so raw json
+  never flashes in the ui, validated against the captured field snapshot, and never
+  target passwords, payment cards, otp/2fa fields, hidden/file inputs, or
+  destructive/checkout buttons.
+- **ghost text, borders & keyboard acceptance**: in `suggest` mode (default),
+  targeted empty fields preview suggested text inline alongside scroll-locked
+  borders (streaming in live as actions arrive) whose opacity scales from `0%`
+  (completely transparent while keeping `tab` active) to `100%`. focus advances
+  smoothly so pressing `tab` steps field by field (or fills all when unfocused);
+  `esc` dismisses; `undo` restores prior field values and checked states. in
+  `auto` mode, validated actions apply immediately with 1-click `undo`.
+- **fast autofill & local profile**: direct `autofill` uses a concise low-effort
+  DOM+text pass when fields and page text are readable (falling back to
+  screenshots for visual-only pages), and can draw on an optional local
+  `autofill profile / memory` stored in `chrome.storage.local`.
+- **store-safe hybrid input engine**: framework-safe native dom setters + event
+  sequences across native inputs, selects, radios, checkboxes, contenteditable
+  editors, open shadow dom, and same-origin iframes. default builds omit
+  `debugger` for chrome web store compliance; `npm run build:cdp` adds the
+  opt-in `chrome.debugger` fallback (disabled by default in settings).
+- "debug": after an answer, re-capture the error / failing test / validation
+  feedback and get a fix.
+- "ask a follow-up": switch to the chat tab, carrying the previous answer as
+  grounding context so the user can dig in without re-explaining.
 - screenshots are downscaled (longest edge ~1568px, jpeg) before sending, to save tokens.
 
 ## "chat" tab
 
-- free conversation on any subject, with an optional screenshot of the current tab
-  attached.
+- free conversation on any subject, with optional screenshots of the current tab
+  attached and a `fill page` action that captures and suggests autofill directly.
 - a context menu entry on selected text ("ask tabwhisker about …") quotes that text into chat.
 
 ## settings
@@ -64,9 +92,14 @@ keys stay in the browser and are sent only to the chosen provider. there is no s
   can access works, including new ones); a sensible default per provider.
 - one api key stored per provider (switching providers keeps each key).
 - a reasoning-effort control, shown only for providers that support it (anthropic).
-- code language (for code answers) and reply language (auto = match the question's
-  language, or force a specific one).
-- accent color: presets plus a custom color picker, previewed live.
+- autofill controls: mode (`suggest` / `auto` / `off`), suggestion border opacity
+  slider (`0%` transparent to `100%`), `tab` acceptance toggle, auto-screenshot
+  toggle, and opt-in trusted input engine (`cdp`) toggle backed by chrome optional
+  permissions.
+- reply language (`auto` matches the page's language, or force a specific one) and
+  optional code language (used only when a task involves code).
+- accent color: presets plus a custom color picker, previewed live (including
+  suggestion borders).
 - verify the key with a cheap call before saving.
 
 ## llm layer
@@ -85,7 +118,7 @@ keys stay in the browser and are sent only to the chosen provider. there is no s
 ## keyboard shortcuts (chrome commands)
 
 - show / hide the window; screenshot the current tab; solve / debug; start over
-  (clear screenshots and answers).
+  (clear screenshots, suggestions, and answers); autofill page (user-assignable).
 
 ## design
 
@@ -100,8 +133,12 @@ keys stay in the browser and are sent only to the chosen provider. there is no s
 
 ## quality
 
-- unit tests (vitest) for the pure helpers (pricing/usage, accent math, prompt wording,
+- unit tests (vitest) for the pure helpers (autofill guardrails/extraction,
+  pricing/usage, accent math, prompt wording, settings coercion, manifest contract,
   provider/key selection).
+- chrome e2e smoke harness covering injection, settings, screenshots, autofill
+  snapshot/borders/0%-opacity/tab-accept/undo, window drag/resize/opacity, and
+  re-injection.
 - a ci workflow that typechecks, runs the tests, and builds.
 
 ## brand assets carried over (the only reused material)

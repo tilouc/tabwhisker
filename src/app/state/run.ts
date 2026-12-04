@@ -7,9 +7,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { keyFor, modelFor } from '~/llm/models';
 import { MAX_TOKENS, runStream } from '~/llm/stream';
+import { stripStreamingTags } from '~/shared/guidance';
 import { findPrice, type Price } from '~/shared/pricing';
 import type { Keys, Settings } from '~/shared/settings';
-import type { Turn, Usage } from '~/shared/types';
+import type { Effort, Turn, Usage } from '~/shared/types';
 
 export type RunStatus = 'idle' | 'running' | 'done' | 'error';
 
@@ -23,7 +24,10 @@ export interface RunState {
 }
 
 export interface RunResult {
+  /** clean answer text with any trailing <AUTOFILL> block stripped. */
   text: string;
+  /** full unmodified model output so callers can extract structured <AUTOFILL> plans. */
+  rawText: string;
   reasoning: string;
   usage: Usage | null;
   price: Price | null;
@@ -44,6 +48,10 @@ export interface StartOptions {
   turns: Turn[];
   settings: Settings;
   keys: Keys;
+  /** optional per-run reasoning effort override (e.g. `low` for fast autofill). */
+  effortOverride?: Effort;
+  /** called at most once per animation frame with raw streamed text (for live <AUTOFILL> previews). */
+  onRawText?(rawText: string): void;
   /** called once with the finished result, if any text arrived without error. */
   onFinish?(result: RunResult): void;
 }
@@ -64,6 +72,7 @@ export function useRun(): Run {
   const live = useRef(true);
   // monotonic token prevents an unwinding/aborted stream from clobbering a newer run.
   const runId = useRef(0);
+  const rawListener = useRef<((rawText: string) => void) | undefined>(undefined);
 
   useEffect(
     () => () => {
@@ -86,7 +95,8 @@ export function useRun(): Run {
     frame.current = null;
     if (!live.current) return;
     const { reasoning, text } = buffer.current;
-    setState((current) => ({ ...current, reasoning, text }));
+    setState((current) => ({ ...current, reasoning, text: stripStreamingTags(text) }));
+    rawListener.current?.(text);
   }, []);
 
   const schedule = useCallback(() => {
@@ -124,13 +134,14 @@ export function useRun(): Run {
   }, [cancelFrame]);
 
   const start = useCallback(
-    async ({ system, turns, settings, keys, onFinish }: StartOptions) => {
+    async ({ system, turns, settings, keys, effortOverride, onRawText, onFinish }: StartOptions) => {
       const id = (runId.current += 1);
       cancelFrame();
       abort.current?.abort();
       const controller = new AbortController();
       abort.current = controller;
       buffer.current = { reasoning: '', text: '' };
+      rawListener.current = onRawText;
 
       const provider = settings.provider;
       const model = modelFor(settings.models, provider);
@@ -149,7 +160,7 @@ export function useRun(): Run {
         apiKey: keyFor(keys, provider),
         system,
         turns,
-        effort: settings.effort,
+        effort: effortOverride ?? settings.effort,
         maxTokens: MAX_TOKENS,
         signal: controller.signal,
       });
@@ -181,15 +192,16 @@ export function useRun(): Run {
 
       if (!live.current || runId.current !== id) return;
       cancelFrame();
-      const { reasoning, text } = buffer.current;
+      const { reasoning, text: rawText } = buffer.current;
+      const cleanText = stripStreamingTags(rawText);
       setState((current) =>
         failed || current.status === 'error'
-          ? { ...current, reasoning, text }
-          : { ...current, reasoning, text, status: 'done' },
+          ? { ...current, reasoning, text: cleanText }
+          : { ...current, reasoning, text: cleanText, status: 'done' },
       );
       if (abort.current === controller) abort.current = null;
-      if (!failed && text.trim()) {
-        onFinish?.({ text, reasoning, usage, price, model });
+      if (!failed && rawText.trim()) {
+        onFinish?.({ text: cleanText, rawText, reasoning, usage, price, model });
       }
     },
     [cancelFrame, schedule],

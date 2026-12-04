@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AUTOFILL_WITHOUT_NOTE,
+  autofillPrompt,
   chatPrompt,
   codeRule,
   debugPrompt,
@@ -10,7 +12,9 @@ import {
   solvePrompt,
   solveWithNote,
   SOLVE_WITHOUT_NOTE,
+  withFieldSnapshot,
 } from '~/llm/prompts';
+import type { DomSnapshot } from '~/shared/autofill';
 
 const options = { replyLanguage: 'auto', codeLanguage: 'python' };
 
@@ -158,11 +162,63 @@ describe('the three prompts together', () => {
 
   it('never tell the model to help evade supervision', () => {
     const forbidden = ['exam', 'proctor', 'cheat', 'undetect', 'invisible', 'secret'];
-    for (const prompt of [solvePrompt(options), debugPrompt(options), chatPrompt(options)]) {
+    const withAutofill = { ...options, includeAutofill: true };
+    for (const prompt of [
+      solvePrompt(options),
+      debugPrompt(options),
+      chatPrompt(options),
+      solvePrompt(withAutofill),
+      debugPrompt(withAutofill),
+      chatPrompt(withAutofill),
+      autofillPrompt(withAutofill),
+    ]) {
       for (const word of forbidden) {
         expect(prompt.toLowerCase()).not.toContain(word);
       }
     }
+  });
+
+  it('includes the <AUTOFILL> protocol only when requested', () => {
+    expect(solvePrompt(options)).not.toContain('<AUTOFILL>');
+    expect(solvePrompt({ ...options, includeAutofill: true })).toContain('<AUTOFILL>');
+    expect(chatPrompt({ ...options, includeAutofill: true })).toContain('<AUTOFILL>');
+    expect(debugPrompt({ ...options, includeAutofill: true })).toContain('<AUTOFILL>');
+    expect(autofillPrompt(options)).toContain('<AUTOFILL>');
+  });
+});
+
+describe('autofill prompt helpers', () => {
+  const snapshot: DomSnapshot = {
+    snapshotId: 'snap-test',
+    url: 'https://example.com',
+    title: 'Contact form',
+    viewport: { width: 1200, height: 800 },
+    truncated: false,
+    pageText: 'Please enter your subject line below.',
+    fields: [
+      { index: 1, kind: 'text', label: 'Subject', rect: { x: 100, y: 120, w: 300, h: 30 } },
+    ],
+  };
+
+  it('appends formatted fields, optional local profile, and optional page text cleanly', () => {
+    expect(withFieldSnapshot('Fill it', null)).toBe('Fill it');
+    expect(withFieldSnapshot('Fill it', { ...snapshot, fields: [] })).toBe('Fill it');
+    const combined = withFieldSnapshot(AUTOFILL_WITHOUT_NOTE, snapshot, {
+      includePageText: true,
+      profile: 'Name: Alice, Role: Designer',
+    });
+    expect(combined).toContain('<AUTOFILL>');
+    expect(combined).toContain('Local user profile');
+    expect(combined).toContain('Name: Alice, Role: Designer');
+    expect(combined).toContain('[1] text "Subject"');
+    expect(combined).toContain('Please enter your subject line below.');
+  });
+
+  it('supports custom base instructions in solveWithNote', () => {
+    expect(solveWithNote('', AUTOFILL_WITHOUT_NOTE)).toBe(AUTOFILL_WITHOUT_NOTE);
+    expect(solveWithNote('use formal tone', AUTOFILL_WITHOUT_NOTE)).toContain(
+      'Also bear in mind: use formal tone',
+    );
   });
 });
 

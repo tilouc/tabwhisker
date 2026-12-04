@@ -6,10 +6,33 @@
 //   * window.postMessage — ui <-> the content script hosting its iframe. the
 //     ui is an extension page, so the page it floats over can read neither.
 
+import type {
+  AutofillPlan,
+  AutofillResult,
+  DomSnapshot,
+  UndoResult,
+} from './autofill';
+import type { GuidanceMark } from './guidance';
 import type { Geometry } from './settings';
 
 /** the shortcuts and toolbar actions the ui reacts to. */
-export type UiCommand = 'capture' | 'solve' | 'reset';
+export type UiCommand = 'capture' | 'solve' | 'autofill' | 'circle' | 'reset';
+
+export interface CircleRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+
+export interface ActiveFieldReply {
+  ok: boolean;
+  text?: string;
+  label?: string;
+  error?: string;
+}
 
 /** a passage the user right-clicked on the page. */
 export interface Quote {
@@ -30,25 +53,89 @@ export interface Pending {
 
 export const EMPTY_PENDING: Pending = { commands: [] };
 
-/** messages carried by chrome.runtime. */
+export interface SuggestionStyle {
+  overlayOpacity: number;
+  tabToAccept: boolean;
+  accent: string;
+  useCdpFallback?: boolean;
+  acceptShortcut?: string;
+  dismissShortcut?: string;
+}
+
+export interface CdpInputRequest {
+  op: 'fill' | 'click';
+  x: number;
+  y: number;
+  value?: string;
+}
+
+export type TriggeredShortcutAction =
+  | 'autofill'
+  | 'toggleWindow'
+  | 'solve'
+  | 'capture'
+  | 'circleSelect'
+  | 'reset'
+  | 'undoAutofill';
+
+/** messages carried by chrome.runtime (never exposed to the host page). */
 export type RuntimeMessage =
   // content script -> service worker
   | { type: 'window-state'; open: boolean }
+  | { type: 'cdp-trusted-input'; request: CdpInputRequest }
+  | { type: 'autofill-applied'; result: AutofillResult; remainingPlan: AutofillPlan | null }
+  | { type: 'suggestions-dismissed' }
+  | { type: 'guidance-state'; count: number }
+  | { type: 'circle-selected'; rect: CircleRect; snappedText?: string }
+  | { type: 'circle-cancelled'; reason?: string }
+  | { type: 'shortcut-triggered'; action: TriggeredShortcutAction }
   // ui -> service worker
   | { type: 'panel-ready' }
-  | { type: 'capture-tab' }
+  | { type: 'capture-tab'; includeSnapshot?: boolean }
   | { type: 'close-window' }
+  | { type: 'open-chrome-shortcuts' }
+  | { type: 'open-mic-permission' }
+  | { type: 'set-suggestions'; plan: AutofillPlan; style: SuggestionStyle; focusFirst?: boolean }
+  | { type: 'update-suggestion-style'; style: SuggestionStyle }
+  | { type: 'clear-suggestions' }
+  | { type: 'set-guidance'; marks: GuidanceMark[]; accent: string }
+  | { type: 'clear-guidance' }
+  | { type: 'start-circle-select'; accent?: string }
+  | { type: 'cancel-circle-select' }
+  | { type: 'read-active-field' }
+  | { type: 'replace-active-field'; value: string }
+  | { type: 'apply-autofill'; plan: AutofillPlan; useCdpFallback?: boolean }
+  | { type: 'undo-autofill'; applyId?: string }
   // service worker -> content script
   | { type: 'show-window' }
   | { type: 'hide-window' }
   | { type: 'toggle-window' }
   | { type: 'conceal-for-capture' }
   | { type: 'reveal-after-capture' }
+  | { type: 'snapshot-page' }
+  | {
+      type: 'autofill-status';
+      text: string;
+      tone: 'busy' | 'good' | 'bad';
+      overlayOpacity: number;
+      accent: string;
+    }
   // service worker -> ui
+  | {
+      type: 'circle-captured';
+      dataUrl: string;
+      rect: CircleRect;
+      snappedText?: string;
+      snapshot?: DomSnapshot | null;
+    }
   | { type: 'ui-poke' };
 
-export type CaptureReply = { ok: true; dataUrl: string } | { ok: false; error: string };
-export type AckReply = { ok: boolean };
+export type CaptureReply =
+  | { ok: true; dataUrl: string; snapshot?: DomSnapshot | null }
+  | { ok: false; error: string };
+export type SnapshotReply = { ok: true; snapshot: DomSnapshot } | { ok: false; error: string };
+export type AckReply = { ok: boolean; error?: string };
+export type { AutofillResult, UndoResult };
 
 /** a tag on every postMessage, so stray page messages are ignored. */
 export const FRAME_CHANNEL = 'tabwhisker/frame';

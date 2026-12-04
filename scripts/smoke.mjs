@@ -5,7 +5,7 @@
 //
 // note on how it loads: chrome 137 removed --load-extension, and an extension
 // installed over the devtools protocol has its own pages blocked, so this
-// serves dist/ over http and supplies the four chrome apis the ui and the
+// serves dist/ over http and supplies the chrome apis the ui and the
 // content script use (scripts/harness/shim.js). everything under test is the
 // real built file.
 
@@ -35,24 +35,64 @@ const check = (label, passed, detail = '') => {
 };
 
 const QUESTION_PAGE = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>mock quiz</title>
+<html lang="en"><head><meta charset="utf-8"><title>mock interactive page</title>
 <style>
-  body { font: 16px/1.65 system-ui, sans-serif; margin: 0; padding: 44px 56px; background: #fbfbfd; color: #18181b; }
-  .q { max-width: 640px; }
-  h1 { font-size: 19px; margin: 0 0 14px; }
-  ol { padding-left: 22px; }
-  li { margin: 5px 0; }
+  body { font: 16px/1.65 system-ui, sans-serif; margin: 0; padding: 36px 52px; background: #fbfbfd; color: #18181b; }
+  .q { max-width: 600px; }
+  h1 { font-size: 19px; margin: 0 0 12px; }
+  fieldset { border: 1px solid #e4e4e7; border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
+  legend { font-size: 13px; color: #52525b; padding: 0 4px; }
+  .choice { display: block; margin: 4px 0; cursor: pointer; }
+  .row { margin: 12px 0; display: flex; flex-direction: column; gap: 4px; }
+  label.field-label { font-size: 13px; color: #3f3f46; font-weight: 500; }
+  input[type="text"], input[type="password"], select, [contenteditable] {
+    font: inherit; font-size: 14px; padding: 7px 10px; border: 1px solid #d4d4d8;
+    border-radius: 6px; background: #ffffff; color: #18181b; max-width: 420px;
+  }
+  [contenteditable] { min-height: 44px; }
   code { background: #ececf1; padding: 2px 6px; border-radius: 4px; font-size: 14px; }
-  .hint { color: #71717a; font-size: 14px; margin-top: 26px; }
 </style></head>
 <body><div class="q">
-  <h1>Question 7 — timetables</h1>
+  <h1>Question 7 — timetables &amp; form</h1>
   <p>A train leaves at 14:05 and covers 180 km at an average speed of 72 km/h.
      At what time does it arrive?</p>
-  <ol type="A"><li>16:35</li><li>16:45</li><li>17:05</li><li>17:35</li></ol>
-  <p>Then: what does <code>[1, 2, 3].reduce((a, b) =&gt; a + b)</code> evaluate to?</p>
-  <p class="hint">show your working.</p>
-</div></body></html>`;
+  <fieldset>
+    <legend>Arrival time</legend>
+    <label class="choice"><input type="radio" name="arrival" value="16:35"> A — 16:35</label>
+    <label class="choice"><input type="radio" name="arrival" value="16:45"> B — 16:45</label>
+    <label class="choice"><input type="radio" name="arrival" value="17:05"> C — 17:05</label>
+    <label class="choice"><input type="radio" name="arrival" value="17:35"> D — 17:35</label>
+  </fieldset>
+  <div class="row">
+    <label class="field-label" for="answer-working">Working</label>
+    <input id="answer-working" type="text" placeholder="Show your working" />
+  </div>
+  <div class="row">
+    <label class="field-label" for="answer-unit">Duration unit</label>
+    <select id="answer-unit">
+      <option value="">Choose unit</option>
+      <option value="h">Hours</option>
+      <option value="m">Minutes</option>
+    </select>
+  </div>
+  <div class="row">
+    <label class="field-label" id="reply-label">Draft reply</label>
+    <div id="answer-notes" contenteditable="true" role="textbox" aria-labelledby="reply-label"></div>
+  </div>
+  <div class="row">
+    <label class="field-label" for="secret-pass">Account password</label>
+    <input id="secret-pass" type="password" autocomplete="current-password" />
+  </div>
+</div>
+<script>
+  window.__fieldEvents = [];
+  for (const id of ['answer-working', 'answer-unit', 'answer-notes']) {
+    const el = document.getElementById(id);
+    el.addEventListener('input', () => window.__fieldEvents.push(id + ':input'));
+    el.addEventListener('change', () => window.__fieldEvents.push(id + ':change'));
+  }
+</script>
+</body></html>`;
 
 // ------------------------------------------------------------------- server
 
@@ -74,8 +114,6 @@ const server = createServer((request, response) => {
     response.end(QUESTION_PAGE);
     return;
   }
-  // the browser asks for this on its own; the extension has nothing to do with
-  // it, and a 404 here would look like a product error.
   if (url.pathname === '/favicon.ico') {
     response.writeHead(204).end();
     return;
@@ -123,7 +161,6 @@ try {
     if (response.status() >= 400) problems.push(`http ${response.status()}: ${response.url()}`);
   });
 
-  // the picture the fake worker returns for a capture request.
   await page.exposeFunction('__harnessCapture', async () => {
     const buffer = await page.screenshot({ encoding: 'base64' });
     return `data:image/png;base64,${buffer}`;
@@ -131,7 +168,7 @@ try {
   await page.evaluateOnNewDocument(shim);
 
   await page.goto(`${origin}/quiz`, { waitUntil: 'load' });
-  say('opened a mock question page');
+  say('opened a mock interactive page');
 
   const shot = async (name) => {
     const file = resolve(out, `${name}.png`);
@@ -157,8 +194,6 @@ try {
   });
   check('it lives in a closed shadow root', sealed === null, 'the page cannot reach inside');
 
-  // the window is a fixed-position child of that closed root, so its box has
-  // to be read from the iframe element itself.
   const windowBox = async () => (await frame.frameElement()).boundingBox();
   const opened = await windowBox();
   check(
@@ -167,9 +202,9 @@ try {
     `${Math.round(opened.width)}×${Math.round(opened.height)}`,
   );
 
-  const header = await frame.$eval('[data-brand-name]', (node) => node.textContent);
+  const hasTitlebarBrand = await frame.$('[data-brand-mark], [data-brand-name]');
   const tabs = await frame.$$eval('[role="tab"]', (nodes) => nodes.map((n) => n.textContent.trim()));
-  check('title bar reads tabwhisker', header === 'tabwhisker', header);
+  check('title bar is minimal without logo or brand text', hasTitlebarBrand === null);
   check('three tabs, all lowercase', tabs.length === 3, JSON.stringify(tabs));
 
   const warned = await frame.$eval('[role="alert"]', (n) => n.textContent.trim()).catch(() => '');
@@ -192,6 +227,69 @@ try {
     [...document.querySelectorAll('legend')].some((n) => n.textContent.includes('reasoning effort')),
   );
   check('the effort dial is shown for anthropic', effortForAnthropic);
+
+  // autofill settings controls
+  await frame.$eval('[data-autofill-mode="auto"]', (node) => node.click());
+  await frame.$eval('[data-autofill-opacity]', (node) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(node, '0');
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+    node.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await pause(300);
+  const storedAutofill = await page.evaluate(
+    async () => (await chrome.storage.local.get('settings')).settings,
+  );
+  check(
+    'autofill mode and 0% transparent border opacity persist',
+    storedAutofill?.autofillMode === 'auto' && storedAutofill?.autofillOverlayOpacity === 0,
+    JSON.stringify({
+      mode: storedAutofill?.autofillMode,
+      opacity: storedAutofill?.autofillOverlayOpacity,
+    }),
+  );
+
+  // custom shortcut recorder in settings + live page-level trigger
+  await frame.$eval('[data-shortcut="autofill"]', (node) => {
+    node.scrollIntoView({ block: 'center' });
+    node.focus();
+    node.click();
+  });
+  await pause(100);
+  await page.keyboard.down('Alt');
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('KeyK');
+  await page.keyboard.up('Shift');
+  await page.keyboard.up('Alt');
+  await pause(250);
+  const updatedShortcut = await page.evaluate(
+    async () => (await chrome.storage.local.get('settings')).settings?.shortcuts?.autofill,
+  );
+  check('custom shortcut recorder updates and persists the binding', updatedShortcut === 'Alt+Shift+K', String(updatedShortcut));
+
+  // pressing the custom shortcut on the host page (outside the window) triggers direct autofill
+  await page.mouse.click(900, 200);
+  await pause(100);
+  await page.keyboard.down('Alt');
+  await page.keyboard.down('Shift');
+  await page.keyboard.press('KeyK');
+  await page.keyboard.up('Shift');
+  await page.keyboard.up('Alt');
+  await pause(200);
+  const triggeredAction = await page.evaluate(() => window.__harnessLastShortcut);
+  check('custom page shortcut triggers direct headless autofill action', triggeredAction === 'autofill', String(triggeredAction));
+
+  await frame.$eval('[data-action="reset-shortcuts"]', (node) => node.click());
+  await pause(200);
+  // restore default suggest + 0.85 for the rest of the run
+  await frame.$eval('[data-autofill-mode="suggest"]', (node) => node.click());
+  await frame.$eval('[data-autofill-opacity]', (node) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(node, '0.85');
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+    node.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await pause(250);
   say(`  screenshot: ${await shot('02-settings')}`);
 
   await frame.$eval('[data-provider="openai"]', (node) => node.click());
@@ -203,7 +301,6 @@ try {
   check('and hidden for a provider without one', !effortForOpenai);
   check('each provider keeps its own model', openaiModel === 'gpt-6.2-sol', openaiModel);
 
-  // typing an unknown id should warn instead of inventing a price
   await frame.$eval(modelField, (node) => {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
     setter.call(node, '');
@@ -248,7 +345,6 @@ try {
   await frame.$$eval('[data-swatch]', (nodes) => nodes[0]?.click());
   await pause(300);
 
-  // settings must survive a reload
   const storedAccent = await page.evaluate(
     async () => (await chrome.storage.local.get('settings')).settings?.accent,
   );
@@ -257,7 +353,6 @@ try {
   // --------------------------------------------------------------- capture
   say('\nscreenshots');
   await clickTab('solve');
-  // wider than the 1568px cap, so the downscale has something to do.
   await page.setViewport({ width: 1900, height: 1000 });
   await pause(400);
   await frame.$eval('[data-action="screenshot"]', (node) => node.click());
@@ -283,7 +378,6 @@ try {
       const r = data[i];
       const g = data[i + 1];
       const b = data[i + 2];
-      // the title bar colours, #123c48 / #1c4d5d, with room for jpeg noise
       if (r < 70 && g > 40 && g < 100 && b > 55 && b < 120 && b - r > 22) teal += 1;
     }
     return { width: bitmap.width, height: bitmap.height, teal, total: data.length / 4 };
@@ -317,42 +411,166 @@ try {
   check('and says why', limitNote.includes('already 5 screenshots'), limitNote);
   say(`  screenshot: ${await shot('05-five-shots')}`);
 
-  // removing one
   await frame.$$eval('[data-shot-remove]', (nodes) => nodes[0]?.click());
   await pause(300);
   const afterRemove = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
   check('one can be removed', afterRemove === 4, `${afterRemove} left`);
 
-  // ------------------------------------------------------- answer rendering
-  say('\nanswer rendering');
-  const sample = [
-    '**B — 16:45.**',
-    '',
-    'The journey takes $t = \\frac{180}{72} = 2.5$ hours, so the train arrives 2 h 30 min after 14:05.',
-    '',
-    '```python',
-    'def arrival(start_min, km, kmh):',
-    '    return start_min + round(km / kmh * 60)',
-    '```',
-    '',
-    '| option | time |',
-    '| --- | --- |',
-    '| A | 16:35 |',
-    '| B | 16:45 |',
-    '',
-    'Time and space complexity: $O(1)$ and $O(1)$.',
-  ].join('\n');
+  // ----------------------------------------- autofill, borders (0-100%), Tab & Undo
+  say('\nautofill, transparent borders, tab acceptance & undo');
+  const snapReply = await page.evaluate(() => window.__harnessSend({ type: 'snapshot-page' }));
+  const fields = snapReply?.ok ? snapReply.snapshot.fields : [];
+  const hasPassword = fields.some((f) => f.label.toLowerCase().includes('password'));
+  const radioB = fields.find((f) => f.kind === 'radio' && f.label.includes('16:45'));
+  const textField = fields.find((f) => f.kind === 'text' && f.label.toLowerCase().includes('working'));
+  const selectField = fields.find((f) => f.kind === 'select');
+  const editorField = fields.find((f) => f.kind === 'contenteditable');
 
-  await frame.evaluate((markdown) => {
-    // feed a finished answer straight into the renderer the stream uses.
-    const host = document.createElement('div');
-    host.id = 'render-probe';
-    document.body.append(host);
-    window.__probe = markdown;
-  }, sample);
+  check(
+    'dom snapshot indexes visible inputs, captures pageText, and excludes password fields',
+    snapReply?.ok === true &&
+      Boolean(radioB && textField && selectField && editorField) &&
+      (snapReply.snapshot.pageText ?? '').includes('180 km') &&
+      !hasPassword,
+    `${fields.length} fields, pageText=${(snapReply?.snapshot?.pageText ?? '').length} chars, password excluded=${!hasPassword}`,
+  );
 
-  // the simplest honest way to exercise the renderer is through the chat tab's
-  // own path, so push the text in as if it had streamed.
+  const countMagentaInForm = async () => {
+    const clip = await page.evaluate(() => {
+      const topEl = document.getElementById('answer-working').getBoundingClientRect();
+      const bottomEl = document.getElementById('answer-notes').getBoundingClientRect();
+      const x = Math.max(0, Math.floor(Math.min(topEl.left, bottomEl.left) - 12));
+      const y = Math.max(0, Math.floor(topEl.top - 28));
+      const right = Math.ceil(Math.max(topEl.right, bottomEl.right) + 12);
+      const bottom = Math.ceil(bottomEl.bottom + 12);
+      return { x, y, width: right - x, height: bottom - y };
+    });
+    const base64 = await page.screenshot({ encoding: 'base64', clip });
+    return frame.evaluate(async (b64) => {
+      const bitmap = await createImageBitmap(
+        await (await fetch(`data:image/png;base64,${b64}`)).blob(),
+      );
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(bitmap, 0, 0);
+      const { data } = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
+      let magenta = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const g = data[i + 1];
+        const b = data[i + 2];
+        // #dd2f7f borders/pills
+        if (r > 180 && g < 110 && b > 90 && r - g > 90) magenta += 1;
+      }
+      return magenta;
+    }, base64);
+  };
+
+  const plan = {
+    snapshotId: snapReply.snapshot.snapshotId,
+    actions: [
+      { op: 'fill', index: textField.index, value: '180 / 72 = 2.5 h', label: 'Working' },
+      { op: 'check', index: radioB.index, label: 'B — 16:45' },
+      { op: 'select', index: selectField.index, value: 'h', label: 'Duration unit' },
+      { op: 'fill', index: editorField.index, value: 'Arrives at 16:45.', label: 'Draft reply' },
+    ],
+  };
+
+  // show visible suggestion borders + inline ghost text at 85% opacity with auto-focus
+  await page.evaluate((p) => {
+    return window.__harnessSend({
+      type: 'set-suggestions',
+      plan: p,
+      style: { overlayOpacity: 0.85, tabToAccept: true, accent: '#dd2f7f', useCdpFallback: false },
+      focusFirst: true,
+    });
+  }, plan);
+  await pause(250);
+  const autoFocusedId = await page.evaluate(() => document.activeElement?.id ?? '');
+  check('focusFirst moves keyboard focus directly to the first target field', autoFocusedId === 'answer-working', autoFocusedId);
+  const magentaVisible = await countMagentaInForm();
+  check('suggestion borders render around target fields', magentaVisible > 200, `${magentaVisible} accent px`);
+  say(`  screenshot: ${await shot('05b-autofill-borders')}`);
+
+  // set border opacity to 0% (fully transparent) while keeping Tab active
+  await page.evaluate(() => {
+    return window.__harnessSend({
+      type: 'update-suggestion-style',
+      style: { overlayOpacity: 0, tabToAccept: true, accent: '#dd2f7f', useCdpFallback: false },
+    });
+  });
+  await pause(250);
+  const magentaTransparent = await countMagentaInForm();
+  check(
+    '0% opacity makes borders completely transparent',
+    magentaTransparent === 0,
+    `${magentaTransparent} accent px`,
+  );
+  say(`  screenshot: ${await shot('05c-autofill-transparent')}`);
+
+  // focus first field and press Tab -> single-field Cursor-Tab accept + focus advance
+  await page.focus('#answer-working');
+  await page.keyboard.press('Tab');
+  await pause(300);
+  const afterFirstTab = await page.evaluate(() => ({
+    working: document.getElementById('answer-working').value,
+    radioChecked: document.querySelector('input[value="16:45"]').checked,
+    events: [...window.__fieldEvents],
+  }));
+  check(
+    'pressing Tab while focused fills that field even at 0% border opacity',
+    afterFirstTab.working === '180 / 72 = 2.5 h' &&
+      !afterFirstTab.radioChecked &&
+      afterFirstTab.events.includes('answer-working:input') &&
+      afterFirstTab.events.includes('answer-working:change'),
+    JSON.stringify(afterFirstTab),
+  );
+
+  // blur so the next Tab fills all remaining fields at once
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.keyboard.press('Tab');
+  await pause(450);
+  const afterSecondTab = await page.evaluate(() => ({
+    working: document.getElementById('answer-working').value,
+    radioChecked: document.querySelector('input[value="16:45"]').checked,
+    unit: document.getElementById('answer-unit').value,
+    notes: document.getElementById('answer-notes').textContent.trim(),
+    password: document.getElementById('secret-pass').value,
+  }));
+  check(
+    'second Tab fills remaining radio, select, and contenteditable cleanly',
+    afterSecondTab.radioChecked &&
+      afterSecondTab.unit === 'h' &&
+      afterSecondTab.notes === 'Arrives at 16:45.' &&
+      afterSecondTab.password === '',
+    JSON.stringify(afterSecondTab),
+  );
+
+  // undo both Tab batches and verify full restoration
+  const undo1 = await page.evaluate(() => window.__harnessSend({ type: 'undo-autofill' }));
+  const undo2 = await page.evaluate(() => window.__harnessSend({ type: 'undo-autofill' }));
+  await pause(200);
+  const afterUndo = await page.evaluate(() => ({
+    working: document.getElementById('answer-working').value,
+    radioChecked: document.querySelector('input[value="16:45"]').checked,
+    unit: document.getElementById('answer-unit').value,
+    notes: document.getElementById('answer-notes').textContent.trim(),
+  }));
+  check(
+    'undo restores all filled inputs, radio, select, and contenteditable',
+    undo1?.ok === true &&
+      undo2?.ok === true &&
+      afterUndo.working === '' &&
+      !afterUndo.radioChecked &&
+      afterUndo.unit === '' &&
+      afterUndo.notes === '',
+    JSON.stringify(afterUndo),
+  );
+
+  // ------------------------------------------------------- chat composer
+  say('\nchat composer');
   await clickTab('chat');
   await pause(300);
   const rendered = await frame.evaluate(async (markdown) => {
@@ -381,7 +599,6 @@ try {
 
   say(`  grabbing the title bar at (${Math.round(grabX)}, ${Math.round(grabY)}); window at ` +
       `(${Math.round(boxBefore.x)}, ${Math.round(boxBefore.y)}) ${Math.round(boxBefore.width)}×${Math.round(boxBefore.height)}`);
-  // watch for the ui's drag announcement without blocking the drag itself.
   await page.evaluate(() => {
     window.__seen = [];
     window.addEventListener('message', (event) => {
@@ -414,7 +631,6 @@ try {
     JSON.stringify(saved),
   );
 
-  // resize from the corner
   const corner = await frame.$eval('[data-resize]', (node) => {
     const rect = node.getBoundingClientRect();
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
@@ -503,7 +719,6 @@ try {
       ? `${Math.round(afterNav.x)},${Math.round(afterNav.y)} ${Math.round(afterNav.width)}×${Math.round(afterNav.height)}`
       : '',
   );
-  // running the content script twice must not produce a second window
   await page.addScriptTag({ url: `${origin}/content.js` });
   await pause(400);
   const hosts = await page.evaluate(

@@ -9,7 +9,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Note } from '~/app/components/bits';
+import { Button, Note } from '~/app/components/bits';
 import { ChatTab, type ChatSeed } from '~/app/tabs/chat';
 import { SettingsTab } from '~/app/tabs/settings';
 import { SolveTab, type SolveHandle } from '~/app/tabs/solve';
@@ -17,6 +17,7 @@ import { useSettings } from '~/app/state/settings';
 import { groundingTurns, quoteSelection } from '~/llm/prompts';
 import { hasKey } from '~/llm/models';
 import { DEFAULT_GEOMETRY, MIN_OPACITY } from '~/shared/settings';
+import { formatShortcutDisplay, matchesShortcut } from '~/shared/shortcuts';
 import {
   FRAME_CHANNEL,
   isHostMessage,
@@ -24,6 +25,7 @@ import {
   type GestureMode,
   type Pending,
   type RuntimeMessage,
+  type TriggeredShortcutAction,
 } from '~/shared/protocol';
 
 type TabId = 'solve' | 'chat' | 'settings';
@@ -76,10 +78,57 @@ function startGesture(event: ReactPointerEvent<HTMLElement>, mode: GestureMode):
   handle.addEventListener('pointercancel', onDone);
 }
 
+function MicPermissionHelper(): JSX.Element {
+  const [status, setStatus] = useState<'idle' | 'granted' | 'denied'>('idle');
+  const [detail, setDetail] = useState('');
+
+  const request = useCallback(async () => {
+    setDetail('');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.getTracks().forEach((track) => track.stop());
+      setStatus('granted');
+      setTimeout(() => window.close(), 900);
+    } catch (err) {
+      setStatus('denied');
+      setDetail(err instanceof Error ? err.message : 'microphone access was blocked.');
+    }
+  }, []);
+
+  useEffect(() => {
+    void request();
+  }, [request]);
+
+  return (
+    <div className="flex h-screen flex-col items-center justify-center gap-3 bg-surface p-6 text-center text-foreground">
+      <p className="m-0 text-sm font-semibold">tabwhisker microphone access</p>
+      <p className="m-0 max-w-xs text-xs text-muted">
+        {status === 'granted'
+          ? 'microphone enabled — closing this tab. hold the mic button in tabwhisker to speak.'
+          : 'chrome requires granting microphone permission once on the extension page.'}
+      </p>
+      {detail ? <Note tone="bad">{detail}</Note> : null}
+      {status !== 'granted' ? (
+        <Button tone="accent" onClick={() => void request()}>
+          allow microphone
+        </Button>
+      ) : null}
+    </div>
+  );
+}
+
 export function App(): JSX.Element {
+  const isMicHelper =
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mic') === '1';
+  if (isMicHelper) return <MicPermissionHelper />;
+  return <TabwhiskerShell />;
+}
+
+function TabwhiskerShell(): JSX.Element {
   const { settings, keys, loaded } = useSettings();
   const [tab, setTab] = useState<TabId>('solve');
   const [opacity, setOpacity] = useState(DEFAULT_GEOMETRY.opacity);
+  const [guidanceCount, setGuidanceCount] = useState(0);
   const [seed, setSeed] = useState<ChatSeed>({ nonce: 0 });
   const solveRef = useRef<SolveHandle | null>(null);
   const tabRefs = useRef<Record<TabId, HTMLButtonElement | null>>({
@@ -123,7 +172,14 @@ export function App(): JSX.Element {
       }));
     }
     for (const command of pending.commands) {
-      if (command === 'capture' || command === 'solve' || command === 'reset') setTab('solve');
+      if (
+        command === 'capture' ||
+        command === 'solve' ||
+        command === 'autofill' ||
+        command === 'reset'
+      ) {
+        setTab('solve');
+      }
       setTimeout(() => solveRef.current?.run(command), 0);
     }
   }, []);
@@ -132,17 +188,59 @@ export function App(): JSX.Element {
     void drain();
     const onRuntime = (message: RuntimeMessage): undefined => {
       if (message.type === 'ui-poke') void drain();
+      else if (message.type === 'guidance-state') setGuidanceCount(message.count);
       return undefined;
     };
     chrome.runtime.onMessage.addListener(onRuntime);
     return () => chrome.runtime.onMessage.removeListener(onRuntime);
   }, [drain]);
 
+  // mirror user-customized modifier shortcuts inside the iframe too so they work
+  // regardless of whether focus is on the host page or inside the floating window.
+  useEffect(() => {
+    const actions: readonly TriggeredShortcutAction[] = [
+      'autofill',
+      'circleSelect',
+      'toggleWindow',
+      'solve',
+      'capture',
+      'reset',
+      'undoAutofill',
+    ];
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.repeat) return;
+      if (!event.ctrlKey && !event.altKey && !event.metaKey) return;
+      if (document.querySelector('[data-shortcut][aria-pressed="true"]')) return;
+      for (const action of actions) {
+        const binding = settings.shortcuts[action];
+        if (binding && matchesShortcut(event, binding)) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          chrome.runtime
+            .sendMessage({ type: 'shortcut-triggered', action } satisfies RuntimeMessage)
+            .catch(() => {});
+          return;
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [settings.shortcuts]);
+
   // ------------------------------------------------------------- follow-up
 
-  const followUp = useCallback((answer: string) => {
+  const followUp = useCallback((answer: string, nextPrompt?: string) => {
     setTab('chat');
-    setSeed((current) => ({ nonce: current.nonce + 1, grounding: groundingTurns(answer) }));
+    setSeed((current) => ({
+      nonce: current.nonce + 1,
+      grounding: groundingTurns(answer),
+      ...(nextPrompt ? { draft: nextPrompt, autoSend: true } : {}),
+    }));
+  }, []);
+
+  const clearGuidanceMarks = useCallback(() => {
+    setGuidanceCount(0);
+    chrome.runtime.sendMessage({ type: 'clear-guidance' } satisfies RuntimeMessage).catch(() => {});
   }, []);
 
   // ------------------------------------------------------------------ chrome
@@ -178,16 +276,17 @@ export function App(): JSX.Element {
           startGesture(event, 'move');
         }}
       >
-        <span className="flex h-7 w-[50px] shrink-0 items-center justify-center overflow-hidden rounded-lg bg-white px-1.5 py-0.5 ring-1 ring-black/25 shadow-xs transition-transform duration-200 ease-out hover:scale-[1.04]">
-          <img
-            src="icons/logo-mark.png"
-            alt=""
-            className="block h-full w-full object-contain"
-          />
-        </span>
-        <span data-brand-name className="text-[13px] font-semibold tracking-wide text-header-ink">
-          tabwhisker
-        </span>
+        {guidanceCount > 0 ? (
+          <button
+            type="button"
+            data-clear-marks
+            onClick={clearGuidanceMarks}
+            title="clear spatial highlights on the page"
+            className="cursor-pointer rounded-md border border-white/20 bg-white/10 px-2 py-0.5 text-[10.5px] font-medium text-header-ink transition-colors hover:bg-white/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            clear marks ({guidanceCount})
+          </button>
+        ) : null}
 
         <label
           data-opacity-control
@@ -214,7 +313,7 @@ export function App(): JSX.Element {
           className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-[16px] leading-none text-header-muted transition-colors duration-150 hover:bg-white/15 hover:text-header-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
           onClick={() => toHost({ channel: FRAME_CHANNEL, type: 'close' })}
           aria-label="hide the window"
-          title="hide (alt+shift+w brings it back)"
+          title={`hide (${formatShortcutDisplay(settings.shortcuts.toggleWindow)} brings it back)`}
         >
           ×
         </button>
@@ -299,7 +398,7 @@ export function App(): JSX.Element {
               hidden={tab !== 'solve'}
               className={tab === 'solve' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
             >
-              <SolveTab onFollowUp={followUp} register={register} />
+              <SolveTab active={tab === 'solve'} onFollowUp={followUp} register={register} />
             </div>
             <div
               id="panel-chat"
@@ -308,7 +407,7 @@ export function App(): JSX.Element {
               hidden={tab !== 'chat'}
               className={tab === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
             >
-              <ChatTab seed={seed} />
+              <ChatTab active={tab === 'chat'} seed={seed} />
             </div>
             {tab === 'settings' ? (
               <div

@@ -2,14 +2,15 @@
 // in an ordinary page.
 //
 // chrome 137+ ignores --load-extension, and an extension loaded over the
-// devtools protocol has its pages blocked, so an automated check cannot open
-// the real thing. this runs the real dist/content.js and dist/panel.js instead,
-// in the real arrangement — a shadow-root host with an iframe — with the four
-// apis they use backed by localStorage and a BroadcastChannel.
+// devtools protocol has its pages blocked, so this runs the real dist/content.js
+// and dist/panel.js instead, in the real arrangement — a shadow-root host with
+// an iframe — with the chrome apis they use backed by localStorage and a
+// BroadcastChannel.
 //
 // what this does not cover: the service worker's own calls into chrome
-// (commands, context menus, captureVisibleTab, scripting.executeScript). the
-// worker's logic is unit tested, and the rest needs a hand check.
+// (commands, context menus, captureVisibleTab, scripting.executeScript,
+// chrome.debugger). the worker's logic is unit tested, and the rest needs a
+// hand check.
 
 (() => {
   const BASE = location.origin;
@@ -19,9 +20,15 @@
   const waiting = new Map();
 
   // ------------------------------------------------------------- storage
-  const area = (prefix) => ({
+  const storageListeners = [];
+  const area = (prefix, areaName) => ({
     async get(keys) {
-      const names = typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys ?? {});
+      const names =
+        typeof keys === 'string'
+          ? [keys]
+          : Array.isArray(keys)
+            ? keys
+            : Object.keys(keys ?? {});
       const out = {};
       for (const name of names) {
         const raw = localStorage.getItem(prefix + name);
@@ -30,9 +37,15 @@
       return out;
     },
     async set(items) {
+      const changes = {};
       for (const [name, value] of Object.entries(items)) {
+        const prevRaw = localStorage.getItem(prefix + name);
+        const oldValue = prevRaw !== null ? JSON.parse(prevRaw) : undefined;
         localStorage.setItem(prefix + name, JSON.stringify(value));
+        changes[name] = { oldValue, newValue: value };
       }
+      channel.postMessage({ kind: 'storage-changed', areaName, changes });
+      for (const fn of storageListeners) fn(changes, areaName);
     },
     async remove(keys) {
       for (const name of typeof keys === 'string' ? [keys] : keys) {
@@ -45,6 +58,30 @@
   // only the top frame runs it, exactly as one service worker serves every tab.
   const isWorkerHost = window.top === window;
 
+  /** delivers a message to top-frame listeners and returns the first defined reply. */
+  async function deliverLocal(message) {
+    const replies = await Promise.all(
+      listeners.map(
+        (listener) =>
+          new Promise((resolve) => {
+            let settled = false;
+            const respond = (value) => {
+              if (!settled) {
+                settled = true;
+                resolve(value);
+              }
+            };
+            const keep = listener(message, {}, respond);
+            if (keep !== true && !settled) {
+              settled = true;
+              resolve(undefined);
+            }
+          }),
+      ),
+    );
+    return replies.find((value) => value !== undefined);
+  }
+
   async function handleInWorker(message) {
     switch (message.type) {
       case 'panel-ready': {
@@ -53,19 +90,52 @@
         return stored['pending-work'] ?? { commands: [] };
       }
       case 'capture-tab': {
-        // the real worker hides the window, waits for a paint, captures, and
-        // shows it again. the same dance, with puppeteer taking the picture.
-        await deliver({ type: 'conceal-for-capture' });
+        // collect DOM snapshot while visible, then conceal window + overlay for capture.
+        let snapshot = null;
+        if (message.includeSnapshot !== false) {
+          const snapReply = await deliverLocal({ type: 'snapshot-page' });
+          if (snapReply?.ok) snapshot = snapReply.snapshot;
+        }
+        await deliverLocal({ type: 'conceal-for-capture' });
         await new Promise((resolve) => setTimeout(resolve, 60));
         try {
           const dataUrl = await window.__harnessCapture();
-          return { ok: true, dataUrl };
+          return { ok: true, dataUrl, snapshot };
         } catch (error) {
           return { ok: false, error: String(error) };
         } finally {
-          await deliver({ type: 'reveal-after-capture' });
+          await deliverLocal({ type: 'reveal-after-capture' });
         }
       }
+      case 'snapshot-page':
+      case 'set-suggestions':
+      case 'update-suggestion-style':
+      case 'clear-suggestions':
+      case 'set-guidance':
+      case 'clear-guidance':
+      case 'start-circle-select':
+      case 'cancel-circle-select':
+      case 'read-active-field':
+      case 'replace-active-field':
+      case 'autofill-status':
+      case 'apply-autofill':
+      case 'undo-autofill':
+        return deliverLocal(message);
+      case 'shortcut-triggered':
+        window.__harnessLastShortcut = message.action;
+        return { ok: true };
+      case 'open-chrome-shortcuts':
+      case 'open-mic-permission':
+        return { ok: true };
+      case 'autofill-applied':
+      case 'suggestions-dismissed':
+      case 'guidance-state':
+      case 'circle-captured':
+      case 'circle-cancelled':
+        channel.postMessage({ kind: 'broadcast', message });
+        return { ok: true };
+      case 'cdp-trusted-input':
+        return { ok: false, error: 'cdp unavailable in harness' };
       case 'close-window':
         await area('session:').set({ 'window-open': false });
         return { ok: true };
@@ -79,19 +149,12 @@
 
   /** delivers a message to every registered onMessage listener, anywhere. */
   function deliver(message) {
-    const replies = [];
-    for (const listener of listeners) {
-      replies.push(
-        new Promise((resolve) => {
-          const keep = listener(message, {}, resolve);
-          if (keep !== true) resolve(undefined);
-        }),
-      );
-    }
+    const localPromise = deliverLocal(message);
     channel.postMessage({ kind: 'broadcast', message });
-    return Promise.all(replies);
+    return localPromise;
   }
   window.__harnessDeliver = deliver;
+  window.__harnessSend = handleInWorker;
 
   channel.addEventListener('message', async (event) => {
     const data = event.data;
@@ -102,6 +165,10 @@
     if (data.kind === 'to-worker' && isWorkerHost) {
       const reply = await handleInWorker(data.message);
       channel.postMessage({ kind: 'reply', id: data.id, reply });
+      return;
+    }
+    if (data.kind === 'storage-changed') {
+      for (const fn of storageListeners) fn(data.changes, data.areaName);
       return;
     }
     if (data.kind === 'reply') {
@@ -137,6 +204,16 @@
         },
       },
     },
-    storage: { local: area('local:'), session: area('session:') },
+    storage: {
+      local: area('local:', 'local'),
+      session: area('session:', 'session'),
+      onChanged: {
+        addListener: (fn) => storageListeners.push(fn),
+        removeListener: (fn) => {
+          const at = storageListeners.indexOf(fn);
+          if (at !== -1) storageListeners.splice(at, 1);
+        },
+      },
+    },
   };
 })();

@@ -5,6 +5,8 @@
 // provider so switching provider does not throw the other two away.
 
 import { DEFAULT_MODELS } from '~/llm/models';
+import { isAutofillMode, type AutofillMode } from './autofill';
+import { coerceShortcuts, DEFAULT_SHORTCUTS, type ShortcutMap } from './shortcuts';
 import { isEffort, isProviderId, type Effort, type ProviderId } from './types';
 
 export interface Settings {
@@ -12,11 +14,27 @@ export interface Settings {
   /** free text per provider, so any id the key can reach works. */
   models: Record<ProviderId, string>;
   effort: Effort;
-  /** preferred language for code answers, e.g. `python`. */
+  /** preferred language when writing code, e.g. `python`. */
   codeLanguage: string;
-  /** `auto` matches the language of the question. */
+  /** `auto` matches the language of the page or question. */
   replyLanguage: string;
   accent: string;
+  /** `suggest` shows borders + Tab/button accept; `auto` fills immediately; `off` disables DOM snapshots. */
+  autofillMode: AutofillMode;
+  /** suggestion border opacity on the page: 0 (fully transparent) to 1. */
+  autofillOverlayOpacity: number;
+  /** press Tab on the page to accept active autofill suggestions. */
+  autofillTabToAccept: boolean;
+  /** automatically screenshot the active tab when running solve/autofill with no queued shots. */
+  autoCapture: boolean;
+  /** fast autofill: DOM+text without heavy screenshot + low reasoning effort when fields are readable. */
+  autofillFastMode: boolean;
+  /** optional local user profile/memory (name, role, bio, tone) used when drafting/filling forms. */
+  autofillProfile: string;
+  /** opt-in chrome.debugger CDP fallback for inputs that reject synthetic DOM events (local CDP build). */
+  trustedInputCdp: boolean;
+  /** user-editable keyboard shortcuts for direct page actions and overlay controls. */
+  shortcuts: ShortcutMap;
 }
 
 export interface Keys {
@@ -45,6 +63,14 @@ export const DEFAULT_SETTINGS: Settings = {
   codeLanguage: 'python',
   replyLanguage: 'auto',
   accent: '#dd2f7f',
+  autofillMode: 'suggest',
+  autofillOverlayOpacity: 0.85,
+  autofillTabToAccept: true,
+  autoCapture: true,
+  autofillFastMode: true,
+  autofillProfile: '',
+  trustedInputCdp: false,
+  shortcuts: { ...DEFAULT_SHORTCUTS },
 };
 
 export const DEFAULT_KEYS: Keys = { anthropic: '', openai: '', google: '' };
@@ -69,6 +95,9 @@ export function coerceSettings(raw: unknown): Settings {
   const models = (input.models ?? {}) as Partial<Record<ProviderId, string>>;
   const text = (value: unknown, fallback: string) =>
     typeof value === 'string' && value.trim() ? value.trim() : fallback;
+  const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback);
+  const unit = (value: unknown, fallback: number) =>
+    typeof value === 'number' && Number.isFinite(value) ? clamp(value, 0, 1) : fallback;
 
   return {
     provider: isProviderId(input.provider) ? input.provider : DEFAULT_SETTINGS.provider,
@@ -81,6 +110,22 @@ export function coerceSettings(raw: unknown): Settings {
     codeLanguage: text(input.codeLanguage, DEFAULT_SETTINGS.codeLanguage),
     replyLanguage: text(input.replyLanguage, DEFAULT_SETTINGS.replyLanguage),
     accent: text(input.accent, DEFAULT_SETTINGS.accent),
+    autofillMode: isAutofillMode(input.autofillMode)
+      ? input.autofillMode
+      : DEFAULT_SETTINGS.autofillMode,
+    autofillOverlayOpacity: unit(
+      input.autofillOverlayOpacity,
+      DEFAULT_SETTINGS.autofillOverlayOpacity,
+    ),
+    autofillTabToAccept: bool(input.autofillTabToAccept, DEFAULT_SETTINGS.autofillTabToAccept),
+    autoCapture: bool(input.autoCapture, DEFAULT_SETTINGS.autoCapture),
+    autofillFastMode: bool(input.autofillFastMode, DEFAULT_SETTINGS.autofillFastMode),
+    autofillProfile:
+      typeof input.autofillProfile === 'string'
+        ? input.autofillProfile.slice(0, 2000)
+        : DEFAULT_SETTINGS.autofillProfile,
+    trustedInputCdp: bool(input.trustedInputCdp, DEFAULT_SETTINGS.trustedInputCdp),
+    shortcuts: coerceShortcuts(input.shortcuts),
   };
 }
 

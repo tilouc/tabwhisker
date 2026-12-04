@@ -18,6 +18,7 @@ export default defineConfig({
     emptyOutDir: true,
     target: 'chrome120',
     sourcemap: false,
+    modulePreload: false,
     rollupOptions: {
       input: {
         panel: resolve(here, 'src/app/index.html'),

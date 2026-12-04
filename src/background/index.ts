@@ -13,16 +13,24 @@ import {
   isInjectable,
   queuePending,
   type AckReply,
+  type AutofillResult,
   type CaptureReply,
   type Pending,
   type Quote,
   type RuntimeMessage,
+  type SnapshotReply,
+  type TriggeredShortcutAction,
   type UiCommand,
+  type UndoResult,
 } from '~/shared/protocol';
+import { loadSettings } from '~/shared/settings';
+import { runCdpTrustedInput } from './cdp';
+import { runHeadlessAutofill } from './headless-autofill';
 
 const OPEN_KEY = 'window-open';
 const PENDING_KEY = 'pending-work';
 const MENU_ID = 'tabwhisker-ask-about-selection';
+let pendingCircle: Extract<RuntimeMessage, { type: 'circle-captured' }> | null = null;
 
 /** long enough for the page to composite one frame with the window hidden. */
 const PAINT_DELAY_MS = 40;
@@ -133,7 +141,10 @@ async function commandToUi(command: UiCommand): Promise<void> {
  * the window must not be in its own screenshot, so the content script hides it,
  * confirms the page has painted without it, and only then does the capture run.
  */
-async function captureTab(tab: chrome.tabs.Tab): Promise<CaptureReply> {
+async function captureTab(
+  tab: chrome.tabs.Tab,
+  includeSnapshot = true,
+): Promise<CaptureReply> {
   if (tab.id === undefined) return { ok: false, error: 'no tab to capture.' };
   if (!isInjectable(tab.url)) {
     return { ok: false, error: 'this page cannot be captured by an extension.' };
@@ -142,13 +153,102 @@ async function captureTab(tab: chrome.tabs.Tab): Promise<CaptureReply> {
   await tell(tab.id, { type: 'conceal-for-capture' });
   await delay(PAINT_DELAY_MS);
   try {
+    let snapshot = null;
+    if (includeSnapshot) {
+      const snapReply = (await tell(tab.id, { type: 'snapshot-page' })) as SnapshotReply | null;
+      if (snapReply?.ok) snapshot = snapReply.snapshot;
+    }
     const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-    return { ok: true, dataUrl };
+    return { ok: true, dataUrl, snapshot };
   } catch (error) {
     const message = error instanceof Error ? error.message : 'the capture failed.';
     return { ok: false, error: message.toLowerCase() };
   } finally {
     await tell(tab.id, { type: 'reveal-after-capture' });
+  }
+}
+
+async function resolveTargetTab(sender: chrome.runtime.MessageSender): Promise<chrome.tabs.Tab | null> {
+  if (sender.tab?.id !== undefined) {
+    if (sender.tab.active === false) return null;
+    return sender.tab;
+  }
+  return activeTab();
+}
+
+// prevents double-firing if a user triggers both a chrome manifest command and
+// an in-page shortcut binding for the same action within 250ms.
+const recentActions = new Map<string, number>();
+function dedupeAction(key: string): boolean {
+  const now = Date.now();
+  const prev = recentActions.get(key) ?? 0;
+  if (now - prev < 250) return false;
+  recentActions.set(key, now);
+  return true;
+}
+
+async function triggerDirectAutofill(tab?: chrome.tabs.Tab | null): Promise<void> {
+  const target = tab ?? (await activeTab());
+  if (!target) return;
+  await runHeadlessAutofill(target, {
+    ensureInjected,
+    tell,
+    captureTab,
+    openWindow,
+  });
+}
+
+async function triggerDirectUndo(tab?: chrome.tabs.Tab | null): Promise<void> {
+  const target = tab ?? (await activeTab());
+  if (!target?.id) return;
+  const [reply, settings] = await Promise.all([
+    tell(target.id, { type: 'undo-autofill' }) as Promise<UndoResult | null>,
+    loadSettings(),
+  ]);
+  const text = reply?.ok
+    ? `undid ${reply.restoredCount} field${reply.restoredCount === 1 ? '' : 's'}.`
+    : (reply?.error ?? 'nothing to undo.');
+  void tell(target.id, {
+    type: 'autofill-status',
+    text,
+    tone: reply?.ok ? 'good' : 'bad',
+    overlayOpacity: settings.autofillOverlayOpacity,
+    accent: settings.accent,
+  });
+}
+
+async function dispatchShortcutAction(
+  action: TriggeredShortcutAction,
+  tab?: chrome.tabs.Tab | null,
+): Promise<void> {
+  if (!dedupeAction(action)) return;
+  switch (action) {
+    case 'toggleWindow':
+      await toggleWindow();
+      break;
+    case 'autofill':
+      await triggerDirectAutofill(tab);
+      break;
+    case 'circleSelect': {
+      const target = tab ?? (await activeTab());
+      if (target?.id !== undefined && (await ensureInjected(target))) {
+        const settings = await loadSettings();
+        await tell(target.id, { type: 'start-circle-select', accent: settings.accent });
+      }
+      break;
+    }
+    case 'capture':
+      await commandToUi('capture');
+      break;
+    case 'solve':
+      await commandToUi('solve');
+      break;
+    case 'reset':
+      await commandToUi('reset');
+      break;
+    case 'undoAutofill':
+      await triggerDirectUndo(tab);
+      break;
   }
 }
 
@@ -162,25 +262,35 @@ chrome.runtime.onInstalled.addListener(() => {
       contexts: ['selection'],
     });
   });
+
+  // inject content.js into already-open web tabs so direct shortcuts work
+  // immediately after installing or reloading without forcing a page refresh.
+  void chrome.tabs
+    .query({ url: ['http://*/*', 'https://*/*'] })
+    .then((tabs) => Promise.all(tabs.map((tab) => ensureInjected(tab))))
+    .catch(() => {});
 });
 
 chrome.action.onClicked.addListener(() => {
   void toggleWindow();
 });
 
-chrome.commands.onCommand.addListener((command) => {
+chrome.commands.onCommand.addListener((command, tab) => {
   switch (command) {
     case 'toggle-window':
-      void toggleWindow();
+      void dispatchShortcutAction('toggleWindow', tab);
       break;
     case 'capture':
-      void commandToUi('capture');
+      void dispatchShortcutAction('capture', tab);
       break;
     case 'solve':
-      void commandToUi('solve');
+      void dispatchShortcutAction('solve', tab);
+      break;
+    case 'autofill':
+      void dispatchShortcutAction('autofill', tab);
       break;
     case 'reset':
-      void commandToUi('reset');
+      void dispatchShortcutAction('reset', tab);
       break;
     default:
       break;
@@ -213,6 +323,13 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
         const pending = await readPending();
         await chrome.storage.session.remove(PENDING_KEY);
         sendResponse(pending);
+        if (pendingCircle) {
+          const payload = pendingCircle;
+          pendingCircle = null;
+          setTimeout(() => {
+            chrome.runtime.sendMessage(payload).catch(() => {});
+          }, 40);
+        }
       })();
       return true;
     }
@@ -220,8 +337,144 @@ chrome.runtime.onMessage.addListener((message: RuntimeMessage, sender, sendRespo
     case 'capture-tab': {
       void (async () => {
         // a message from the ui iframe carries the tab it is floating over.
-        const tab = sender.tab ?? (await activeTab());
-        sendResponse(tab ? await captureTab(tab) : { ok: false, error: 'no active tab.' });
+        const tab = await resolveTargetTab(sender);
+        sendResponse(
+          tab
+            ? await captureTab(tab, message.includeSnapshot !== false)
+            : { ok: false, error: 'no active tab.' },
+        );
+      })();
+      return true;
+    }
+
+    case 'snapshot-page':
+    case 'set-suggestions':
+    case 'update-suggestion-style':
+    case 'clear-suggestions':
+    case 'set-guidance':
+    case 'clear-guidance':
+    case 'start-circle-select':
+    case 'cancel-circle-select':
+    case 'read-active-field':
+    case 'replace-active-field': {
+      void (async () => {
+        const tab = await resolveTargetTab(sender);
+        if (!tab?.id) {
+          sendResponse({ ok: false, error: 'no active tab.' } satisfies AckReply);
+          return;
+        }
+        const reply = (await tell(tab.id, message)) as AckReply | SnapshotReply | null;
+        sendResponse(reply ?? { ok: false, error: 'page script unavailable.' });
+      })();
+      return true;
+    }
+
+    case 'circle-selected': {
+      void (async () => {
+        const tab = await resolveTargetTab(sender);
+        if (!tab?.id) {
+          sendResponse({ ok: false, error: 'no active tab.' } satisfies AckReply);
+          return;
+        }
+        const captured = await captureTab(tab, true);
+        if (captured.ok) {
+          const circlePayload: Extract<RuntimeMessage, { type: 'circle-captured' }> = {
+            type: 'circle-captured',
+            dataUrl: captured.dataUrl,
+            rect: message.rect,
+            ...(message.snappedText ? { snappedText: message.snappedText } : {}),
+            snapshot: captured.snapshot ?? null,
+          };
+          const wasOpen = await isOpen();
+          await showIn(tab);
+          await setOpen(true);
+          if (wasOpen) {
+            pendingCircle = null;
+            await delay(40);
+            chrome.runtime.sendMessage(circlePayload).catch(() => {
+              pendingCircle = circlePayload;
+            });
+          } else {
+            // freshly mounted iframe drains this cleanly on `panel-ready`.
+            pendingCircle = circlePayload;
+          }
+        }
+        sendResponse({ ok: captured.ok } satisfies AckReply);
+      })();
+      return true;
+    }
+
+    case 'open-mic-permission': {
+      void chrome.tabs
+        .create({ url: chrome.runtime.getURL('panel.html?mic=1') })
+        .catch(() => {});
+      sendResponse({ ok: true } satisfies AckReply);
+      return false;
+    }
+
+    case 'shortcut-triggered': {
+      void (async () => {
+        const tab = await resolveTargetTab(sender);
+        await dispatchShortcutAction(message.action, tab);
+        sendResponse({ ok: true } satisfies AckReply);
+      })();
+      return true;
+    }
+
+    case 'open-chrome-shortcuts': {
+      void chrome.tabs.create({ url: 'chrome://extensions/shortcuts' }).catch(() => {});
+      sendResponse({ ok: true } satisfies AckReply);
+      return false;
+    }
+
+    case 'apply-autofill': {
+      void (async () => {
+        const tab = await resolveTargetTab(sender);
+        if (!tab?.id) {
+          sendResponse({
+            ok: false,
+            appliedCount: 0,
+            totalCount: message.plan.actions.length,
+            outcomes: [],
+            error: 'no active tab.',
+          } satisfies AutofillResult);
+          return;
+        }
+        const reply = (await tell(tab.id, message)) as AutofillResult | null;
+        sendResponse(
+          reply ?? {
+            ok: false,
+            appliedCount: 0,
+            totalCount: message.plan.actions.length,
+            outcomes: [],
+            error: 'page script unavailable.',
+          },
+        );
+      })();
+      return true;
+    }
+
+    case 'undo-autofill': {
+      void (async () => {
+        const tab = await resolveTargetTab(sender);
+        if (!tab?.id) {
+          sendResponse({ ok: false, restoredCount: 0, error: 'no active tab.' } satisfies UndoResult);
+          return;
+        }
+        const reply = (await tell(tab.id, message)) as UndoResult | null;
+        sendResponse(reply ?? { ok: false, restoredCount: 0, error: 'page script unavailable.' });
+      })();
+      return true;
+    }
+
+    case 'cdp-trusted-input': {
+      void (async () => {
+        const tab = sender.tab;
+        if (!tab?.id || tab.active === false) {
+          sendResponse({ ok: false, error: 'active tab required for cdp input.' } satisfies AckReply);
+          return;
+        }
+        sendResponse(await runCdpTrustedInput(tab.id, message.request));
       })();
       return true;
     }

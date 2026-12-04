@@ -177,6 +177,44 @@ describe('coerceSettings', () => {
   it('defaults the reply language to auto', () => {
     expect(coerceSettings({}).replyLanguage).toBe('auto');
   });
+
+  it('coerces autofill settings and allows exact 0% transparent border opacity', () => {
+    const transparent = coerceSettings({
+      autofillMode: 'auto',
+      autofillOverlayOpacity: 0,
+      autofillTabToAccept: false,
+      autoCapture: false,
+      autofillFastMode: false,
+      autofillProfile: 'Alice — engineer',
+      trustedInputCdp: true,
+    });
+    expect(transparent.autofillMode).toBe('auto');
+    expect(transparent.autofillOverlayOpacity).toBe(0);
+    expect(transparent.autofillTabToAccept).toBe(false);
+    expect(transparent.autoCapture).toBe(false);
+    expect(transparent.autofillFastMode).toBe(false);
+    expect(transparent.autofillProfile).toBe('Alice — engineer');
+    expect(transparent.trustedInputCdp).toBe(true);
+
+    const clamped = coerceSettings({
+      autofillMode: 'bogus',
+      autofillOverlayOpacity: 4.5,
+      autofillTabToAccept: 'yes',
+      autoCapture: 1,
+      autofillFastMode: 'fast',
+      autofillProfile: 'x'.repeat(2500),
+      trustedInputCdp: 'true',
+    });
+    expect(clamped.autofillMode).toBe(DEFAULT_SETTINGS.autofillMode);
+    expect(clamped.autofillOverlayOpacity).toBe(1);
+    expect(clamped.autofillTabToAccept).toBe(DEFAULT_SETTINGS.autofillTabToAccept);
+    expect(clamped.autoCapture).toBe(DEFAULT_SETTINGS.autoCapture);
+    expect(clamped.autofillFastMode).toBe(DEFAULT_SETTINGS.autofillFastMode);
+    expect(clamped.autofillProfile).toHaveLength(2000);
+    expect(clamped.trustedInputCdp).toBe(false);
+
+    expect(coerceSettings({ autofillOverlayOpacity: -2 }).autofillOverlayOpacity).toBe(0);
+  });
 });
 
 describe('coerceKeys', () => {

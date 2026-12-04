@@ -8,6 +8,7 @@
   "scripts": {
     "icons": "node scripts/icons.mjs",
     "build": "node scripts/build.mjs",
+    "build:cdp": "node scripts/build.mjs --cdp",
     "dev": "vite build --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

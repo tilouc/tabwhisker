@@ -1,24 +1,24 @@
-// the one entry point the ui uses: pick an adapter, run it, and turn whatever
-// goes wrong into an `error` event instead of a thrown exception, so a failed
-// request renders in the window like any other outcome.
+// the one entry point used by both the ui and the background service worker:
+// pick an adapter, run it, and turn whatever goes wrong into an `error` event
+// instead of a thrown exception.
+//
+// note: adapters are imported statically because chrome mv3 service workers
+// forbid dynamic `import()` (and vite's modulepreload helper touches `document`).
 
+import { streamAnthropic, verifyAnthropic } from './anthropic';
+import { streamGoogle, verifyGoogle } from './google';
 import { PROVIDER_LABELS } from './models';
+import { streamOpenai, verifyOpenai } from './openai';
 import type { ProviderId, Request, StreamEvent } from '~/shared/types';
 
 /** generous enough for a long code answer, short of the endpoint's ceiling. */
 export const MAX_TOKENS = 16_000;
 
-/**
- * the adapters load on demand. only one provider is ever in use, and the
- * anthropic sdk is by far the largest thing in the extension — keeping it out
- * of the initial bundle is what lets the window paint immediately.
- */
-const ADAPTERS: Record<ProviderId, () => Promise<(request: Request) => AsyncGenerator<StreamEvent>>> =
-  {
-    anthropic: () => import('./anthropic').then((module) => module.streamAnthropic),
-    openai: () => import('./openai').then((module) => module.streamOpenai),
-    google: () => import('./google').then((module) => module.streamGoogle),
-  };
+const ADAPTERS: Record<ProviderId, (request: Request) => AsyncGenerator<StreamEvent>> = {
+  anthropic: streamAnthropic,
+  openai: streamOpenai,
+  google: streamGoogle,
+};
 
 /** an aborted request is the user's doing, not a failure to report. */
 export function isAbort(error: unknown): boolean {
@@ -51,8 +51,7 @@ export async function* runStream(request: Request): AsyncGenerator<StreamEvent> 
   }
 
   try {
-    const adapter = await ADAPTERS[request.provider]();
-    yield* adapter(request);
+    yield* ADAPTERS[request.provider](request);
   } catch (error) {
     if (isAbort(error)) {
       yield { type: 'done', stopReason: 'aborted' };
@@ -83,11 +82,11 @@ export async function verifyKey(
 
   try {
     if (provider === 'anthropic') {
-      await (await import('./anthropic')).verifyAnthropic(model, key, signal);
+      await verifyAnthropic(model, key, signal);
     } else if (provider === 'openai') {
-      await (await import('./openai')).verifyOpenai(model, key, signal);
+      await verifyOpenai(model, key, signal);
     } else {
-      await (await import('./google')).verifyGoogle(model, key, signal);
+      await verifyGoogle(model, key, signal);
     }
     return { ok: true, message: `key works, and ${model.trim()} is reachable.` };
   } catch (error) {
