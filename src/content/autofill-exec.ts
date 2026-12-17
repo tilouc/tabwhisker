@@ -8,11 +8,15 @@ import {
   type AutofillActionOutcome,
   type AutofillPlan,
   type AutofillResult,
+  type AutofillVerification,
   type UndoResult,
 } from '~/shared/autofill';
 import type { AckReply, CdpInputRequest, RuntimeMessage } from '~/shared/protocol';
 import {
   extractSafetyMeta,
+  findAssociatedLabel,
+  findRemountedStepButton,
+  getAccessibleShadowRoot,
   getVisualRect,
   resolveSnapshotElement,
   type ResolvedElement,
@@ -34,16 +38,61 @@ let applyCounter = 0;
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+function isInputEl(el: Element): el is HTMLInputElement {
+  return el.tagName === 'INPUT';
+}
+
+function isTextAreaEl(el: Element): el is HTMLTextAreaElement {
+  return el.tagName === 'TEXTAREA';
+}
+
+function isSelectEl(el: Element): el is HTMLSelectElement {
+  return el.tagName === 'SELECT';
+}
+
+function isButtonEl(el: Element): el is HTMLButtonElement {
+  return el.tagName === 'BUTTON';
+}
+
+function isComboboxInput(el: HTMLElement): boolean {
+  if (!isInputEl(el)) return false;
+  const role = (el.getAttribute('role') ?? '').toLowerCase();
+  return (
+    role === 'combobox' ||
+    el.getAttribute('aria-haspopup') === 'listbox' ||
+    el.id.startsWith('react-select-') ||
+    (el.getAttribute('aria-autocomplete') === 'list' &&
+      el.closest('[class*="select"], [class*="combobox"], [class*="autocomplete"]') !== null)
+  );
+}
+
+function isControlDisabled(el: HTMLElement): boolean {
+  if (isButtonEl(el) || isInputEl(el) || isSelectEl(el) || isTextAreaEl(el)) {
+    if (el.disabled) return true;
+  }
+  return el.getAttribute('aria-disabled') === 'true';
+}
+
+async function waitUntilEnabled(el: HTMLElement, maxWaitMs = 900): Promise<boolean> {
+  const deadline = Date.now() + maxWaitMs;
+  while (Date.now() <= deadline) {
+    if (!el.isConnected) return false;
+    if (!isControlDisabled(el)) return true;
+    await delay(50);
+  }
+  return el.isConnected && !isControlDisabled(el);
+}
+
 function setNativeValue(
   el: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
   value: string,
 ): void {
-  const proto =
-    el instanceof HTMLTextAreaElement
-      ? HTMLTextAreaElement.prototype
-      : el instanceof HTMLSelectElement
-        ? HTMLSelectElement.prototype
-        : HTMLInputElement.prototype;
+  const win = el.ownerDocument?.defaultView ?? window;
+  const proto = isTextAreaEl(el)
+    ? win.HTMLTextAreaElement.prototype
+    : isSelectEl(el)
+      ? win.HTMLSelectElement.prototype
+      : win.HTMLInputElement.prototype;
   const descriptor = Object.getOwnPropertyDescriptor(proto, 'value');
   if (descriptor?.set) {
     descriptor.set.call(el, value);
@@ -53,7 +102,8 @@ function setNativeValue(
 }
 
 function setNativeChecked(el: HTMLInputElement, checked: boolean): void {
-  const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
+  const win = el.ownerDocument?.defaultView ?? window;
+  const descriptor = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'checked');
   if (descriptor?.set) {
     descriptor.set.call(el, checked);
   } else {
@@ -121,19 +171,21 @@ function captureUndo(resolved: ResolvedElement, action: AutofillAction): UndoRec
     visualTarget: new WeakRef(resolved.visualTarget),
   };
 
-  if (el instanceof HTMLSelectElement) {
+  if (isSelectEl(el)) {
     return { ...base, kind: 'select', prevValue: el.value };
   }
-  if (el instanceof HTMLInputElement && (el.type === 'radio' || el.type === 'checkbox')) {
+  if (isInputEl(el) && (el.type === 'radio' || el.type === 'checkbox')) {
     let prevGroupRadio: WeakRef<HTMLInputElement> | undefined;
     if (el.type === 'radio' && el.name && !el.checked) {
-      const root: Document | ShadowRoot = el.getRootNode() instanceof ShadowRoot
-        ? (el.getRootNode() as ShadowRoot)
-        : el.ownerDocument;
+      const rootNode = el.getRootNode();
+      const root: Document | ShadowRoot =
+        rootNode && 'querySelectorAll' in rootNode
+          ? (rootNode as Document | ShadowRoot)
+          : el.ownerDocument;
       const radios = root.querySelectorAll('input[type="radio"]');
       for (const candidate of radios) {
         if (
-          candidate instanceof HTMLInputElement &&
+          isInputEl(candidate) &&
           candidate !== el &&
           candidate.name === el.name &&
           candidate.form === el.form &&
@@ -151,7 +203,7 @@ function captureUndo(resolved: ResolvedElement, action: AutofillAction): UndoRec
       ...(prevGroupRadio ? { prevGroupRadio } : {}),
     };
   }
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (isInputEl(el) || isTextAreaEl(el)) {
     return { ...base, kind: 'input-value', prevValue: el.value };
   }
   const role = (el.getAttribute('role') ?? '').toLowerCase();
@@ -168,7 +220,7 @@ function applyFillDom(el: HTMLElement, value: string): boolean {
   el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   el.focus({ preventScroll: true });
 
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (isInputEl(el) || isTextAreaEl(el)) {
     const win = el.ownerDocument.defaultView ?? window;
     try {
       el.dispatchEvent(
@@ -190,7 +242,7 @@ function applyFillDom(el: HTMLElement, value: string): boolean {
 
     // verify post-write state (allow trimmed/numeric formatting tolerance).
     if (el.value === value) return true;
-    if (el instanceof HTMLInputElement && el.type === 'number') {
+    if (isInputEl(el) && el.type === 'number') {
       return Number(el.value) === Number(value);
     }
     return el.value.trim() === value.trim();
@@ -198,14 +250,25 @@ function applyFillDom(el: HTMLElement, value: string): boolean {
 
   if (el.isContentEditable || el.getAttribute('role') === 'textbox') {
     const doc = el.ownerDocument;
-    const selection = doc.getSelection();
-    if (selection) {
+    const win = doc.defaultView ?? window;
+    const target = value.trim();
+    const matchesTarget = (): boolean => {
+      const current = (el.innerText || el.textContent || '').trim();
+      if (target === '') return current === '';
+      if (!current) return false;
+      return current.includes(target) || target.includes(current);
+    };
+
+    const selectAll = (): void => {
+      const selection = doc.getSelection();
+      if (!selection) return;
       const range = doc.createRange();
       range.selectNodeContents(el);
       selection.removeAllRanges();
       selection.addRange(range);
-    }
+    };
 
+    selectAll();
     let inserted = false;
     try {
       inserted = doc.execCommand('insertText', false, value);
@@ -213,23 +276,43 @@ function applyFillDom(el: HTMLElement, value: string): boolean {
       inserted = false;
     }
 
-    if (!inserted) {
+    // ProseMirror / TipTap / Lexical / Slate editors often ignore execCommand
+    // but natively process a ClipboardEvent('paste') with a DataTransfer payload.
+    if ((!inserted || !matchesTarget()) && target !== '') {
+      try {
+        if (typeof win.ClipboardEvent === 'function' && typeof win.DataTransfer === 'function') {
+          selectAll();
+          const dt = new win.DataTransfer();
+          dt.setData('text/plain', value);
+          const pasteEvent = new win.ClipboardEvent('paste', {
+            bubbles: true,
+            cancelable: true,
+            composed: true,
+            clipboardData: dt,
+          });
+          el.dispatchEvent(pasteEvent);
+          if (matchesTarget()) inserted = true;
+        }
+      } catch {
+        // fall through to textContent fallback below
+      }
+    }
+
+    if (!inserted || !matchesTarget()) {
       el.textContent = value;
       dispatchInputSequence(el, value);
     } else {
       el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
     }
 
-    const current = (el.innerText || el.textContent || '').trim();
-    const target = value.trim();
-    return target === '' ? current === '' : current.includes(target) || target.includes(current);
+    return matchesTarget();
   }
 
   return false;
 }
 
 function applySelectDom(el: HTMLElement, value: string): boolean {
-  if (!(el instanceof HTMLSelectElement)) return false;
+  if (!isSelectEl(el)) return false;
   const needle = value.trim().toLowerCase();
   const options = [...el.options];
   const match =
@@ -248,7 +331,7 @@ function applySelectDom(el: HTMLElement, value: string): boolean {
 }
 
 function readCheckedState(el: HTMLElement): boolean | null {
-  if (el instanceof HTMLInputElement && (el.type === 'radio' || el.type === 'checkbox')) {
+  if (isInputEl(el) && (el.type === 'radio' || el.type === 'checkbox')) {
     return el.checked;
   }
   const ariaChecked = el.getAttribute('aria-checked');
@@ -271,7 +354,7 @@ function applyCheckDom(resolved: ResolvedElement, wantChecked: boolean): boolean
   const afterClick = readCheckedState(element);
   if (afterClick === wantChecked) return true;
 
-  if (element instanceof HTMLInputElement && (element.type === 'radio' || element.type === 'checkbox')) {
+  if (isInputEl(element) && (element.type === 'radio' || element.type === 'checkbox')) {
     setNativeChecked(element, wantChecked);
     dispatchInputSequence(element, String(wantChecked));
     return element.checked === wantChecked;
@@ -280,25 +363,115 @@ function applyCheckDom(resolved: ResolvedElement, wantChecked: boolean): boolean
   return afterClick !== before;
 }
 
+function findComboboxOptionMatch(
+  doc: Document,
+  needle: string,
+  exclude: HTMLElement,
+): HTMLElement | null {
+  const selector =
+    '[role="option"], [role="menuitem"], [id*="-option-"], [class*="-option"], [class*="select__option"], [role="listbox"] li, :popover-open li, :popover-open button, li, button';
+  let exactMatch: HTMLElement | null = null;
+  let partialMatch: HTMLElement | null = null;
+
+  const scan = (root: Document | ShadowRoot, depth = 0): void => {
+    if (depth > 4 || exactMatch) return;
+    let nodes: NodeListOf<Element>;
+    try {
+      nodes = root.querySelectorAll(selector);
+    } catch {
+      nodes = root.querySelectorAll(
+        '[role="option"], [role="menuitem"], [id*="-option-"], [class*="-option"], [class*="select__option"], [role="listbox"] li, li, button',
+      );
+    }
+    for (const node of nodes) {
+      if (node.nodeType !== 1) continue;
+      const el = node as HTMLElement;
+      // cheap text pre-filter BEFORE triggering layout via getBoundingClientRect()
+      const text = (el.textContent ?? '').trim().toLowerCase();
+      if (!text || !text.includes(needle)) continue;
+      if (el === exclude || exclude.contains(el)) continue;
+      if (el.closest('#tabwhisker-host')) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 8 || rect.height < 8) continue;
+      if (text === needle) {
+        exactMatch = el;
+        return;
+      }
+      if (!partialMatch) partialMatch = el;
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (exactMatch) return;
+      const sr = getAccessibleShadowRoot(el);
+      if (sr) scan(sr, depth + 1);
+    }
+  };
+  scan(doc);
+
+  return exactMatch ?? partialMatch;
+}
+
+/** adaptive short-poll for async combobox popovers (resolves in ~25ms instead of fixed 140-180ms sleeps). */
+async function waitForComboboxOption(
+  doc: Document,
+  needle: string,
+  exclude: HTMLElement,
+  maxWaitMs: number,
+): Promise<HTMLElement | null> {
+  const stepMs = 25;
+  const deadline = Date.now() + maxWaitMs;
+  for (;;) {
+    const match = findComboboxOptionMatch(doc, needle, exclude);
+    if (match) return match;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    await delay(Math.min(stepMs, remaining));
+  }
+}
+
 async function applyComboboxSelectDom(resolved: ResolvedElement, value: string): Promise<boolean> {
   const { element, visualTarget } = resolved;
+  const needle = value.trim().toLowerCase();
+  if (!needle) return false;
+
   visualTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   dispatchClickSequence(visualTarget);
-  await delay(120);
+  await delay(25);
 
-  const needle = value.trim().toLowerCase();
   const doc = element.ownerDocument;
-  const candidates = [...doc.querySelectorAll('[role="option"], [role="menuitem"], li, button')].filter(
-    (node): node is HTMLElement => node instanceof HTMLElement && node.offsetParent !== null,
-  );
+  let match = await waitForComboboxOption(doc, needle, visualTarget, 115);
+  if (match) {
+    dispatchClickSequence(match);
+    return true;
+  }
 
-  const match =
-    candidates.find((node) => (node.textContent ?? '').trim().toLowerCase() === needle) ??
-    candidates.find((node) => (node.textContent ?? '').trim().toLowerCase().includes(needle));
+  // searchable / typeahead comboboxes (React-Select, MUI Autocomplete, Subjects inputs):
+  // type the query into the inner <input> so filtered menu options appear.
+  const inputEl = isInputEl(element)
+    ? element
+    : (visualTarget.querySelector('input:not([type="hidden"])') as HTMLInputElement | null);
+  if (inputEl && isInputEl(inputEl)) {
+    inputEl.focus({ preventScroll: true });
+    setNativeValue(inputEl, value);
+    dispatchInputSequence(inputEl, value);
+    await delay(30);
 
-  if (!match) return false;
-  dispatchClickSequence(match);
-  return true;
+    match = await waitForComboboxOption(doc, needle, visualTarget, 150);
+    if (match) {
+      dispatchClickSequence(match);
+      return true;
+    }
+
+    const win = doc.defaultView ?? window;
+    inputEl.dispatchEvent(
+      new win.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }),
+    );
+    inputEl.dispatchEvent(
+      new win.KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }),
+    );
+    return true;
+  }
+
+  return false;
 }
 
 async function tryCdpFallback(
@@ -324,17 +497,216 @@ async function tryCdpFallback(
   }
 }
 
+const VERIFY_ERROR_SELECTOR = [
+  '[role="alert"]',
+  '[aria-live="assertive"]',
+  '.invalid-feedback',
+  '.error-message',
+  '.field-error',
+  '[data-error="true"]',
+  '[class*="error-text"]',
+  '[class*="helper-error"]',
+].join(', ');
+
+const VERIFY_CONTROL_SELECTOR = [
+  'input:not([type="hidden"]):not([type="password"]):not([type="file"]):not([type="submit"]):not([type="reset"]):not([type="image"])',
+  'textarea',
+  'select',
+  '[role="combobox"]',
+  '[role="textbox"]',
+  '[contenteditable="true"]',
+  '[contenteditable=""]',
+  '[role="radio"]',
+  '[role="checkbox"]',
+  '[role="switch"]',
+].join(', ');
+
+function isVisibleForVerify(el: HTMLElement): boolean {
+  const win = el.ownerDocument?.defaultView ?? window;
+  const style = win.getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden') return false;
+  if (Number.parseFloat(style.opacity) === 0) return false;
+  const rect = el.getBoundingClientRect();
+  return rect.width >= 4 && rect.height >= 4;
+}
+
+function isControlVisibleForVerify(el: HTMLElement): boolean {
+  if (isVisibleForVerify(el)) return true;
+  if (isComboboxInput(el)) {
+    const combo = el.parentElement?.closest(
+      '[class*="-control"], [class*="select__control"], [class*="combobox"], [role="combobox"]',
+    );
+    if (combo && combo.nodeType === 1 && isVisibleForVerify(combo as HTMLElement)) return true;
+  }
+  if (isInputEl(el) && (el.type === 'radio' || el.type === 'checkbox')) {
+    const lbl = findAssociatedLabel(el);
+    if (lbl && isVisibleForVerify(lbl)) return true;
+  }
+  return false;
+}
+
+function labelForVerifiedControl(el: HTMLElement): string {
+  const aria = (el.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim();
+  if (aria) return aria.slice(0, 48);
+  const assoc = findAssociatedLabel(el);
+  if (assoc) {
+    const txt = (assoc.innerText || assoc.textContent || '').replace(/\s+/g, ' ').trim();
+    if (txt) return txt.slice(0, 48);
+  }
+  if (isInputEl(el) || isTextAreaEl(el)) {
+    const ph = el.placeholder.trim();
+    if (ph) return ph.slice(0, 48);
+  }
+  if (isComboboxInput(el)) {
+    const combo = el.parentElement?.closest(
+      '[class*="-control"], [class*="select__control"], [class*="combobox"], [role="combobox"]',
+    );
+    const ph = combo?.querySelector('[class*="placeholder"], [class*="Placeholder"]')?.textContent?.trim();
+    if (ph) return ph.slice(0, 48);
+  }
+  return (el.getAttribute('name') || el.id || el.tagName.toLowerCase()).slice(0, 48);
+}
+
+/**
+ * collects both visible validation errors and enabled interactive controls in ONE
+ * shadow-root traversal instead of running 2 separate full-DOM `querySelectorAll('*')`
+ * sweeps before and after every apply.
+ */
+function collectVerificationSnapshot(hostId = 'tabwhisker-host'): {
+  errors: Set<string>;
+  controls: Map<HTMLElement, string>;
+} {
+  const errors = new Set<string>();
+  const controls = new Map<HTMLElement, string>();
+  const addText = (raw: string | null | undefined) => {
+    const cleaned = (raw ?? '').replace(/\s+/g, ' ').trim();
+    if (cleaned.length >= 3 && cleaned.length <= 160) errors.add(cleaned);
+  };
+
+  const scan = (root: Document | ShadowRoot, depth = 0): void => {
+    if (depth > 3) return;
+    for (const node of root.querySelectorAll(VERIFY_ERROR_SELECTOR)) {
+      if (node.nodeType !== 1) continue;
+      const el = node as HTMLElement;
+      if (el.id === hostId || el.closest(`#${hostId}`)) continue;
+      if (!isVisibleForVerify(el)) continue;
+      addText(el.innerText || el.textContent);
+    }
+    for (const invalid of root.querySelectorAll('[aria-invalid="true"]')) {
+      if (invalid.nodeType !== 1) continue;
+      const el = invalid as HTMLElement;
+      if (el.id === hostId || el.closest(`#${hostId}`)) continue;
+      const refIds = `${el.getAttribute('aria-errormessage') ?? ''} ${el.getAttribute('aria-describedby') ?? ''}`
+        .split(/\s+/)
+        .filter(Boolean);
+      let linked = false;
+      for (const id of refIds) {
+        const target = root.getElementById(id);
+        if (target && target.nodeType === 1 && isVisibleForVerify(target as HTMLElement)) {
+          addText((target as HTMLElement).innerText || target.textContent);
+          linked = true;
+        }
+      }
+      if (!linked && (isInputEl(el) || isTextAreaEl(el) || isSelectEl(el)) && el.validationMessage) {
+        addText(`${labelForVerifiedControl(el)}: ${el.validationMessage}`);
+      }
+    }
+    for (const node of root.querySelectorAll(VERIFY_CONTROL_SELECTOR)) {
+      if (node.nodeType !== 1) continue;
+      const el = node as HTMLElement;
+      if (el.id === hostId || el.closest(`#${hostId}`)) continue;
+      if (isControlDisabled(el)) continue;
+      if ((isInputEl(el) || isTextAreaEl(el)) && el.readOnly) continue;
+      if (!isControlVisibleForVerify(el)) continue;
+      controls.set(el, labelForVerifiedControl(el));
+    }
+    for (const child of root.querySelectorAll('*')) {
+      const sr = getAccessibleShadowRoot(child, hostId);
+      if (sr) scan(sr, depth + 1);
+    }
+  };
+
+  try {
+    scan(document);
+  } catch {
+    // ignore verification scan errors on exotic documents
+  }
+  return { errors, controls };
+}
+
+function waitForDomSettle(idleMs = 45, maxWaitMs = 180, hostId = 'tabwhisker-host'): Promise<void> {
+  if (typeof MutationObserver !== 'function') return delay(idleMs);
+  const root = document.body ?? document.documentElement;
+  if (!root) return delay(idleMs);
+
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      clearTimeout(maxTimer);
+      observer.disconnect();
+      resolve();
+    };
+    const bumpIdle = () => {
+      if (idleTimer !== null) clearTimeout(idleTimer);
+      idleTimer = setTimeout(finish, idleMs);
+    };
+
+    const observer = new MutationObserver((records) => {
+      for (const rec of records) {
+        const target = rec.target;
+        if (target.nodeType === 1) {
+          const el = target as Element;
+          if (el.id === hostId || el.closest(`#${hostId}`)) continue;
+        }
+        bumpIdle();
+        return;
+      }
+    });
+
+    try {
+      observer.observe(root, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        characterData: true,
+        attributeFilter: ['disabled', 'aria-disabled', 'aria-invalid', 'class', 'style', 'hidden', 'open'],
+      });
+    } catch {
+      resolve();
+      return;
+    }
+
+    const maxTimer = setTimeout(finish, maxWaitMs);
+    bumpIdle();
+  });
+}
+
 export async function executeAutofillActions(
   plan: AutofillPlan,
   options: { useCdpFallback?: boolean; onBeforeAction?: (index: number) => void } = {},
 ): Promise<AutofillResult> {
   const outcomes: AutofillActionOutcome[] = [];
   const undoRecords: UndoRecord[] = [];
+  const actedElements = new Set<HTMLElement>();
+  const baseline =
+    plan.actions.length > 0
+      ? collectVerificationSnapshot()
+      : { errors: new Set<string>(), controls: new Map<HTMLElement, string>() };
+  const baselineErrors = baseline.errors;
+  const baselineControls = baseline.controls;
   let appliedCount = 0;
 
   for (let i = 0; i < plan.actions.length; i += 1) {
     const action = plan.actions[i]!;
-    const resolved = resolveSnapshotElement(plan.snapshotId, action.index);
+    let resolved = resolveSnapshotElement(plan.snapshotId, action.index);
+
+    if (!resolved && action.op === 'click') {
+      resolved = findRemountedStepButton(action.label);
+    }
 
     if (!resolved) {
       outcomes.push({ index: action.index, op: action.op, status: 'stale', detail: 'element no longer on page' });
@@ -348,13 +720,18 @@ export async function executeAutofillActions(
     }
 
     options.onBeforeAction?.(action.index);
+    actedElements.add(resolved.element);
+    actedElements.add(resolved.visualTarget);
     const undo = captureUndo(resolved, action);
 
     let applied = false;
+    let failureDetail = 'protected editor rejected synthetic input';
     try {
       switch (action.op) {
         case 'fill':
-          applied = applyFillDom(resolved.element, action.value ?? '');
+          applied = isComboboxInput(resolved.element)
+            ? await applyComboboxSelectDom(resolved, action.value ?? '')
+            : applyFillDom(resolved.element, action.value ?? '');
           break;
         case 'select':
           applied = applySelectDom(resolved.element, action.value ?? '');
@@ -366,10 +743,28 @@ export async function executeAutofillActions(
           applied = applyCheckDom(resolved, false);
           break;
         case 'click-option':
-          resolved.visualTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-          dispatchClickSequence(resolved.visualTarget);
+        case 'click': {
+          let target = resolved;
+          if (isControlDisabled(target.element)) {
+            const becameEnabled = i > 0 ? await waitUntilEnabled(target.element, 900) : false;
+            if (!becameEnabled) {
+              // check if the button remounted as an enabled node during the wait.
+              const remounted =
+                action.op === 'click' ? findRemountedStepButton(action.label) : null;
+              if (remounted && !isControlDisabled(remounted.element)) {
+                target = remounted;
+              } else {
+                failureDetail = 'button is disabled';
+                applied = false;
+                break;
+              }
+            }
+          }
+          target.visualTarget.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+          dispatchClickSequence(target.visualTarget);
           applied = true;
           break;
+        }
         case 'combobox-select':
           applied = await applyComboboxSelectDom(resolved, action.value ?? '');
           break;
@@ -382,7 +777,11 @@ export async function executeAutofillActions(
       undoRecords.push(undo);
       appliedCount += 1;
       outcomes.push({ index: action.index, op: action.op, status: 'applied' });
-    } else if (options.useCdpFallback && (action.op === 'fill' || action.op === 'click-option' || action.op === 'check')) {
+    } else if (
+      options.useCdpFallback &&
+      failureDetail !== 'button is disabled' &&
+      (action.op === 'fill' || action.op === 'click-option' || action.op === 'click' || action.op === 'check')
+    ) {
       const cdpOk = await tryCdpFallback(resolved, action);
       if (cdpOk) {
         undoRecords.push(undo);
@@ -396,16 +795,21 @@ export async function executeAutofillActions(
         index: action.index,
         op: action.op,
         status: action.op === 'fill' ? 'needs-trusted' : 'failed',
-        detail: 'protected editor rejected synthetic input',
+        detail: failureDetail,
       });
     }
 
-    // brief pacing between multi-field steps so reactive UIs settle cleanly.
-    if (i < plan.actions.length - 1) await delay(45);
+    // give reactive UIs extra settle time before clicking a trailing step button
+    // (e.g. picking an answer before clicking Next / Suivant).
+    if (i < plan.actions.length - 1) {
+      const nextAction = plan.actions[i + 1];
+      const fieldDelay = plan.actions.length > 16 ? 25 : 45;
+      await delay(nextAction?.op === 'click' ? 200 : fieldDelay);
+    }
   }
 
   let applyId: string | undefined;
-  if (undoRecords.length > 0) {
+  if (undoRecords.some((record) => record.kind !== 'click')) {
     applyId = `apply-${Date.now().toString(36)}-${(applyCounter += 1)}`;
     undoHistory.set(applyId, undoRecords);
     while (undoHistory.size > MAX_UNDO_STACK) {
@@ -415,12 +819,38 @@ export async function executeAutofillActions(
     }
   }
 
+  let verification: AutofillVerification | undefined;
+  if (appliedCount > 0) {
+    await waitForDomSettle();
+    const after = collectVerificationSnapshot();
+    const newErrors = [...after.errors].filter((msg) => !baselineErrors.has(msg)).slice(0, 4);
+
+    const unlockedLabels: string[] = [];
+    let unlockedFields = 0;
+    for (const [el, label] of after.controls.entries()) {
+      if (baselineControls.has(el) || actedElements.has(el)) continue;
+      unlockedFields += 1;
+      if (unlockedLabels.length < 4 && label && !unlockedLabels.includes(label)) {
+        unlockedLabels.push(label);
+      }
+    }
+
+    if (newErrors.length > 0 || unlockedFields > 0) {
+      verification = {
+        ...(newErrors.length > 0 ? { validationErrors: newErrors } : {}),
+        ...(unlockedFields > 0 ? { unlockedFields } : {}),
+        ...(unlockedLabels.length > 0 ? { unlockedLabels } : {}),
+      };
+    }
+  }
+
   return {
     ok: appliedCount > 0 || plan.actions.length === 0,
     ...(applyId ? { applyId } : {}),
     appliedCount,
     totalCount: plan.actions.length,
     outcomes,
+    ...(verification ? { verification } : {}),
   };
 }
 
@@ -443,11 +873,11 @@ export function undoAutofill(applyId?: string): UndoResult {
     if (!el || !el.isConnected) continue;
 
     try {
-      if (record.kind === 'input-value' && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) {
+      if (record.kind === 'input-value' && (isInputEl(el) || isTextAreaEl(el))) {
         setNativeValue(el, record.prevValue ?? '');
         dispatchInputSequence(el, record.prevValue ?? '');
         restoredCount += 1;
-      } else if (record.kind === 'select' && el instanceof HTMLSelectElement) {
+      } else if (record.kind === 'select' && isSelectEl(el)) {
         setNativeValue(el, record.prevValue ?? '');
         dispatchInputSequence(el, record.prevValue ?? '');
         restoredCount += 1;

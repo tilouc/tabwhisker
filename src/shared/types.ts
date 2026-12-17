@@ -2,7 +2,7 @@
 // in src/llm translate these into whatever each api wants, so nothing outside
 // that folder has to know one provider from another.
 
-export const PROVIDERS = ['anthropic', 'openai', 'google'] as const;
+export const PROVIDERS = ['chrome-ai', 'anthropic', 'openai', 'google', 'custom'] as const;
 export type ProviderId = (typeof PROVIDERS)[number];
 
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
@@ -43,15 +43,24 @@ export type StreamEvent =
   | { type: 'done'; stopReason?: string }
   | { type: 'error'; message: string };
 
+export interface StructuredOutputSchema {
+  name: string;
+  schema: Record<string, unknown>;
+}
+
 export interface Request {
   provider: ProviderId;
   model: string;
   apiKey: string;
+  /** optional OpenAI-compatible endpoint base URL (used by `custom`, e.g. Ollama/OpenRouter/Groq). */
+  baseUrl?: string;
   system: string;
   turns: Turn[];
   /** only honoured by providers that have the control. */
   effort: Effort;
   maxTokens: number;
+  /** optional strict JSON Schema structured output (used by headless autofill). */
+  jsonSchema?: StructuredOutputSchema;
   signal?: AbortSignal;
 }
 

@@ -3,11 +3,14 @@
 // underlying DOM element via `document.elementsFromPoint` so annotations follow
 // scrolling smoothly at 60 FPS with zero CPU cost when idle.
 
+import { DEFAULT_ACCENT, normalizeHex, themePalette } from '~/shared/accent';
 import type { GuidanceMark } from '~/shared/guidance';
 import type { RuntimeMessage } from '~/shared/protocol';
+import type { ThemeMode } from '~/shared/settings';
 
 export interface GuidanceLayerController {
   setMarks(marks: GuidanceMark[], accent: string): void;
+  setTheme(theme: ThemeMode, accent: string): void;
   clear(): void;
   setConcealed(concealed: boolean): void;
   count(): number;
@@ -42,30 +45,29 @@ export function createGuidanceLayer(shadow: ShadowRoot, hostId: string): Guidanc
     }
     .tw-point {
       position: fixed;
-      width: 22px;
-      height: 22px;
-      margin-left: -11px;
-      margin-top: -11px;
+      width: 20px;
+      height: 20px;
+      margin-left: -10px;
+      margin-top: -10px;
       border-radius: 999px;
-      border: 2.5px solid var(--tw-g-accent, #dd2f7f);
-      background: color-mix(in srgb, var(--tw-g-accent, #dd2f7f) 24%, transparent);
-      box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.45), 0 0 18px color-mix(in srgb, var(--tw-g-accent, #dd2f7f) 55%, transparent);
-      animation: tw-pulse 1.8s ease-in-out infinite;
+      border: 1.5px solid var(--tw-g-accent, #d42675);
+      background: color-mix(in srgb, var(--tw-g-accent, #d42675) 14%, transparent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--tw-g-accent, #d42675) 22%, transparent);
     }
     .tw-point::after {
       content: '';
       position: absolute;
       inset: 5px;
       border-radius: 999px;
-      background: var(--tw-g-accent, #dd2f7f);
+      background: var(--tw-g-accent, #d42675);
     }
     .tw-rect {
       position: fixed;
       box-sizing: border-box;
-      border: 2px dashed var(--tw-g-accent, #dd2f7f);
-      border-radius: 8px;
-      background: color-mix(in srgb, var(--tw-g-accent, #dd2f7f) 9%, transparent);
-      box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35), 0 6px 20px color-mix(in srgb, var(--tw-g-accent, #dd2f7f) 24%, transparent);
+      border: 1.5px solid var(--tw-g-accent, #d42675);
+      border-radius: 6px;
+      background: color-mix(in srgb, var(--tw-g-accent, #d42675) 8%, transparent);
+      box-shadow: 0 0 0 3px color-mix(in srgb, var(--tw-g-accent, #d42675) 22%, transparent);
     }
     .tw-g-label {
       position: absolute;
@@ -78,14 +80,14 @@ export function createGuidanceLayer(shadow: ShadowRoot, hostId: string): Guidanc
       max-width: 240px;
       padding: 2px 8px;
       border-radius: 6px;
-      background: #141419;
-      border: 1px solid var(--tw-g-accent, #dd2f7f);
-      color: #f4f4f6;
+      background: var(--tw-g-surface, #18181b);
+      border: 1px solid var(--tw-g-border, #ffffff24);
+      color: var(--tw-g-fg, #ededef);
       font: 500 11px/1.35 system-ui, -apple-system, sans-serif;
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48);
+      box-shadow: var(--tw-g-shadow, 0 8px 24px -6px rgba(0, 0, 0, 0.48));
     }
     .tw-rect > .tw-g-label {
       left: -1px;
@@ -93,13 +95,6 @@ export function createGuidanceLayer(shadow: ShadowRoot, hostId: string): Guidanc
     }
     .tw-g-label[data-pos='below'] {
       top: calc(100% + 6px);
-    }
-    @keyframes tw-pulse {
-      0%, 100% { transform: scale(1); }
-      50% { transform: scale(1.12); }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .tw-point { animation: none; }
     }
   `;
 
@@ -218,7 +213,7 @@ export function createGuidanceLayer(shadow: ShadowRoot, hostId: string): Guidanc
       return;
     }
 
-    layer.style.setProperty('--tw-g-accent', accent || '#dd2f7f');
+    layer.style.setProperty('--tw-g-accent', normalizeHex(accent) ?? DEFAULT_ACCENT);
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     observer = new ResizeObserver(() => schedulePosition());
@@ -289,8 +284,18 @@ export function createGuidanceLayer(shadow: ShadowRoot, hostId: string): Guidanc
     else delete layer.dataset.concealed;
   };
 
+  const setTheme = (theme: ThemeMode, accent: string): void => {
+    const palette = themePalette(accent, theme);
+    layer.style.setProperty('--tw-g-surface', palette.elevated);
+    layer.style.setProperty('--tw-g-fg', palette.foreground);
+    layer.style.setProperty('--tw-g-border', palette.borderStrong);
+    layer.style.setProperty('--tw-g-accent', palette.accent);
+    layer.style.setProperty('--tw-g-shadow', palette.popoverShadow);
+  };
+
   return {
     setMarks,
+    setTheme,
     clear,
     setConcealed,
     count: () => items.length,

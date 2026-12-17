@@ -1,0 +1,11 @@
+{
+  "contextMenuAskSelection": {
+    "message": "demander à tabwhisker à propos de « %s »"
+  },
+  "contextMenuFillWholePage": {
+    "message": "remplir toute la page"
+  },
+  "contextMenuFillThisScreen": {
+    "message": "remplir cet écran"
+  }
+}

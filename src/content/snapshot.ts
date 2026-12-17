@@ -6,14 +6,19 @@
 
 import {
   isSensitiveField,
+  isStepAdvanceLabel,
   MAX_SNAPSHOT_FIELDS,
+  MAX_SNAPSHOT_FIELDS_PAGE,
   MAX_SNAPSHOT_OPTIONS,
+  sanitizeUntrustedText,
+  type AutofillScope,
   type DomSnapshot,
   type FieldKind,
   type FieldSafetyInput,
   type SnapshotField,
   type SnapshotOption,
 } from '~/shared/autofill';
+import { classifyPageCategory } from '~/shared/site-guard';
 
 export interface ResolvedElement {
   element: HTMLElement;
@@ -35,9 +40,210 @@ let snapshotCounter = 0;
 
 function trimText(value: string | null | undefined, max = 80): string {
   if (!value) return '';
-  const cleaned = value.replace(/\s+/g, ' ').trim();
+  const cleaned = sanitizeUntrustedText(value).replace(/\s+/g, ' ').trim();
   if (cleaned.length <= max) return cleaned;
   return `${cleaned.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
+}
+
+/**
+ * traverses both open and closed shadow roots (Chrome MV3 content scripts expose
+ * `chrome.dom.openOrClosedShadowRoot` with zero extra manifest permissions).
+ */
+export function getAccessibleShadowRoot(el: Element, hostId = 'tabwhisker-host'): ShadowRoot | null {
+  if (el.id === hostId) return null;
+  try {
+    if (
+      isHtmlElement(el) &&
+      typeof chrome !== 'undefined' &&
+      typeof chrome.dom?.openOrClosedShadowRoot === 'function'
+    ) {
+      return chrome.dom.openOrClosedShadowRoot(el) ?? null;
+    }
+  } catch {
+    // ignore and fall back to standard open shadowRoot
+  }
+  const firefoxProp = (el as Element & { openOrClosedShadowRoot?: ShadowRoot | null })
+    .openOrClosedShadowRoot;
+  return firefoxProp ?? el.shadowRoot ?? null;
+}
+
+/** detects the currently active top-layer modal (<dialog open> or aria-modal dialog). */
+function findActiveModalContainer(hostId: string): HTMLElement | null {
+  const candidates: HTMLElement[] = [];
+  for (const el of document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')) {
+    if (!isHtmlElement(el)) continue;
+    if (el.id === hostId || el.closest(`#${hostId}`)) continue;
+    if (isElementHidden(el)) continue;
+    candidates.push(el);
+  }
+  if (!candidates.length) return null;
+  // prefer the last opened modal (highest in top-layer / paint stack).
+  return candidates[candidates.length - 1] ?? null;
+}
+
+function parseCssAlpha(color: string | undefined): number {
+  if (!color) return 1;
+  const lower = color.trim().toLowerCase();
+  if (lower === 'transparent') return 0;
+  const slash = /\/\s*([0-9.]+)(%?)\s*\)$/.exec(lower);
+  if (slash) {
+    const n = Number.parseFloat(slash[1]!);
+    return Number.isFinite(n) ? (slash[2] === '%' ? n / 100 : n) : 1;
+  }
+  const rgba = /^rgba\([^,]+,[^,]+,[^,]+,\s*([0-9.]+)\s*\)$/.exec(lower);
+  if (rgba) {
+    const n = Number.parseFloat(rgba[1]!);
+    return Number.isFinite(n) ? n : 1;
+  }
+  return 1;
+}
+
+interface SnapshotDomCaches {
+  styles: WeakMap<Element, CSSStyleDeclaration | null>;
+  rects: WeakMap<Element, DOMRect>;
+  concealed: WeakMap<Element, boolean>;
+}
+
+function createDomCaches(): SnapshotDomCaches {
+  return {
+    styles: new WeakMap(),
+    rects: new WeakMap(),
+    concealed: new WeakMap(),
+  };
+}
+
+function cachedComputedStyle(el: Element, caches?: SnapshotDomCaches): CSSStyleDeclaration | null {
+  if (caches?.styles.has(el)) return caches.styles.get(el) ?? null;
+  const style = safeComputedStyle(el);
+  caches?.styles.set(el, style);
+  return style;
+}
+
+function cachedRect(el: Element, caches?: SnapshotDomCaches): DOMRect {
+  if (caches?.rects.has(el)) return caches.rects.get(el)!;
+  const rect = el.getBoundingClientRect();
+  caches?.rects.set(el, rect);
+  return rect;
+}
+
+/** rejects CSS-concealed text commonly used for indirect prompt injection. */
+function isTextConcealed(el: Element, caches?: SnapshotDomCaches): boolean {
+  if (caches?.concealed.has(el)) return caches.concealed.get(el)!;
+  const result = computeTextConcealed(el, caches);
+  caches?.concealed.set(el, result);
+  return result;
+}
+
+function computeTextConcealed(el: Element, caches?: SnapshotDomCaches): boolean {
+  const style = cachedComputedStyle(el, caches);
+  if (!style) return true;
+  if (style.display === 'none' || style.visibility === 'hidden') return true;
+
+  const opacity = Number.parseFloat(style.opacity);
+  if (Number.isFinite(opacity) && opacity < 0.05) return true;
+
+  if (parseCssAlpha(style.color) < 0.05) return true;
+  if (
+    style.color &&
+    style.backgroundColor &&
+    style.color === style.backgroundColor &&
+    parseCssAlpha(style.backgroundColor) >= 0.9
+  ) {
+    return true;
+  }
+
+  const fontSize = Number.parseFloat(style.fontSize);
+  if (Number.isFinite(fontSize) && fontSize < 4) return true;
+
+  const textIndent = Number.parseFloat(style.textIndent);
+  if (Number.isFinite(textIndent) && textIndent <= -999) return true;
+
+  const clip = (style.clip ?? '').replace(/\s+/g, '');
+  if (clip === 'rect(0px,0px,0px,0px)' || clip === 'rect(0,0,0,0)') return true;
+
+  const clipPath = (style.clipPath ?? '').replace(/\s+/g, '').toLowerCase();
+  if (clipPath.includes('inset(100%') || clipPath.includes('inset(50%)') || clipPath.startsWith('circle(0')) {
+    return true;
+  }
+
+  const rect = cachedRect(el, caches);
+  if (rect.width < 2 || rect.height < 2) return true;
+  if (style.position === 'fixed') {
+    if (
+      rect.right < -50 ||
+      rect.bottom < -50 ||
+      rect.left > Math.max(window.innerWidth, 2000) + 2000
+    ) {
+      return true;
+    }
+  } else if (style.position === 'absolute') {
+    // Check document-space coordinates so scrolled-above-the-fold positioned
+    // cards remain readable in full-page scans while off-screen (-9999px) IDPI
+    // text stays blocked.
+    const win = el.ownerDocument?.defaultView ?? window;
+    const docRight = rect.right + (win.scrollX || 0);
+    const docBottom = rect.bottom + (win.scrollY || 0);
+    const docLeft = rect.left + (win.scrollX || 0);
+    if (
+      docRight < -50 ||
+      docBottom < -50 ||
+      docLeft > Math.max(win.innerWidth, 2000) + 2000
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isInsideSensitiveEditable(el: Element): boolean {
+  const control = el.closest('textarea, [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"], [role="textbox"]');
+  return isHtmlElement(control) && isSensitiveField(extractSafetyMeta(control));
+}
+
+/** cross-realm safe element checks (works across same-origin iframes too). */
+function isHtmlElement(node: unknown): node is HTMLElement {
+  if (!node || typeof node !== 'object') return false;
+  const el = node as { nodeType?: number; tagName?: string; style?: unknown };
+  return el.nodeType === 1 && typeof el.tagName === 'string' && typeof el.style === 'object';
+}
+
+function isInputEl(el: HTMLElement): el is HTMLInputElement {
+  return el.tagName === 'INPUT';
+}
+
+function isTextAreaEl(el: HTMLElement): el is HTMLTextAreaElement {
+  return el.tagName === 'TEXTAREA';
+}
+
+function isSelectEl(el: HTMLElement): el is HTMLSelectElement {
+  return el.tagName === 'SELECT';
+}
+
+function isButtonEl(el: HTMLElement): el is HTMLButtonElement {
+  return el.tagName === 'BUTTON';
+}
+
+function isLabelEl(node: unknown): node is HTMLLabelElement {
+  return isHtmlElement(node) && node.tagName === 'LABEL';
+}
+
+function isIframeEl(node: unknown): node is HTMLIFrameElement {
+  return isHtmlElement(node) && node.tagName === 'IFRAME';
+}
+
+function isQueryRoot(node: unknown): node is Document | ShadowRoot {
+  if (!node || typeof node !== 'object') return false;
+  const candidate = node as { querySelector?: unknown; getElementById?: unknown };
+  return typeof candidate.querySelector === 'function' && typeof candidate.getElementById === 'function';
+}
+
+function safeComputedStyle(el: Element): CSSStyleDeclaration | null {
+  try {
+    const win = el.ownerDocument?.defaultView ?? window;
+    return win.getComputedStyle(el);
+  } catch {
+    return null;
+  }
 }
 
 function getFrameOffset(frameEl: HTMLIFrameElement | null): { x: number; y: number } {
@@ -70,6 +276,54 @@ export function resolveSnapshotElement(
   };
 }
 
+/**
+ * if a prior interaction caused a reactive UI to unmount and remount a safe
+ * step-advance button (e.g. React replacing a disabled "Next" button with an
+ * enabled one), re-locate the unique visible button matching that exact label.
+ */
+export function findRemountedStepButton(
+  label: string | undefined,
+  hostId = 'tabwhisker-host',
+): ResolvedElement | null {
+  if (!label || !isStepAdvanceLabel(label)) return null;
+  const needle = label.replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!needle) return null;
+
+  const matches: HTMLElement[] = [];
+  const scanRoot = (root: Document | ShadowRoot, depth = 0): void => {
+    if (depth > 4) return;
+    const candidates = root.querySelectorAll(
+      'button, [role="button"], input[type="button"], a[href]',
+    );
+    for (const node of candidates) {
+      if (!isHtmlElement(node)) continue;
+      if (node.id === hostId || node.closest(`#${hostId}`)) continue;
+      const rect = node.getBoundingClientRect();
+      if (rect.width < 12 || rect.height < 12) continue;
+      const text = sanitizeUntrustedText(
+        isInputEl(node)
+          ? node.value
+          : node.innerText || node.textContent || node.getAttribute('aria-label') || '',
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
+        .toLowerCase();
+      if (text !== needle) continue;
+      if (isSensitiveField(extractSafetyMeta(node, label))) continue;
+      matches.push(node);
+    }
+    for (const el of root.querySelectorAll('*')) {
+      const sr = getAccessibleShadowRoot(el, hostId);
+      if (sr) scanRoot(sr, depth + 1);
+    }
+  };
+  scanRoot(document);
+
+  if (matches.length !== 1) return null;
+  const target = matches[0]!;
+  return { element: target, visualTarget: target, frameOffset: { x: 0, y: 0 } };
+}
+
 /** viewport bounding rect in top-window client coordinates. */
 export function getVisualRect(resolved: ResolvedElement): DOMRect {
   const raw = resolved.visualTarget.getBoundingClientRect();
@@ -84,21 +338,29 @@ export function getVisualRect(resolved: ResolvedElement): DOMRect {
 
 /** finds the visible <label> for a native input, useful when inputs are sr-only. */
 export function findAssociatedLabel(el: HTMLElement): HTMLLabelElement | null {
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement) {
+  if (isInputEl(el) || isTextAreaEl(el) || isSelectEl(el)) {
     if (el.labels && el.labels.length > 0) {
       return el.labels[0] ?? null;
     }
   }
   const wrapping = el.closest('label');
-  if (wrapping instanceof HTMLLabelElement) return wrapping;
+  if (isLabelEl(wrapping)) return wrapping;
 
   if (el.id) {
     const root = el.getRootNode();
-    if (root instanceof Document || root instanceof ShadowRoot) {
+    if (isQueryRoot(root)) {
       const escaped = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(el.id) : el.id;
       const found = root.querySelector(`label[for="${escaped}"]`);
-      if (found instanceof HTMLLabelElement) return found;
+      if (isLabelEl(found)) return found;
     }
+  }
+
+  // fallback for unlinked adjacent <label> siblings (common in Bootstrap/React forms).
+  if (isLabelEl(el.nextElementSibling) && !el.nextElementSibling.getAttribute('for')) {
+    return el.nextElementSibling;
+  }
+  if (isLabelEl(el.previousElementSibling) && !el.previousElementSibling.getAttribute('for')) {
+    return el.previousElementSibling;
   }
   return null;
 }
@@ -107,7 +369,7 @@ function readLabelledBy(el: HTMLElement): string {
   const ids = el.getAttribute('aria-labelledby');
   if (!ids) return '';
   const root = el.getRootNode();
-  if (!(root instanceof Document || root instanceof ShadowRoot)) return '';
+  if (!isQueryRoot(root)) return '';
   const parts: string[] = [];
   for (const id of ids.split(/\s+/).filter(Boolean)) {
     const target = root.getElementById(id);
@@ -116,11 +378,115 @@ function readLabelledBy(el: HTMLElement): string {
   return trimText(parts.join(' '), 90);
 }
 
-function readAccessibleLabel(el: HTMLElement, visualTarget: HTMLElement): string {
+/** finds the visible wrapper container for custom comboboxes (React-Select, MUI, etc.). */
+function findComboboxContainer(el: HTMLElement): HTMLElement | null {
+  const container = el.parentElement?.closest(
+    '[class*="-control"], [class*="select__control"], [class*="combobox"], [role="combobox"]',
+  );
+  if (isHtmlElement(container) && container !== el && !isElementHidden(container)) {
+    const rect = container.getBoundingClientRect();
+    if (rect.width >= 36 && rect.height >= 20 && rect.height <= 120) return container;
+  }
+  return null;
+}
+
+/** reads placeholder text inside a custom combobox or a unique sibling row <label>. */
+function readContextualFormLabel(el: HTMLElement, visualTarget: HTMLElement): string {
+  if (visualTarget !== el) {
+    const placeholderEl = visualTarget.querySelector(
+      '[class*="placeholder"], [class*="Placeholder"]',
+    );
+    const placeholderText = trimText(placeholderEl?.textContent, 80);
+    if (placeholderText) return placeholderText;
+  }
+
+  // look for a unique <label> inside the immediate form-group / row container
+  // when developers omit the `for` attribute (e.g. Bootstrap rows, DemoQA).
+  const row = el.closest('.form-group, .row, [class*="field-row"], [class*="form-row"], [class*="field-wrapper"]');
+  if (isHtmlElement(row)) {
+    const labels = [...row.querySelectorAll('label')].filter((lbl) => {
+      if (!isHtmlElement(lbl)) return false;
+      // ignore radio/checkbox option labels when labeling a text/combobox control.
+      if (lbl.closest('.custom-radio, .custom-checkbox, .form-check')) return false;
+      return !isElementHidden(lbl);
+    });
+    if (labels.length === 1) {
+      const text = trimText(labels[0]!.textContent, 80);
+      if (text) return text;
+    }
+  }
+  return '';
+}
+
+const CHOICE_PREFIX_RE = /^\s*(?:[A-Ha-h]|[1-9])(?:[.)]|\s*[-–—:])\s+\S/;
+const NOISE_SYMBOL_ONLY_RE = /^[\s×✕✖✗+−–—·•…⋯⋮≡☰]+$/;
+const INTERACTIVE_DESCENDANT_SELECTOR =
+  'input:not([type="hidden"]), textarea, select, button, [role="button"], [role="radio"], [role="checkbox"], [role="switch"], [role="option"], [role="tab"], [role="textbox"], [contenteditable=""], [contenteditable="true"], [contenteditable="plaintext-only"]';
+const INTERACTIVE_ANCESTOR_SELECTOR =
+  'button, a[href], label, input, textarea, select, [role="button"], [role="radio"], [role="checkbox"], [role="switch"], [role="option"], [role="tab"]';
+const NON_CARD_TAGS = new Set([
+  'HTML',
+  'BODY',
+  'MAIN',
+  'SECTION',
+  'FORM',
+  'NAV',
+  'HEADER',
+  'FOOTER',
+  'DIALOG',
+  'ASIDE',
+  'UL',
+  'OL',
+  'TABLE',
+  'THEAD',
+  'TBODY',
+  'TR',
+  'IFRAME',
+  'CANVAS',
+  'VIDEO',
+  'AUDIO',
+]);
+
+function readAccessibleLabel(el: HTMLElement, visualTarget: HTMLElement, kind?: FieldKind): string {
   const byId = readLabelledBy(el);
   if (byId) return byId;
 
   const ariaLabel = trimText(el.getAttribute('aria-label'), 90);
+  const role = (el.getAttribute('role') ?? '').toLowerCase();
+  const isTextBearingControl =
+    kind === 'button' ||
+    kind === 'option' ||
+    role === 'radio' ||
+    role === 'checkbox' ||
+    role === 'switch' ||
+    role === 'option' ||
+    role === 'button' ||
+    role === 'tab' ||
+    role === 'menuitemradio' ||
+    role === 'menuitemcheckbox' ||
+    el.tagName === 'BUTTON' ||
+    el.tagName === 'A';
+
+  if (isTextBearingControl) {
+    const ownText =
+      isInputEl(el) && el.type.toLowerCase() === 'button'
+        ? trimText(el.value, 90)
+        : trimText(visualTarget.innerText || visualTarget.textContent, 90);
+    if (
+      ariaLabel &&
+      (!ownText ||
+        !/[a-z0-9\p{L}\p{N}]/iu.test(ownText) ||
+        ariaLabel.toLowerCase().includes(ownText.toLowerCase()))
+    ) {
+      return ariaLabel;
+    }
+    if (ownText) return ownText;
+    if (ariaLabel) return ariaLabel;
+    const title = trimText(el.getAttribute('title'), 80);
+    if (title) return title;
+    return trimText(el.getAttribute('name') || el.id, 60);
+  }
+
   if (ariaLabel) return ariaLabel;
 
   const assocLabel = findAssociatedLabel(el);
@@ -129,25 +495,16 @@ function readAccessibleLabel(el: HTMLElement, visualTarget: HTMLElement): string
     if (labelText) return labelText;
   }
 
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (isInputEl(el) || isTextAreaEl(el)) {
     const placeholder = trimText(el.placeholder, 80);
     if (placeholder) return placeholder;
   }
 
+  const contextual = readContextualFormLabel(el, visualTarget);
+  if (contextual) return contextual;
+
   const title = trimText(el.getAttribute('title'), 80);
   if (title) return title;
-
-  const role = (el.getAttribute('role') ?? '').toLowerCase();
-  if (
-    role === 'radio' ||
-    role === 'checkbox' ||
-    role === 'switch' ||
-    role === 'option' ||
-    el.tagName === 'BUTTON'
-  ) {
-    const ownText = trimText(visualTarget.innerText || visualTarget.textContent, 80);
-    if (ownText) return ownText;
-  }
 
   const name = trimText(el.getAttribute('name'), 60);
   if (name) return name;
@@ -164,7 +521,7 @@ function readGroupContext(el: HTMLElement): string | undefined {
   }
 
   const group = el.closest('[role="radiogroup"], [role="group"], [role="listbox"]');
-  if (group instanceof HTMLElement && group !== el) {
+  if (isHtmlElement(group) && group !== el) {
     const label = readLabelledBy(group) || trimText(group.getAttribute('aria-label'), 70);
     if (label) return label;
   }
@@ -172,8 +529,87 @@ function readGroupContext(el: HTMLElement): string | undefined {
   return undefined;
 }
 
-export function extractSafetyMeta(el: HTMLElement, label?: string): FieldSafetyInput {
-  const inputType = el instanceof HTMLInputElement ? el.type : el.getAttribute('type') ?? undefined;
+const SECTION_HEADING_SELECTOR = 'h1, h2, h3, h4, h5, [role="heading"]';
+
+/**
+ * resolves the nearest visible semantic section heading for a control so
+ * repeated labels (e.g. Shipping vs Billing Email/Street) stay unambiguous.
+ */
+function readSectionHeading(
+  el: HTMLElement,
+  hostId: string,
+  group: string | undefined,
+): string | undefined {
+  const accept = (raw: string | undefined): string | undefined => {
+    const cleaned = trimText(raw, 70);
+    if (!cleaned) return undefined;
+    if (group && cleaned.toLowerCase() === group.toLowerCase()) return undefined;
+    return cleaned;
+  };
+
+  const findLastPrecedingHeading = (scope: ParentNode): string | undefined => {
+    let last: string | undefined;
+    for (const heading of scope.querySelectorAll(SECTION_HEADING_SELECTOR)) {
+      if (!isHtmlElement(heading)) continue;
+      if (heading.id === hostId || heading.closest(`#${hostId}`)) continue;
+      if (heading.contains(el)) continue;
+      const relation = heading.compareDocumentPosition(el);
+      if ((relation & Node.DOCUMENT_POSITION_FOLLOWING) === 0) break;
+      const headingOwner = heading.closest('section, article, form, dialog, [role="dialog"], [role="region"]');
+      if (headingOwner && headingOwner !== scope && !headingOwner.contains(el)) continue;
+      if (isTextConcealed(heading)) continue;
+      const text = accept(heading.innerText || heading.textContent);
+      if (text) last = text;
+    }
+    return last;
+  };
+
+  // 1. active modal dialog takes top precedence.
+  const dialog = el.closest('dialog[open], [role="dialog"]');
+  if (isHtmlElement(dialog) && dialog.id !== hostId && !dialog.closest(`#${hostId}`)) {
+    const fromHeading = findLastPrecedingHeading(dialog);
+    if (fromHeading) return fromHeading;
+    const fromAria = accept(readLabelledBy(dialog) || dialog.getAttribute('aria-label') || undefined);
+    if (fromAria) return fromAria;
+  }
+
+  // 2. semantic landmark / form / section / card container.
+  const container = el.closest('section, article, [role="region"], form, main');
+  if (isHtmlElement(container) && container.id !== hostId && !container.closest(`#${hostId}`)) {
+    const fromHeading = findLastPrecedingHeading(container);
+    if (fromHeading) return fromHeading;
+    if (container.tagName !== 'MAIN') {
+      const fromAria = accept(
+        readLabelledBy(container) || container.getAttribute('aria-label') || undefined,
+      );
+      if (fromAria) return fromAria;
+    }
+  }
+
+  // 3. fallback to document/shadow-root preceding heading.
+  const root = el.getRootNode();
+  if (isQueryRoot(root)) {
+    return findLastPrecedingHeading(root);
+  }
+  return undefined;
+}
+
+export function extractSafetyMeta(
+  el: HTMLElement,
+  label?: string,
+  section?: string,
+): FieldSafetyInput {
+  const inputType =
+    isInputEl(el)
+      ? el.type
+      : isButtonEl(el) && el.type.toLowerCase() === 'reset'
+        ? 'reset'
+        : undefined;
+  const byId = readLabelledBy(el);
+  const aria = trimText(el.getAttribute('aria-label'), 90);
+  const assoc = findAssociatedLabel(el);
+  const assocText = assoc ? trimText(assoc.textContent, 90) : '';
+  const resolvedLabel = [label, byId, aria, assocText].filter(Boolean).join(' ') || undefined;
   return {
     tagName: el.tagName,
     inputType,
@@ -181,18 +617,20 @@ export function extractSafetyMeta(el: HTMLElement, label?: string): FieldSafetyI
     autocomplete: el.getAttribute('autocomplete') ?? undefined,
     name: el.getAttribute('name') ?? undefined,
     id: el.id || undefined,
-    label: label ?? (el.getAttribute('aria-label') || undefined),
+    label: resolvedLabel,
+    section: section || undefined,
+    group: readGroupContext(el),
     placeholder:
-      el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement
+      isInputEl(el) || isTextAreaEl(el)
         ? el.placeholder || undefined
         : el.getAttribute('data-placeholder') ?? undefined,
-    text: trimText(el.textContent, 60) || undefined,
+    text: trimText(el.textContent, 80) || undefined,
   };
 }
 
-function isElementHidden(el: HTMLElement): boolean {
-  const win = el.ownerDocument.defaultView ?? window;
-  const style = win.getComputedStyle(el);
+function isElementHidden(el: Element): boolean {
+  const style = safeComputedStyle(el);
+  if (!style) return true;
   if (style.display === 'none' || style.visibility === 'hidden') return true;
   if (Number.parseFloat(style.opacity) === 0) return true;
   const rect = el.getBoundingClientRect();
@@ -200,15 +638,10 @@ function isElementHidden(el: HTMLElement): boolean {
 }
 
 function isDisabledOrReadOnly(el: HTMLElement): boolean {
-  if (
-    el instanceof HTMLInputElement ||
-    el instanceof HTMLTextAreaElement ||
-    el instanceof HTMLSelectElement ||
-    el instanceof HTMLButtonElement
-  ) {
+  if (isInputEl(el) || isTextAreaEl(el) || isSelectEl(el) || isButtonEl(el)) {
     if (el.disabled) return true;
   }
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+  if (isInputEl(el) || isTextAreaEl(el)) {
     if (el.readOnly) return true;
   }
   if (el.getAttribute('aria-disabled') === 'true') return true;
@@ -246,8 +679,8 @@ function classifyField(el: HTMLElement): FieldKind | null {
     ) {
       return 'date';
     }
+    if (type === 'button') return 'button';
     if (
-      type === 'button' ||
       type === 'submit' ||
       type === 'reset' ||
       type === 'file' ||
@@ -256,6 +689,15 @@ function classifyField(el: HTMLElement): FieldKind | null {
       type === 'password'
     ) {
       return null;
+    }
+    if (
+      role === 'combobox' ||
+      el.getAttribute('aria-haspopup') === 'listbox' ||
+      el.id.startsWith('react-select-') ||
+      (el.getAttribute('aria-autocomplete') === 'list' &&
+        el.closest('[class*="select"], [class*="combobox"], [class*="autocomplete"]') !== null)
+    ) {
+      return 'combobox';
     }
     return 'text';
   }
@@ -272,36 +714,106 @@ function classifyField(el: HTMLElement): FieldKind | null {
   }
 
   if (role === 'textbox') return 'contenteditable';
-  if (role === 'radio') return 'radio';
-  if (role === 'checkbox') return 'checkbox';
+  if (role === 'radio' || role === 'menuitemradio') return 'radio';
+  if (role === 'checkbox' || role === 'menuitemcheckbox') return 'checkbox';
   if (role === 'switch') return 'switch';
   if (role === 'combobox') return 'combobox';
-  if (role === 'option') return 'option';
+  if (role === 'option' || role === 'tab') return 'option';
   if (role === 'slider') return 'range';
 
-  if (tag === 'button' && (el.hasAttribute('aria-pressed') || el.hasAttribute('aria-selected'))) {
-    return 'option';
+  if (tag === 'button') {
+    if (el.hasAttribute('aria-pressed') || el.hasAttribute('aria-selected')) return 'option';
+    return 'button';
+  }
+
+  if (role === 'button') {
+    if (el.querySelector(INTERACTIVE_DESCENDANT_SELECTOR)) return null;
+    if (el.hasAttribute('aria-pressed') || el.hasAttribute('aria-selected')) return 'option';
+    return 'button';
+  }
+
+  if (tag === 'a') {
+    const text = trimText(el.innerText || el.textContent || el.getAttribute('aria-label'), 60);
+    if (isStepAdvanceLabel(text)) return 'button';
+    return null;
+  }
+
+  // focusable / onclick custom choice cards (e.g. <div tabindex="0">A. Option</div>).
+  if (!NON_CARD_TAGS.has(el.tagName)) {
+    if (el.querySelector(INTERACTIVE_DESCENDANT_SELECTOR)) return null;
+    const hasInteractiveHint =
+      el.hasAttribute('onclick') ||
+      el.hasAttribute('aria-pressed') ||
+      el.hasAttribute('aria-selected') ||
+      el.hasAttribute('aria-checked') ||
+      el.hasAttribute('data-selected') ||
+      el.hasAttribute('data-option') ||
+      el.hasAttribute('data-choice') ||
+      el.hasAttribute('data-answer');
+    const isPointer = hasInteractiveHint || safeComputedStyle(el)?.cursor === 'pointer';
+    if (!isPointer) return null;
+    const text = trimText(el.innerText || el.textContent || el.getAttribute('aria-label'), 120);
+    if (!text) return null;
+    return isStepAdvanceLabel(text) ? 'button' : 'option';
   }
 
   return null;
+}
+
+function looksLikeChoiceButton(el: HTMLElement, label: string): boolean {
+  if (isStepAdvanceLabel(label)) return false;
+  if (el.hasAttribute('aria-pressed') || el.hasAttribute('aria-selected')) return true;
+  if (CHOICE_PREFIX_RE.test(label)) return true;
+  if (el.closest('[role="listbox"], [role="radiogroup"], [role="tablist"]')) return true;
+
+  // a stack or grid of sibling buttons with non-nav labels (common in quizzes and polls).
+  const parent = el.parentElement;
+  if (!parent) return false;
+  let siblingCount = 0;
+  for (const child of parent.children) {
+    if (child === el || !isHtmlElement(child)) continue;
+    if (child.tagName !== el.tagName && child.getAttribute('role') !== el.getAttribute('role')) continue;
+    if (isElementHidden(child)) continue;
+    const siblingLabel = trimText(child.innerText || child.textContent || child.getAttribute('aria-label'), 80);
+    if (!siblingLabel || NOISE_SYMBOL_ONLY_RE.test(siblingLabel)) continue;
+    if (isStepAdvanceLabel(siblingLabel)) return false;
+    siblingCount += 1;
+    if (siblingCount >= 2) return true;
+  }
+  return false;
+}
+
+function computeCandidatePriority(el: HTMLElement, kind: FieldKind, label: string): number {
+  if (kind !== 'button') return 0;
+  if (isStepAdvanceLabel(label)) return 0;
+  const inChrome =
+    el.closest('header, nav, aside, [role="banner"], [role="navigation"]') !== null &&
+    el.closest('main, [role="dialog"], [aria-modal="true"]') === null;
+  return inChrome ? 2 : 1;
 }
 
 const CANDIDATE_SELECTOR = [
   'input',
   'textarea',
   'select',
+  'button',
+  'a[href]',
   '[contenteditable=""]',
   '[contenteditable="true"]',
   '[contenteditable="plaintext-only"]',
   '[role="textbox"]',
   '[role="radio"]',
   '[role="checkbox"]',
+  '[role="menuitemradio"]',
+  '[role="menuitemcheckbox"]',
   '[role="switch"]',
   '[role="combobox"]',
   '[role="option"]',
+  '[role="tab"]',
+  '[role="button"]',
   '[role="slider"]',
-  'button[aria-pressed]',
-  'button[aria-selected]',
+  '[tabindex="0"]',
+  '[onclick]',
   '.cm-content',
   '.ace_text-input',
 ].join(', ');
@@ -312,11 +824,254 @@ interface CollectedCandidate {
   frameElement: HTMLIFrameElement | null;
   kind: FieldKind;
   label: string;
+  section?: string;
   group?: string;
   value?: string;
   checked?: boolean;
+  disabled?: boolean;
   options?: SnapshotOption[];
   rect: DOMRect;
+  inViewport: boolean;
+  priority: number;
+}
+
+function isReasonableControlSize(
+  kind: FieldKind,
+  rawRect: DOMRect,
+  viewport: { width: number; height: number },
+): boolean {
+  if (kind !== 'button' && kind !== 'option') return true;
+  if (rawRect.width < 12 || rawRect.height < 12) return false;
+  const maxCardHeight = Math.max(260, viewport.height * 0.45);
+  if (rawRect.height > maxCardHeight) return false;
+  if (rawRect.width > viewport.width * 0.92 && rawRect.height > 180) return false;
+  return true;
+}
+
+function tryAddCandidate(
+  node: HTMLElement,
+  initialKind: FieldKind,
+  hostId: string,
+  frameElement: HTMLIFrameElement | null,
+  frameOffset: { x: number; y: number },
+  viewport: { width: number; height: number },
+  scope: AutofillScope,
+  seen: Set<HTMLElement>,
+  seenVisuals: Set<HTMLElement>,
+  out: CollectedCandidate[],
+): void {
+  if (seen.has(node) || seenVisuals.has(node)) return;
+  if (node.id === hostId || node.closest(`#${hostId}`)) return;
+
+  const disabled = isDisabledOrReadOnly(node);
+  let kind: FieldKind = initialKind;
+
+  let visualTarget: HTMLElement = node;
+  if (kind === 'combobox') {
+    const comboBox = findComboboxContainer(node);
+    if (comboBox) visualTarget = comboBox;
+  }
+
+  if (isElementHidden(visualTarget)) {
+    // visually hidden native radios/checkboxes (sr-only) are common in modern
+    // UI libraries — fall back to their visible <label>, or editor container.
+    if (kind === 'radio' || kind === 'checkbox') {
+      const labelEl = findAssociatedLabel(node);
+      if (!labelEl || isElementHidden(labelEl)) return;
+      visualTarget = labelEl;
+    } else if (kind === 'code-editor') {
+      const container = node.closest('.monaco-editor, .ace_editor, .cm-editor');
+      if (!isHtmlElement(container) || isElementHidden(container)) return;
+      visualTarget = container;
+    } else if (kind === 'combobox' || kind === 'select') {
+      const comboBox = findComboboxContainer(node);
+      if (!comboBox || isElementHidden(comboBox)) return;
+      visualTarget = comboBox;
+    } else {
+      return;
+    }
+  }
+
+  const rawRect = visualTarget.getBoundingClientRect();
+  if (!isReasonableControlSize(kind, rawRect, viewport)) return;
+
+  const topRect = new DOMRect(
+    rawRect.left + frameOffset.x,
+    rawRect.top + frameOffset.y,
+    rawRect.width,
+    rawRect.height,
+  );
+
+  const margin = 40;
+  const inViewport = !(
+    topRect.bottom < -margin ||
+    topRect.top > viewport.height + margin ||
+    topRect.right < -margin ||
+    topRect.left > viewport.width + margin
+  );
+
+  const label = readAccessibleLabel(node, visualTarget, kind);
+
+  // refine plain choice buttons (e.g. A./B./C./D. or sibling answer buttons) into 'option'.
+  if (kind === 'button' && !disabled && looksLikeChoiceButton(node, label)) {
+    kind = 'option';
+  }
+
+  // keep off-screen primary form/quiz/step controls (e.g. forms below a banner ad
+  // or slightly scrolled) at lower priority, while skipping off-screen chrome noise.
+  if (!inViewport && kind === 'button' && !isStepAdvanceLabel(label)) {
+    return;
+  }
+
+  // allow currently-disabled step-advance buttons (e.g. "Next" / "Suivant" that
+  // unlocks right after selecting an answer); skip all other disabled controls.
+  if (disabled) {
+    if (kind !== 'button' || !isStepAdvanceLabel(label)) return;
+  }
+
+  // skip unlabeled or pure decorative icon-only buttons/options.
+  if (kind === 'button' || kind === 'option') {
+    if (!label.trim() || NOISE_SYMBOL_ONLY_RE.test(label)) return;
+  }
+
+  const group = readGroupContext(node);
+  const section = readSectionHeading(node, hostId, group);
+  if (isSensitiveField(extractSafetyMeta(node, label, section))) return;
+
+  seen.add(node);
+  seenVisuals.add(visualTarget);
+
+  let value: string | undefined;
+  let checked: boolean | undefined;
+  let options: SnapshotOption[] | undefined;
+
+  if (isInputEl(node)) {
+    if (kind === 'radio' || kind === 'checkbox') {
+      checked = node.checked;
+    } else if (kind !== 'button') {
+      value = trimText(node.value, 120);
+    }
+  } else if (isTextAreaEl(node)) {
+    value = trimText(node.value, 120);
+  } else if (isSelectEl(node)) {
+    value = trimText(node.value, 80);
+    options = [...node.options].slice(0, MAX_SNAPSHOT_OPTIONS).map((opt) => ({
+      value: trimText(opt.value, 60),
+      label: trimText(opt.textContent, 60),
+    }));
+  } else if (kind === 'radio' || kind === 'checkbox' || kind === 'switch') {
+    checked = node.getAttribute('aria-checked') === 'true';
+  } else if (kind === 'option') {
+    if (node.hasAttribute('aria-selected') || node.hasAttribute('aria-pressed')) {
+      checked =
+        node.getAttribute('aria-selected') === 'true' ||
+        node.getAttribute('aria-pressed') === 'true';
+    }
+  } else if (kind === 'contenteditable' || kind === 'code-editor') {
+    value = trimText(node.innerText || node.textContent, 120);
+  }
+
+  const basePriority = computeCandidatePriority(node, kind, label);
+  out.push({
+    element: node,
+    visualTarget,
+    frameElement,
+    kind,
+    label,
+    ...(section ? { section } : {}),
+    group,
+    value,
+    checked,
+    ...(disabled ? { disabled: true } : {}),
+    options,
+    rect: topRect,
+    inViewport,
+    priority: scope === 'page' || inViewport ? basePriority : basePriority + 3,
+  });
+}
+
+const MAX_POINTER_CARD_PROBES = 350;
+const MAX_POINTER_CARD_PROBES_PAGE = 1200;
+
+/**
+ * discovers React/Tailwind-style clickable choice cards rendered as plain
+ * <div> or <li> elements with `cursor: pointer` and no semantic <button>/role.
+ */
+function collectPointerChoiceCards(
+  root: Document | ShadowRoot,
+  hostId: string,
+  frameElement: HTMLIFrameElement | null,
+  frameOffset: { x: number; y: number },
+  viewport: { width: number; height: number },
+  scope: AutofillScope,
+  seen: Set<HTMLElement>,
+  seenVisuals: Set<HTMLElement>,
+  out: CollectedCandidate[],
+  caches?: SnapshotDomCaches,
+): void {
+  const nodes = root.querySelectorAll('div, li');
+  const maxProbes = scope === 'page' ? MAX_POINTER_CARD_PROBES_PAGE : MAX_POINTER_CARD_PROBES;
+  let probes = 0;
+
+  for (const node of nodes) {
+    if (probes >= maxProbes) break;
+    if (!isHtmlElement(node)) continue;
+    if (seen.has(node) || seenVisuals.has(node)) continue;
+    if (node.id === hostId || node.closest(`#${hostId}`)) continue;
+    if (node.childElementCount > 12) continue;
+
+    // fast text length filter before triggering style or layout work.
+    const rawText = (node.textContent ?? '').replace(/\s+/g, ' ').trim();
+    if (rawText.length < 1 || rawText.length > 220) continue;
+    if (NOISE_SYMBOL_ONLY_RE.test(rawText)) continue;
+
+    // never double-index an element inside or wrapping another interactive control.
+    if (node.closest(INTERACTIVE_ANCESTOR_SELECTOR)) continue;
+    if (node.querySelector(INTERACTIVE_DESCENDANT_SELECTOR)) continue;
+
+    probes += 1;
+    const style = cachedComputedStyle(node, caches);
+    if (!style || style.cursor !== 'pointer') continue;
+
+    // `cursor: pointer` inherits in CSS — keep only the outermost clickable card.
+    const parent = node.parentElement;
+    if (parent && cachedComputedStyle(parent, caches)?.cursor === 'pointer') continue;
+
+    const isStep = isStepAdvanceLabel(rawText);
+    const isPrefixedChoice = CHOICE_PREFIX_RE.test(rawText);
+
+    let hasPointerSibling = false;
+    if (!isStep && !isPrefixedChoice && parent) {
+      for (const sibling of parent.children) {
+        if (sibling === node || !isHtmlElement(sibling)) continue;
+        if (sibling.tagName !== node.tagName) continue;
+        const sibText = (sibling.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (!sibText || sibText.length > 220) continue;
+        if (cachedComputedStyle(sibling, caches)?.cursor === 'pointer') {
+          hasPointerSibling = true;
+          break;
+        }
+      }
+    }
+
+    if (!isStep && !isPrefixedChoice && !hasPointerSibling) continue;
+
+    const rect = cachedRect(node, caches);
+    if (rect.width < 32 || rect.height < 22 || rect.height > 180) continue;
+
+    tryAddCandidate(
+      node,
+      isStep ? 'button' : 'option',
+      hostId,
+      frameElement,
+      frameOffset,
+      viewport,
+      scope,
+      seen,
+      seenVisuals,
+      out,
+    );
+  }
 }
 
 function collectFromRoot(
@@ -324,167 +1079,252 @@ function collectFromRoot(
   hostId: string,
   frameElement: HTMLIFrameElement | null,
   viewport: { width: number; height: number },
+  scope: AutofillScope,
   seen: Set<HTMLElement>,
+  seenVisuals: Set<HTMLElement>,
   out: CollectedCandidate[],
   depth = 0,
+  discoveredShadows?: Set<ShadowRoot>,
+  caches?: SnapshotDomCaches,
 ): void {
   if (depth > 4) return;
   const frameOffset = getFrameOffset(frameElement);
 
   const nodes = root.querySelectorAll(CANDIDATE_SELECTOR);
   for (const node of nodes) {
-    if (!(node instanceof HTMLElement)) continue;
-    if (seen.has(node)) continue;
+    if (!isHtmlElement(node)) continue;
+    if (seen.has(node) || seenVisuals.has(node)) continue;
     if (node.id === hostId || node.closest(`#${hostId}`)) continue;
-    if (isDisabledOrReadOnly(node)) continue;
 
     const kind = classifyField(node);
     if (!kind) continue;
 
-    let visualTarget: HTMLElement = node;
-    if (isElementHidden(node)) {
-      // visually hidden native radios/checkboxes (sr-only) are common in modern
-      // UI libraries — fall back to their visible <label>, or editor container.
-      if (kind === 'radio' || kind === 'checkbox') {
-        const labelEl = findAssociatedLabel(node);
-        if (!labelEl || isElementHidden(labelEl)) continue;
-        visualTarget = labelEl;
-      } else if (kind === 'code-editor') {
-        const container = node.closest('.monaco-editor, .ace_editor, .cm-editor');
-        if (!(container instanceof HTMLElement) || isElementHidden(container)) continue;
-        visualTarget = container;
-      } else {
-        continue;
-      }
-    }
-
-    const rawRect = visualTarget.getBoundingClientRect();
-    const topRect = new DOMRect(
-      rawRect.left + frameOffset.x,
-      rawRect.top + frameOffset.y,
-      rawRect.width,
-      rawRect.height,
-    );
-
-    // keep elements intersecting the viewport (with a modest 24px buffer).
-    const margin = 24;
+    // avoid capturing a generic tabindex/onclick wrapper nested inside an already-captured button/control.
     if (
-      topRect.bottom < -margin ||
-      topRect.top > viewport.height + margin ||
-      topRect.right < -margin ||
-      topRect.left > viewport.width + margin
+      (kind === 'button' || kind === 'option') &&
+      node.tagName !== 'BUTTON' &&
+      node.parentElement?.closest('button, [role="button"], [role="option"], [role="tab"]')
     ) {
       continue;
     }
 
-    const label = readAccessibleLabel(node, visualTarget);
-    if (isSensitiveField(extractSafetyMeta(node, label))) continue;
-
-    seen.add(node);
-
-    let value: string | undefined;
-    let checked: boolean | undefined;
-    let options: SnapshotOption[] | undefined;
-
-    if (node instanceof HTMLInputElement) {
-      if (kind === 'radio' || kind === 'checkbox') {
-        checked = node.checked;
-      } else {
-        value = trimText(node.value, 120);
-      }
-    } else if (node instanceof HTMLTextAreaElement) {
-      value = trimText(node.value, 120);
-    } else if (node instanceof HTMLSelectElement) {
-      value = trimText(node.value, 80);
-      options = [...node.options].slice(0, MAX_SNAPSHOT_OPTIONS).map((opt) => ({
-        value: trimText(opt.value, 60),
-        label: trimText(opt.textContent, 60),
-      }));
-    } else if (kind === 'radio' || kind === 'checkbox' || kind === 'switch') {
-      checked = node.getAttribute('aria-checked') === 'true';
-    } else if (kind === 'option') {
-      checked =
-        node.getAttribute('aria-selected') === 'true' ||
-        node.getAttribute('aria-pressed') === 'true';
-    } else if (kind === 'contenteditable' || kind === 'code-editor') {
-      value = trimText(node.innerText || node.textContent, 120);
-    }
-
-    const group = readGroupContext(node);
-    out.push({
-      element: node,
-      visualTarget,
-      frameElement,
+    tryAddCandidate(
+      node,
       kind,
-      label,
-      group,
-      value,
-      checked,
-      options,
-      rect: topRect,
-    });
+      hostId,
+      frameElement,
+      frameOffset,
+      viewport,
+      scope,
+      seen,
+      seenVisuals,
+      out,
+    );
   }
 
-  // walk into open shadow roots and same-origin iframes.
+  // second pass: discover plain <div>/<li> clickable choice cards (cursor: pointer).
+  collectPointerChoiceCards(
+    root,
+    hostId,
+    frameElement,
+    frameOffset,
+    viewport,
+    scope,
+    seen,
+    seenVisuals,
+    out,
+    caches,
+  );
+
+  // walk into open & closed shadow roots and same-origin iframes (recording discovered shadow roots for reuse).
   const all = root.querySelectorAll('*');
   for (const el of all) {
     if (el.id === hostId) continue;
-    if (el.shadowRoot) {
-      collectFromRoot(el.shadowRoot, hostId, frameElement, viewport, seen, out, depth + 1);
+    const shadow = getAccessibleShadowRoot(el, hostId);
+    if (shadow) {
+      discoveredShadows?.add(shadow);
+      collectFromRoot(
+        shadow,
+        hostId,
+        frameElement,
+        viewport,
+        scope,
+        seen,
+        seenVisuals,
+        out,
+        depth + 1,
+        discoveredShadows,
+        caches,
+      );
     }
-    if (el instanceof HTMLIFrameElement && el.id !== hostId) {
+    if (isIframeEl(el) && el.id !== hostId) {
       try {
+        const childWin = el.contentWindow as (Window & { __tabwhiskerInjected?: boolean }) | null;
+        // if content.js is already active in this same-origin iframe, the
+        // background multi-frame aggregator queries it directly by frameId.
+        if (childWin?.__tabwhiskerInjected) continue;
         const childDoc = el.contentDocument;
         if (childDoc && !isElementHidden(el)) {
-          collectFromRoot(childDoc, hostId, el, viewport, seen, out, depth + 1);
+          collectFromRoot(
+            childDoc,
+            hostId,
+            el,
+            viewport,
+            scope,
+            seen,
+            seenVisuals,
+            out,
+            depth + 1,
+            discoveredShadows,
+            caches,
+          );
         }
       } catch {
-        // cross-origin iframe — silently skipped.
+        // cross-origin iframe — handled via multi-frame content script orchestration.
       }
     }
   }
 }
 
-const MAX_PAGE_TEXT_CHARS = 1600;
+const MAX_PAGE_TEXT_CHARS = 3200;
+const MAX_PAGE_TEXT_CHARS_PAGE = 14_000;
 const SKIP_TEXT_TAGS = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'SVG', 'IFRAME']);
 
-/** extracts a clean excerpt of visible page prose (excluding tabwhisker & inputs). */
-function extractVisiblePageText(hostId: string): string {
-  const root = document.body;
+/**
+ * extracts visible page prose:
+ * - `viewport` scope prioritizes text actually intersecting the current screen
+ *   so scrolling down a long QCM/form sends the exact visible question(s).
+ * - `page` scope collects across the entire scrollable page up to 14,000 chars.
+ * reuses per-snapshot WeakMap style/rect/concealed caches and pre-discovered
+ * shadow roots so large SPAs avoid redundant layout thrashing and DOM sweeps.
+ */
+function extractVisiblePageText(
+  hostId: string,
+  activeModal: HTMLElement | null,
+  scope: AutofillScope,
+  viewport: { width: number; height: number },
+  caches: SnapshotDomCaches,
+  discoveredShadows?: Set<ShadowRoot>,
+): string {
+  const root = document.body ?? document.documentElement;
   if (!root) return '';
+  const maxChars = scope === 'page' ? MAX_PAGE_TEXT_CHARS_PAGE : MAX_PAGE_TEXT_CHARS;
   const chunks: string[] = [];
+  const visitedNodes = new Set<Node>();
   let length = 0;
 
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
-    acceptNode(node) {
-      const parent = node.parentElement;
-      if (!parent) return NodeFilter.FILTER_REJECT;
-      if (parent.id === hostId || parent.closest(`#${hostId}`)) return NodeFilter.FILTER_REJECT;
-      if (SKIP_TEXT_TAGS.has(parent.tagName)) return NodeFilter.FILTER_REJECT;
-      if (parent.closest('script, style, noscript, template, [aria-hidden="true"]')) {
-        return NodeFilter.FILTER_REJECT;
-      }
-      const text = node.nodeValue?.replace(/\s+/g, ' ').trim();
-      if (!text) return NodeFilter.FILTER_SKIP;
-      if (isElementHidden(parent)) return NodeFilter.FILTER_REJECT;
-      return NodeFilter.FILTER_ACCEPT;
-    },
-  });
+  const isInViewportEl = (el: Element): boolean => {
+    const r = cachedRect(el, caches);
+    return (
+      r.bottom >= -60 &&
+      r.top <= viewport.height + 60 &&
+      r.right >= -60 &&
+      r.left <= viewport.width + 60
+    );
+  };
 
-  let current: Node | null;
-  while ((current = walker.nextNode()) !== null && length < MAX_PAGE_TEXT_CHARS) {
-    const piece = current.nodeValue?.replace(/\s+/g, ' ').trim();
-    if (!piece) continue;
-    chunks.push(piece);
-    length += piece.length + 1;
+  const collectTextFrom = (
+    container: Node,
+    skipChrome: boolean,
+    viewportOnly: boolean,
+    depth = 0,
+  ): void => {
+    if (depth > 4 || length >= maxChars) return;
+    const ownerDoc = container.ownerDocument ?? document;
+    const walker = ownerDoc.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (visitedNodes.has(node)) return NodeFilter.FILTER_SKIP;
+        const raw = node.nodeValue;
+        if (!raw || !raw.trim()) return NodeFilter.FILTER_SKIP;
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.id === hostId || parent.closest(`#${hostId}`)) return NodeFilter.FILTER_REJECT;
+        if (SKIP_TEXT_TAGS.has(parent.tagName.toUpperCase())) return NodeFilter.FILTER_REJECT;
+        if (parent.closest('script, style, noscript, template, svg, [aria-hidden="true"]')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (
+          skipChrome &&
+          parent.closest('nav, header, footer, aside, [role="navigation"], [role="banner"], [role="contentinfo"]') &&
+          !parent.closest('main, form, dialog, [role="dialog"], [role="main"]')
+        ) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (isTextConcealed(parent, caches) || isInsideSensitiveEditable(parent)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (viewportOnly && !isInViewportEl(parent)) return NodeFilter.FILTER_SKIP;
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+
+    let current: Node | null;
+    while ((current = walker.nextNode()) !== null && length < maxChars) {
+      visitedNodes.add(current);
+      const piece = sanitizeUntrustedText(current.nodeValue ?? '').replace(/\s+/g, ' ').trim();
+      if (!piece) continue;
+      chunks.push(piece);
+      length += piece.length + 1;
+    }
+
+    if (length >= maxChars) return;
+    if (discoveredShadows) {
+      for (const shadow of discoveredShadows) {
+        if (length >= maxChars) break;
+        if (container === root || (shadow.host && container.contains(shadow.host))) {
+          collectTextFrom(shadow, skipChrome, viewportOnly, depth + 1);
+        }
+      }
+      return;
+    }
+    if ('querySelectorAll' in container && typeof (container as Element).querySelectorAll === 'function') {
+      const els = (container as Element | ShadowRoot).querySelectorAll('*');
+      let scanned = 0;
+      for (const el of els) {
+        if (length >= maxChars || (scanned += 1) > 6000) break;
+        if (el.id === hostId) continue;
+        const shadow = getAccessibleShadowRoot(el, hostId);
+        if (shadow) collectTextFrom(shadow, skipChrome, viewportOnly, depth + 1);
+      }
+    }
+  };
+
+  if (activeModal) collectTextFrom(activeModal, false, false);
+
+  if (scope === 'viewport') {
+    // Pass 1: text actually visible on screen right where the user scrolled.
+    collectTextFrom(root, true, true);
+    if (length < 220) {
+      collectTextFrom(root, false, true);
+    }
+    // Fallback if viewport had very little text (e.g. only inputs inside a tall form):
+    if (length < 120) {
+      const primary = document.querySelector('main, [role="main"], form');
+      if (primary) collectTextFrom(primary, true, false);
+    }
+  } else {
+    // Full-page mode: collect entire scrollable primary content, then remaining body prose.
+    const primary = document.querySelector('main, [role="main"]') ?? document.querySelector('form');
+    if (primary && length < maxChars) {
+      collectTextFrom(primary, true, false);
+    }
+    if (length < maxChars) {
+      collectTextFrom(root, true, false);
+    }
+    if (length < 160) {
+      collectTextFrom(root, false, false);
+    }
   }
 
   const joined = chunks.join(' ').trim();
-  if (joined.length <= MAX_PAGE_TEXT_CHARS) return joined;
-  return `${joined.slice(0, MAX_PAGE_TEXT_CHARS - 1).trimEnd()}…`;
+  if (joined.length <= maxChars) return joined;
+  return `${joined.slice(0, maxChars - 1).trimEnd()}…`;
 }
 
-export function captureDomSnapshot(hostId = 'tabwhisker-host'): DomSnapshot {
+export function captureDomSnapshot(
+  hostId = 'tabwhisker-host',
+  scope: AutofillScope = 'viewport',
+): DomSnapshot {
   const viewport = {
     width: Math.max(1, window.innerWidth),
     height: Math.max(1, window.innerHeight),
@@ -492,17 +1332,91 @@ export function captureDomSnapshot(hostId = 'tabwhisker-host'): DomSnapshot {
 
   const candidates: CollectedCandidate[] = [];
   const seen = new Set<HTMLElement>();
-  collectFromRoot(document, hostId, null, viewport, seen, candidates);
+  const seenVisuals = new Set<HTMLElement>();
+  const domCaches = createDomCaches();
+  const discoveredShadows = new Set<ShadowRoot>();
+  collectFromRoot(
+    document,
+    hostId,
+    null,
+    viewport,
+    scope,
+    seen,
+    seenVisuals,
+    candidates,
+    0,
+    discoveredShadows,
+    domCaches,
+  );
 
-  // visual reading order: top-to-bottom (16px row bands), then left-to-right.
-  candidates.sort((a, b) => {
+  // if an active top-layer modal (<dialog open> or aria-modal dialog) is shown,
+  // strongly prioritize controls inside it so background controls behind the
+  // backdrop never crowd out or confuse the active dialog.
+  const activeModal = findActiveModalContainer(hostId);
+  if (activeModal) {
+    const isInsideModal = (el: HTMLElement): boolean => {
+      if (activeModal.contains(el)) return true;
+      let root = el.getRootNode();
+      while (root && 'host' in root && root.host instanceof Element) {
+        if (activeModal.contains(root.host)) return true;
+        root = root.host.getRootNode();
+      }
+      return false;
+    };
+    const hasModalControls = candidates.some((c) => isInsideModal(c.element));
+    if (hasModalControls) {
+      for (const candidate of candidates) {
+        if (isInsideModal(candidate.element)) candidate.priority -= 2;
+        else candidate.priority += 4;
+      }
+    }
+  }
+
+  // Scope filtering:
+  // - `viewport`: keep ONLY controls currently visible in the user's viewport
+  //   (gracefully falling back to controls just below the fold if zero primary
+  //   controls are visible in the viewport, e.g. under a large top banner ad).
+  // - `page`: keep ALL visible (non-hidden) controls across the full scrollable page.
+  let scopedCandidates = candidates;
+  if (scope === 'viewport') {
+    const visibleNow = candidates.filter((c) => c.inViewport);
+    const hasPrimaryVisible = visibleNow.some((c) => c.kind !== 'button' || isStepAdvanceLabel(c.label));
+    if (hasPrimaryVisible) {
+      scopedCandidates = visibleNow;
+    } else {
+      const nearBelow = candidates.filter(
+        (c) => c.inViewport || (c.rect.top >= -40 && c.rect.top <= viewport.height * 2),
+      );
+      if (nearBelow.length > 0) scopedCandidates = nearBelow;
+    }
+  }
+
+  const maxFields = scope === 'page' ? MAX_SNAPSHOT_FIELDS_PAGE : MAX_SNAPSHOT_FIELDS;
+  const truncated = scopedCandidates.length > maxFields;
+  // if trimming is required, keep modal controls, form inputs, choice options,
+  // and step buttons ahead of outer nav/header chrome buttons.
+  let kept = scopedCandidates;
+  if (truncated) {
+    kept = [...scopedCandidates]
+      .sort((a, b) => {
+        if (a.priority !== b.priority) return a.priority - b.priority;
+        const rowDiff = Math.round(a.rect.top / 16) - Math.round(b.rect.top / 16);
+        if (rowDiff !== 0) return rowDiff;
+        return a.rect.left - b.rect.left;
+      })
+      .slice(0, maxFields);
+  }
+
+  // keep active-modal controls listed ahead of background controls, and use
+  // visual reading order within each layer.
+  kept.sort((a, b) => {
+    const aModal = a.priority < 0 ? 0 : 1;
+    const bModal = b.priority < 0 ? 0 : 1;
+    if (aModal !== bModal) return aModal - bModal;
     const rowDiff = Math.round(a.rect.top / 16) - Math.round(b.rect.top / 16);
     if (rowDiff !== 0) return rowDiff;
     return a.rect.left - b.rect.left;
   });
-
-  const truncated = candidates.length > MAX_SNAPSHOT_FIELDS;
-  const kept = candidates.slice(0, MAX_SNAPSHOT_FIELDS);
 
   const snapshotId = `snap-${Date.now().toString(36)}-${(snapshotCounter += 1)}`;
   const elementMap = new Map<number, StoredTarget>();
@@ -529,9 +1443,11 @@ export function captureDomSnapshot(hostId = 'tabwhisker-host'): DomSnapshot {
         h: toNorm(item.rect.height, viewport.height),
       },
     };
+    if (item.section) field.section = item.section;
     if (item.group) field.group = item.group;
     if (typeof item.value === 'string' && item.value.length > 0) field.value = item.value;
     if (typeof item.checked === 'boolean') field.checked = item.checked;
+    if (item.disabled === true) field.disabled = true;
     if (item.options?.length) field.options = item.options;
     return field;
   });
@@ -543,15 +1459,171 @@ export function captureDomSnapshot(hostId = 'tabwhisker-host'): DomSnapshot {
     else break;
   }
 
-  const pageText = extractVisiblePageText(hostId);
+  const pageText = extractVisiblePageText(
+    hostId,
+    activeModal,
+    scope,
+    viewport,
+    domCaches,
+    discoveredShadows,
+  );
+
+  const hasCaptchaFrame = Boolean(
+    document.querySelector(
+      'iframe[src*="recaptcha" i], iframe[src*="hcaptcha" i], iframe[src*="challenges.cloudflare.com" i], iframe[src*="arkoselabs" i], iframe[src*="funcaptcha" i], .g-recaptcha, .h-captcha, .cf-turnstile, [data-sitekey][class*="captcha" i]',
+    ),
+  );
+  const hasVisiblePasswordInput = [...document.querySelectorAll('input[type="password"]')].some(
+    (el) => isHtmlElement(el) && !isElementHidden(el),
+  );
+  const hasSafeNonButtonField = fields.some((f) => f.kind !== 'button');
+  const hasPasswordOnlyForm = hasVisiblePasswordInput && !hasSafeNonButtonField;
+  const pageCategory = classifyPageCategory({
+    url: location.href,
+    title: document.title || '',
+    pageText,
+    fields,
+  });
 
   return {
     snapshotId,
     url: location.href,
     title: document.title || '',
     viewport,
+    scope,
     fields,
     truncated,
+    pageCategory,
+    ...(hasCaptchaFrame ? { hasCaptchaFrame: true } : {}),
+    ...(hasPasswordOnlyForm ? { hasPasswordOnlyForm: true } : {}),
     ...(pageText ? { pageText } : {}),
   };
+}
+
+function serializeVisibleTable(
+  table: HTMLTableElement,
+  hostId: string,
+  caches?: SnapshotDomCaches,
+): string {
+  if (table.id === hostId || table.closest(`#${hostId}`)) return '';
+  if (isTextConcealed(table, caches)) return '';
+  const rows: string[][] = [];
+  for (const tr of table.querySelectorAll('tr')) {
+    if (tr.closest('table') !== table) continue;
+    if (isTextConcealed(tr, caches)) continue;
+    const cells: string[] = [];
+    for (const cell of tr.querySelectorAll('th, td')) {
+      if (cell.closest('tr') !== tr) continue;
+      if (isTextConcealed(cell, caches)) continue;
+      const text = sanitizeUntrustedText(cell.textContent ?? '')
+        .replace(/\|/g, '/')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 120);
+      cells.push(text);
+    }
+    if (cells.some(Boolean)) rows.push(cells);
+    if (rows.length >= 60) break;
+  }
+  if (rows.length < 2) return '';
+  const cols = Math.max(...rows.map((r) => r.length));
+  if (cols < 2) return '';
+  const padRow = (r: string[]) =>
+    `| ${Array.from({ length: cols }, (_, i) => r[i] ?? '').join(' | ')} |`;
+  const sep = `| ${Array.from({ length: cols }, () => '---').join(' | ')} |`;
+  return [padRow(rows[0]!), sep, ...rows.slice(1).map(padRow)].join('\n');
+}
+
+/**
+ * extracts rich, IDPI-sanitized readable text + Markdown tables from the active
+ * page (including open & closed shadow roots) for `@tab` multi-tab context and
+ * structured `extract` (Markdown / JSON / CSV) workflows.
+ */
+export function extractStructuredPageContext(
+  hostId = 'tabwhisker-host',
+  maxChars = 6000,
+): string {
+  const root = document.body ?? document.documentElement;
+  if (!root) return '';
+
+  const domCaches = createDomCaches();
+  const discoveredShadows = new Set<ShadowRoot>();
+  const tableBlocks: string[] = [];
+  const tableSet = new Set<HTMLTableElement>();
+  const scanTables = (container: ParentNode, depth = 0): void => {
+    if (depth > 3) return;
+    if (tableBlocks.length < 6) {
+      for (const node of container.querySelectorAll('table')) {
+        const table = node as HTMLTableElement;
+        if (tableSet.has(table)) continue;
+        tableSet.add(table);
+        const md = serializeVisibleTable(table, hostId, domCaches);
+        if (md) tableBlocks.push(md);
+        if (tableBlocks.length >= 6) break;
+      }
+    }
+    let scanned = 0;
+    for (const el of container.querySelectorAll('*')) {
+      if ((scanned += 1) > 6000) break;
+      if (el.id === hostId) continue;
+      const sr = getAccessibleShadowRoot(el, hostId);
+      if (sr) {
+        discoveredShadows.add(sr);
+        scanTables(sr, depth + 1);
+      }
+    }
+  };
+  scanTables(root);
+
+  const chunks: string[] = [];
+  let length = 0;
+  const textBudget = Math.max(1200, maxChars - tableBlocks.reduce((n, b) => n + b.length + 2, 0));
+
+  const collectText = (container: Node, depth = 0): void => {
+    if (depth > 4 || length >= textBudget) return;
+    const ownerDoc = container.ownerDocument ?? document;
+    const walker = ownerDoc.createTreeWalker(container, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        const raw = node.nodeValue;
+        if (!raw || !raw.trim()) return NodeFilter.FILTER_SKIP;
+        const parent = node.parentElement;
+        if (!parent) return NodeFilter.FILTER_REJECT;
+        if (parent.id === hostId || parent.closest(`#${hostId}`)) return NodeFilter.FILTER_REJECT;
+        if (SKIP_TEXT_TAGS.has(parent.tagName.toUpperCase())) return NodeFilter.FILTER_REJECT;
+        if (parent.closest('script, style, noscript, template, svg, [aria-hidden="true"]')) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        const closestTable = parent.closest('table');
+        if (closestTable && tableSet.has(closestTable as HTMLTableElement)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        if (isTextConcealed(parent, domCaches) || isInsideSensitiveEditable(parent)) {
+          return NodeFilter.FILTER_REJECT;
+        }
+        return NodeFilter.FILTER_ACCEPT;
+      },
+    });
+    let current: Node | null;
+    while ((current = walker.nextNode()) !== null && length < textBudget) {
+      const piece = sanitizeUntrustedText(current.nodeValue ?? '').replace(/\s+/g, ' ').trim();
+      if (!piece) continue;
+      chunks.push(piece);
+      length += piece.length + 1;
+    }
+    if (length >= textBudget || container !== root) return;
+    for (const sr of discoveredShadows) {
+      if (length >= textBudget) break;
+      collectText(sr, depth + 1);
+    }
+  };
+  collectText(root);
+
+  const parts: string[] = [];
+  const prose = chunks.join(' ').trim();
+  if (prose) parts.push(prose);
+  if (tableBlocks.length) parts.push(...tableBlocks);
+
+  const combined = parts.join('\n\n').trim();
+  if (combined.length <= maxChars) return combined;
+  return `${combined.slice(0, maxChars - 1).trimEnd()}…`;
 }

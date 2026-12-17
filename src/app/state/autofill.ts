@@ -21,7 +21,7 @@ export interface AutofillController {
   presentPlan(
     nextPlan: AutofillPlan | null,
     options?: { force?: boolean; focusFirst?: boolean },
-  ): Promise<void>;
+  ): Promise<AutofillResult | null>;
   /** incrementally previews suggestions while streaming (suggest mode only, never auto-executes). */
   previewPlan(partialPlan: AutofillPlan | null, options?: { force?: boolean }): void;
   apply(overridePlan?: AutofillPlan): Promise<AutofillResult | null>;
@@ -133,7 +133,8 @@ export function useAutofill(
             ? `${summary} · ${message.remainingPlan.actions.length} left (tab)`
             : summary,
         );
-        setStatusTone(message.result.appliedCount > 0 ? 'good' : 'bad');
+        const hasValidationErr = Boolean(message.result.verification?.validationErrors?.length);
+        setStatusTone(message.result.appliedCount > 0 && !hasValidationErr ? 'good' : 'bad');
       } else if (message.type === 'suggestions-dismissed') {
         planRef.current = null;
         setPlan(null);
@@ -170,8 +171,9 @@ export function useAutofill(
           const appliedId = result.applyId;
           setUndoStack((current) => [...current.slice(-4), appliedId]);
         }
+        const hasValidationErr = Boolean(result.verification?.validationErrors?.length);
         setStatus(summarizeAutofillResult(result));
-        setStatusTone(result.appliedCount > 0 ? 'good' : 'bad');
+        setStatusTone(result.appliedCount > 0 && !hasValidationErr ? 'good' : 'bad');
         return result;
       } catch (failure) {
         setStatus(failure instanceof Error ? failure.message : 'autofill failed.');
@@ -215,7 +217,7 @@ export function useAutofill(
     async (
       nextPlan: AutofillPlan | null,
       options?: { force?: boolean; focusFirst?: boolean },
-    ): Promise<void> => {
+    ): Promise<AutofillResult | null> => {
       setStatus(null);
       setUndoStack([]);
       previewSignature.current = '';
@@ -229,7 +231,7 @@ export function useAutofill(
             .sendMessage({ type: 'clear-suggestions' } satisfies RuntimeMessage)
             .catch(() => {});
         }
-        return;
+        return null;
       }
 
       claimOwnership(controllerId.current);
@@ -237,8 +239,7 @@ export function useAutofill(
       if (settings.autofillMode === 'auto') {
         planRef.current = nextPlan;
         setPlan(nextPlan);
-        await apply(nextPlan);
-        return;
+        return apply(nextPlan);
       }
 
       planRef.current = nextPlan;
@@ -251,6 +252,7 @@ export function useAutofill(
           focusFirst: options?.focusFirst === true,
         } satisfies RuntimeMessage)
         .catch(() => {});
+      return null;
     },
     [apply, buildStyle, settings.autofillMode],
   );

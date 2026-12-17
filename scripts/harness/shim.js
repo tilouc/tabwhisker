@@ -57,6 +57,8 @@
   // --------------------------------------------------- the fake worker
   // only the top frame runs it, exactly as one service worker serves every tab.
   const isWorkerHost = window.top === window;
+  let pendingMountNonce = null;
+  let panelAuthorized = false;
 
   /** delivers a message to top-frame listeners and returns the first defined reply. */
   async function deliverLocal(message) {
@@ -84,16 +86,44 @@
 
   async function handleInWorker(message) {
     switch (message.type) {
+      case 'content-ready': {
+        const stored = await area('session:').get('window-open');
+        return { ok: true, open: stored['window-open'] === true };
+      }
+      case 'register-panel-mount': {
+        if (typeof message.nonce === 'string' && /^[0-9a-f]{32}$/.test(message.nonce)) {
+          pendingMountNonce = message.nonce;
+          panelAuthorized = false;
+          return { ok: true };
+        }
+        return { ok: false, error: 'invalid mount nonce' };
+      }
       case 'panel-ready': {
+        let authorized = false;
+        if (typeof message.mountNonce === 'string') {
+          if (pendingMountNonce && message.mountNonce === pendingMountNonce) {
+            pendingMountNonce = null;
+            panelAuthorized = true;
+            authorized = true;
+          }
+        } else if (panelAuthorized) {
+          authorized = true;
+        }
+        if (!authorized) {
+          return { commands: [], authorized: false };
+        }
         const stored = await area('session:').get('pending-work');
         await area('session:').remove('pending-work');
-        return stored['pending-work'] ?? { commands: [] };
+        return { ...(stored['pending-work'] ?? { commands: [] }), authorized: true, tabId: 1 };
       }
       case 'capture-tab': {
         // collect DOM snapshot while visible, then conceal window + overlay for capture.
         let snapshot = null;
         if (message.includeSnapshot !== false) {
-          const snapReply = await deliverLocal({ type: 'snapshot-page' });
+          const snapReply = await deliverLocal({
+            type: 'snapshot-page',
+            ...(message.snapshotScope ? { scope: message.snapshotScope } : {}),
+          });
           if (snapReply?.ok) snapshot = snapReply.snapshot;
         }
         await deliverLocal({ type: 'conceal-for-capture' });
@@ -108,6 +138,7 @@
         }
       }
       case 'snapshot-page':
+      case 'read-page-context':
       case 'set-suggestions':
       case 'update-suggestion-style':
       case 'clear-suggestions':
@@ -127,6 +158,31 @@
       case 'open-chrome-shortcuts':
       case 'open-mic-permission':
         return { ok: true };
+      case 'circle-selected': {
+        let snapshot = null;
+        const snapReply = await deliverLocal({ type: 'snapshot-page' });
+        if (snapReply?.ok) snapshot = snapReply.snapshot;
+        await deliverLocal({ type: 'conceal-for-capture' });
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        let dataUrl = '';
+        try {
+          dataUrl = await window.__harnessCapture();
+        } finally {
+          await deliverLocal({ type: 'reveal-after-capture' });
+        }
+        if (!dataUrl) return { ok: false, error: 'capture failed' };
+        channel.postMessage({
+          kind: 'broadcast',
+          message: {
+            type: 'circle-captured',
+            dataUrl,
+            rect: message.rect,
+            ...(typeof message.snappedText === 'string' ? { snappedText: message.snappedText } : {}),
+            snapshot,
+          },
+        });
+        return { ok: true };
+      }
       case 'autofill-applied':
       case 'suggestions-dismissed':
       case 'guidance-state':

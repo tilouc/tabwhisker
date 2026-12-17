@@ -1,11 +1,25 @@
-// openai, over plain fetch to the streaming chat-completions endpoint.
+// openai (and openai-compatible endpoints like ollama, lm studio, openrouter,
+// groq, mistral, deepseek) over plain fetch to streaming chat-completions.
 // images travel as data urls, which is the form that endpoint takes.
 
-import { describeHttpError, readSse } from './sse';
+import { normalizeBaseUrl } from './models';
+import { appendRetryAfterHint, describeHttpError, readErrorBody, readSse } from './sse';
 import { toDataUrl } from '~/shared/image';
 import type { Request, StreamEvent, Turn, Usage } from '~/shared/types';
 
 export const OPENAI_BASE = 'https://api.openai.com/v1';
+
+function resolveEndpointBase(baseUrl?: string): string {
+  return normalizeBaseUrl(baseUrl) || OPENAI_BASE;
+}
+
+function buildAuthHeaders(apiKey: string, includeContentType: boolean): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (includeContentType) headers['content-type'] = 'application/json';
+  const trimmed = apiKey.trim();
+  if (trimmed) headers.authorization = `Bearer ${trimmed}`;
+  return headers;
+}
 
 type Content =
   | { type: 'text'; text: string }
@@ -40,14 +54,30 @@ export function toChatMessages(system: string, turns: Turn[]): ChatMessage[] {
 }
 
 export function buildBody(request: Request): Record<string, unknown> {
-  return {
+  const isCustom = request.provider === 'custom';
+  const body: Record<string, unknown> = {
     model: request.model,
     stream: true,
-    // without this the final chunk carries no token counts at all.
-    stream_options: { include_usage: true },
-    max_completion_tokens: request.maxTokens,
+    ...(!isCustom
+      ? {
+          // without this the final chunk carries no token counts on OpenAI; omit on custom servers for compatibility.
+          stream_options: { include_usage: true },
+          max_completion_tokens: request.maxTokens,
+        }
+      : { max_tokens: request.maxTokens }),
     messages: toChatMessages(request.system, request.turns),
   };
+  if (request.jsonSchema) {
+    body.response_format = {
+      type: 'json_schema',
+      json_schema: {
+        name: request.jsonSchema.name,
+        strict: true,
+        schema: request.jsonSchema.schema,
+      },
+    };
+  }
+  return body;
 }
 
 interface ChunkShape {
@@ -89,19 +119,25 @@ export function readChunk(chunk: ChunkShape): {
 }
 
 export async function* streamOpenai(request: Request): AsyncGenerator<StreamEvent> {
+  const base = resolveEndpointBase(request.baseUrl);
   const init: RequestInit = {
     method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${request.apiKey}`,
-    },
+    headers: buildAuthHeaders(request.apiKey, true),
     body: JSON.stringify(buildBody(request)),
   };
   if (request.signal) init.signal = request.signal;
 
-  const response = await fetch(`${OPENAI_BASE}/chat/completions`, init);
+  const response = await fetch(`${base}/chat/completions`, init);
   if (!response.ok) {
-    yield { type: 'error', message: describeHttpError(response.status, await response.text()) };
+    const retryAfter =
+      response.status === 429 || response.status === 503 ? response.headers.get('retry-after') : null;
+    yield {
+      type: 'error',
+      message: appendRetryAfterHint(
+        describeHttpError(response.status, await readErrorBody(response), [request.apiKey]),
+        retryAfter,
+      ),
+    };
     return;
   }
 
@@ -126,14 +162,40 @@ export async function* streamOpenai(request: Request): AsyncGenerator<StreamEven
   yield finishReason ? { type: 'done', stopReason: finishReason } : { type: 'done' };
 }
 
-/** retrieving the model validates key and id in one free call. */
+/**
+ * retrieving the model validates key/endpoint and id in one free call.
+ * custom servers (Ollama, LM Studio) that only implement `GET /models` fall
+ * back cleanly to listing available models.
+ */
 export async function verifyOpenai(
   model: string,
   apiKey: string,
   signal?: AbortSignal,
+  baseUrl?: string,
 ): Promise<void> {
-  const init: RequestInit = { headers: { authorization: `Bearer ${apiKey}` } };
+  const base = resolveEndpointBase(baseUrl);
+  const targetModel = model.trim();
+  const init: RequestInit = { headers: buildAuthHeaders(apiKey, false) };
   if (signal) init.signal = signal;
-  const response = await fetch(`${OPENAI_BASE}/models/${encodeURIComponent(model.trim())}`, init);
-  if (!response.ok) throw new Error(describeHttpError(response.status, await response.text()));
+
+  const response = await fetch(`${base}/models/${encodeURIComponent(targetModel)}`, init);
+  if (response.ok) return;
+
+  if (base !== OPENAI_BASE && (response.status === 404 || response.status === 405)) {
+    const listResponse = await fetch(`${base}/models`, init);
+    if (listResponse.ok) {
+      const payload = (await listResponse.json().catch(() => null)) as
+        | { data?: { id?: string }[] }
+        | null;
+      const ids = Array.isArray(payload?.data)
+        ? payload.data.map((entry) => entry.id ?? '').filter(Boolean)
+        : [];
+      if (!ids.length || ids.includes(targetModel)) return;
+      throw new Error(
+        `model "${targetModel}" was not found at ${base} (available: ${ids.slice(0, 5).join(', ')}).`,
+      );
+    }
+  }
+
+  throw new Error(describeHttpError(response.status, await readErrorBody(response), [apiKey]));
 }

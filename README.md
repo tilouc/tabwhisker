@@ -1,31 +1,29 @@
 # tabwhisker
 
-a floating browser copilot that reads your screen, answers directly, and autofills forms with `tab`.
+reads the page you're on, answers, fills forms, and handles multi-step tasks for you. asks before anything risky.
 
 ## what it does
 
-- **solve** — captures the active tab (up to five screenshots) or lets you circle any area on screen, then answers directly across forms, emails, quizzes, research, and code. hides itself from its own screenshots.
-- **autofill** — reads visible inputs dom-first (falling back to screenshots when needed), previews inline ghost text and scroll-locked borders (`0–100%` opacity), and lets you press `tab` to fill, `esc` to dismiss, or undo in one click.
-- **chat** — ask follow-up questions by text or voice, attach screenshots, fill the page, or right-click any selection to ask about it.
-- **settings** — bring your own anthropic, openai, or google api key; set a local autofill profile, autofill mode (`suggest` / `auto` / `off`), border opacity, reply language, accent color, and custom shortcuts.
-
-keys, chats, and profile details stay local in your browser and go only to the provider you choose. passwords, payment cards, otp codes, and destructive buttons are never read or filled.
+- **agent**: give tabwhisker a multi-step task across clicks, typing, and opening sites. choose **ask before acting** or **act without asking** in settings, with payments, passwords, access grants, and captchas always waiting for you, up to your chosen max steps per task.
+- **answers**: capture the active tab (`alt+shift+s`), select part of the page (`alt+shift+c`), add other open tabs (`@tab`), upload images or text files, speak with voice input, or search the web.
+- **fill**: fill the whole page (`alt+shift+g`) or only this screen (`alt+shift+f`), press `tab` to fill suggested fields one by one, `esc` to clear suggestions, or undo directly on the page (`alt+shift+z`).
+- **privacy**: tabwhisker has no server. api keys, chats, and local profiles stay in your browser and go only to the model provider you pick. banking, crypto, checkout, login, password vault, gov/health, cloud console, captcha, adult, and weapon sites are always blocked.
+- **languages**: runs in 9 interface languages (`en`, `fr`, `es`, `de`, `it`, `pt`, `ja`, `ko`, `zh`), plus configurable reply language.
 
 ## shortcuts
 
-customizable in **settings → commands & shortcuts** or `chrome://extensions/shortcuts`.
+edit any shortcut in **settings -> keyboard shortcuts** or `chrome://extensions/shortcuts`.
 
 | action | default |
 | --- | --- |
-| autofill page directly | `alt+shift+f` |
-| circle to select | `alt+shift+c` |
-| show / hide window | `alt+shift+w` |
-| capture & solve | `alt+shift+a` |
-| screenshot tab | `alt+shift+s` |
-| start over | `alt+shift+x` |
-| undo autofill | `alt+shift+z` |
+| fill whole page | `alt+shift+g` |
+| fill this screen | `alt+shift+f` |
+| select an area | `alt+shift+c` |
+| show / hide tabwhisker | `alt+shift+w` |
+| capture this tab | `alt+shift+s` |
 | accept suggestion | `tab` |
-| dismiss suggestions | `esc` |
+| clear suggestions | `esc` |
+| undo fill | `alt+shift+z` |
 
 ## setup
 
@@ -34,7 +32,7 @@ npm install
 npm run build
 ```
 
-open `chrome://extensions`, turn on developer mode, click **load unpacked**, and select `dist/`.
+open `chrome://extensions`, turn on developer mode, click **load unpacked**, and pick `dist/`.
 
 ## dev
 

@@ -3,6 +3,8 @@ import { buildParams, capabilitiesFor, FALLBACK_BETA, toMessages } from '~/llm/a
 import { buildBody as buildGoogleBody, readChunk as readGoogleChunk, toContents } from '~/llm/google';
 import { buildBody as buildOpenaiBody, readChunk as readOpenaiChunk, toChatMessages } from '~/llm/openai';
 import { createSseParser, describeHttpError } from '~/llm/sse';
+import { AUTOFILL_RESPONSE_SCHEMA } from '~/shared/autofill';
+import { AGENT_TURN_JSON_SCHEMA } from '~/shared/agent-loop-core';
 import { matchesAny, matchKnown } from '~/shared/match';
 import { imagePart, textPart, type Request, type Turn } from '~/shared/types';
 
@@ -77,10 +79,24 @@ describe('anthropic capabilities', () => {
 });
 
 describe('anthropic request body', () => {
-  it('asks for a readable thinking summary and the chosen effort', () => {
+  it('asks for a readable thinking summary, prompt caching, and the chosen effort', () => {
     const params = buildParams(request({ effort: 'low' }));
     expect(params.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
     expect(params.output_config).toEqual({ effort: 'low' });
+    expect(params.system).toEqual([
+      { type: 'text', text: 'be useful.', cache_control: { type: 'ephemeral' } },
+    ]);
+    // multi-turn conversations also mark the penultimate turn for prefix caching.
+    const msgs = params.messages as { content: { cache_control?: unknown }[] }[];
+    expect(msgs[0]!.content[1]!.cache_control).toEqual({ type: 'ephemeral' });
+  });
+
+  it('attaches native json_schema output_config when jsonSchema is requested', () => {
+    const params = buildParams(request({ effort: 'low', jsonSchema: AUTOFILL_RESPONSE_SCHEMA }));
+    expect(params.output_config).toEqual({
+      effort: 'low',
+      format: { type: 'json_schema', schema: AUTOFILL_RESPONSE_SCHEMA.schema },
+    });
   });
 
   it('opts into the server-side refusal fallback', () => {
@@ -140,6 +156,21 @@ describe('openai request body', () => {
     expect(body.stream).toBe(true);
     expect(body.stream_options).toEqual({ include_usage: true });
     expect(body.max_completion_tokens).toBe(16_000);
+    expect(body.response_format).toBeUndefined();
+  });
+
+  it('emits strict json_schema response_format when jsonSchema is requested', () => {
+    const body = buildOpenaiBody(
+      request({ provider: 'openai', model: 'gpt-6.2-sol', jsonSchema: AUTOFILL_RESPONSE_SCHEMA }),
+    );
+    expect(body.response_format).toEqual({
+      type: 'json_schema',
+      json_schema: {
+        name: AUTOFILL_RESPONSE_SCHEMA.name,
+        strict: true,
+        schema: AUTOFILL_RESPONSE_SCHEMA.schema,
+      },
+    });
   });
 });
 
@@ -186,6 +217,16 @@ describe('google request body', () => {
   it('leaves the system instruction out when empty', () => {
     const body = buildGoogleBody(request({ provider: 'google', system: '  ' }));
     expect(body.systemInstruction).toBeUndefined();
+  });
+
+  it('emits responseMimeType and responseSchema (without additionalProperties) for structured outputs', () => {
+    const body = buildGoogleBody(
+      request({ provider: 'google', model: 'gemini-4-hydrogen', jsonSchema: AUTOFILL_RESPONSE_SCHEMA }),
+    );
+    const cfg = body.generationConfig as Record<string, unknown>;
+    expect(cfg.responseMimeType).toBe('application/json');
+    expect(cfg.responseSchema).toBeDefined();
+    expect(JSON.stringify(cfg.responseSchema)).not.toContain('additionalProperties');
   });
 });
 
@@ -276,5 +317,145 @@ describe('describeHttpError', () => {
 
   it('still says something useful for an empty body', () => {
     expect(describeHttpError(502, '')).toBe('request failed with status 502');
+  });
+});
+
+describe('custom openai-compatible endpoint', () => {
+  it('uses max_tokens instead of max_completion_tokens for custom provider compatibility', () => {
+    const body = buildOpenaiBody({
+      provider: 'custom',
+      model: 'llama3.2-vision',
+      apiKey: '',
+      baseUrl: 'http://localhost:11434/v1',
+      system: 'Be concise.',
+      turns: [{ role: 'user', parts: [textPart('hi')] }],
+      effort: 'low',
+      maxTokens: 2048,
+    });
+    expect(body.max_tokens).toBe(2048);
+    expect(body.max_completion_tokens).toBeUndefined();
+  });
+});
+
+describe('anthropic structured output schema normalization', () => {
+  it('recursively sets additionalProperties: false on all object nodes', () => {
+    const params = buildParams(
+      request({
+        model: 'claude-sonnet-4-6',
+        effort: 'low',
+        jsonSchema: {
+          name: 'nested_test',
+          schema: {
+            type: 'object',
+            required: ['outer', 'items'],
+            properties: {
+              outer: {
+                type: 'object',
+                properties: {
+                  flag: { type: 'boolean' },
+                },
+              },
+              items: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: { name: { type: 'string' } },
+                },
+              },
+            },
+          },
+        },
+      }),
+    );
+
+    const format = (params.output_config as { format: { schema: Record<string, unknown> } }).format;
+    const schema = format.schema as {
+      additionalProperties?: boolean;
+      properties: {
+        outer: { additionalProperties?: boolean };
+        items: { items: { additionalProperties?: boolean } };
+      };
+    };
+    expect(schema.additionalProperties).toBe(false);
+    expect(schema.properties.outer.additionalProperties).toBe(false);
+    expect(schema.properties.items.items.additionalProperties).toBe(false);
+  });
+
+  it('produces valid closed schema for AGENT_TURN_JSON_SCHEMA on claude-sonnet-4-6', () => {
+    const params = buildParams(
+      request({
+        model: 'claude-sonnet-4-6',
+        effort: 'low',
+        jsonSchema: AGENT_TURN_JSON_SCHEMA,
+      }),
+    );
+
+    const format = (params.output_config as { format: { schema: unknown } }).format;
+    const missingAdditionalProps = (node: unknown): boolean => {
+      if (Array.isArray(node)) return node.some(missingAdditionalProps);
+      if (!node || typeof node !== 'object') return false;
+      const obj = node as Record<string, unknown>;
+      if (obj.type === 'object' && obj.additionalProperties !== false) return true;
+      return Object.values(obj).some(missingAdditionalProps);
+    };
+
+    expect((format.schema as { additionalProperties?: boolean }).additionalProperties).toBe(false);
+    expect(missingAdditionalProps(format.schema)).toBe(false);
+  });
+});
+
+describe('turn role merging & custom openai compatibility', () => {
+  it('merges consecutive same-role turns and drops empty text blocks in Anthropic and Google adapters', () => {
+    const weirdTurns: Turn[] = [
+      { role: 'user', parts: [textPart('first')] },
+      { role: 'user', parts: [textPart(''), textPart('second')] },
+      { role: 'assistant', parts: [textPart('reply')] },
+      { role: 'user', parts: [textPart('')] },
+    ];
+
+    const anthropicMsgs = toMessages(weirdTurns);
+    expect(anthropicMsgs).toHaveLength(3);
+    expect(anthropicMsgs[0]).toEqual({
+      role: 'user',
+      content: [
+        { type: 'text', text: 'first' },
+        { type: 'text', text: 'second' },
+      ],
+    });
+    expect(anthropicMsgs[2]).toEqual({ role: 'user', content: [{ type: 'text', text: ' ' }] });
+
+    const googleContents = toContents(weirdTurns);
+    expect(googleContents).toHaveLength(3);
+    expect(googleContents[0]).toEqual({
+      role: 'user',
+      parts: [{ text: 'first' }, { text: 'second' }],
+    });
+    expect(googleContents[1]?.role).toBe('model');
+    expect(googleContents[2]).toEqual({ role: 'user', parts: [{ text: ' ' }] });
+  });
+
+  it('omits stream_options on custom OpenAI-compatible servers while keeping it for OpenAI', () => {
+    const customBody = buildOpenaiBody({
+      provider: 'custom',
+      model: 'llama3.2-vision',
+      apiKey: '',
+      baseUrl: 'http://localhost:11434/v1',
+      system: 'Be concise.',
+      turns: [{ role: 'user', parts: [textPart('hi')] }],
+      effort: 'low',
+      maxTokens: 1024,
+    });
+    expect(customBody.stream_options).toBeUndefined();
+
+    const openaiBody = buildOpenaiBody({
+      provider: 'openai',
+      model: 'gpt-6.2-sol',
+      apiKey: 'sk-test',
+      system: 'Be concise.',
+      turns: [{ role: 'user', parts: [textPart('hi')] }],
+      effort: 'low',
+      maxTokens: 1024,
+    });
+    expect(openaiBody.stream_options).toEqual({ include_usage: true });
   });
 });

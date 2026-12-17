@@ -6,7 +6,6 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { keyFor, modelFor } from '~/llm/models';
-import { MAX_TOKENS, runStream } from '~/llm/stream';
 import { stripStreamingTags } from '~/shared/guidance';
 import { findPrice, type Price } from '~/shared/pricing';
 import type { Keys, Settings } from '~/shared/settings';
@@ -20,6 +19,7 @@ export interface RunState {
   text: string;
   usage: Usage | null;
   price: Price | null;
+  model: string | null;
   error: string | null;
 }
 
@@ -40,6 +40,7 @@ const EMPTY: RunState = {
   text: '',
   usage: null,
   price: null,
+  model: null,
   error: null,
 };
 
@@ -48,6 +49,8 @@ export interface StartOptions {
   turns: Turn[];
   settings: Settings;
   keys: Keys;
+  /** optional per-run model override (e.g. dual-model fast autofill / refine routing). */
+  modelOverride?: string;
   /** optional per-run reasoning effort override (e.g. `low` for fast autofill). */
   effortOverride?: Effort;
   /** called at most once per animation frame with raw streamed text (for live <AUTOFILL> previews). */
@@ -64,10 +67,15 @@ export interface Run extends RunState {
   clearLive(): void;
 }
 
+/** coalesce subsequent stream ticks (~22 FPS) after flushing the first token immediately. */
+const STREAM_FLUSH_INTERVAL_MS = 45;
+
 export function useRun(): Run {
   const [state, setState] = useState<RunState>(EMPTY);
   const buffer = useRef({ reasoning: '', text: '' });
   const frame = useRef<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastFlushAt = useRef(0);
   const abort = useRef<AbortController | null>(null);
   const live = useRef(true);
   // monotonic token prevents an unwinding/aborted stream from clobbering a newer run.
@@ -79,12 +87,17 @@ export function useRun(): Run {
       live.current = false;
       runId.current += 1;
       abort.current?.abort();
+      if (timer.current !== null) clearTimeout(timer.current);
       if (frame.current !== null) cancelAnimationFrame(frame.current);
     },
     [],
   );
 
   const cancelFrame = useCallback(() => {
+    if (timer.current !== null) {
+      clearTimeout(timer.current);
+      timer.current = null;
+    }
     if (frame.current !== null) {
       cancelAnimationFrame(frame.current);
       frame.current = null;
@@ -92,16 +105,27 @@ export function useRun(): Run {
   }, []);
 
   const flush = useCallback(() => {
+    timer.current = null;
     frame.current = null;
     if (!live.current) return;
+    lastFlushAt.current = performance.now();
     const { reasoning, text } = buffer.current;
     setState((current) => ({ ...current, reasoning, text: stripStreamingTags(text) }));
     rawListener.current?.(text);
   }, []);
 
   const schedule = useCallback(() => {
-    if (frame.current !== null) return;
-    frame.current = requestAnimationFrame(flush);
+    if (frame.current !== null || timer.current !== null) return;
+    const elapsed = performance.now() - lastFlushAt.current;
+    if (lastFlushAt.current === 0 || elapsed >= STREAM_FLUSH_INTERVAL_MS) {
+      frame.current = requestAnimationFrame(flush);
+    } else {
+      timer.current = setTimeout(() => {
+        timer.current = null;
+        if (!live.current) return;
+        frame.current = requestAnimationFrame(flush);
+      }, STREAM_FLUSH_INTERVAL_MS - elapsed);
+    }
   }, [flush]);
 
   const stop = useCallback(() => {
@@ -134,17 +158,27 @@ export function useRun(): Run {
   }, [cancelFrame]);
 
   const start = useCallback(
-    async ({ system, turns, settings, keys, effortOverride, onRawText, onFinish }: StartOptions) => {
+    async ({
+      system,
+      turns,
+      settings,
+      keys,
+      modelOverride,
+      effortOverride,
+      onRawText,
+      onFinish,
+    }: StartOptions) => {
       const id = (runId.current += 1);
       cancelFrame();
       abort.current?.abort();
       const controller = new AbortController();
       abort.current = controller;
       buffer.current = { reasoning: '', text: '' };
+      lastFlushAt.current = 0;
       rawListener.current = onRawText;
 
       const provider = settings.provider;
-      const model = modelFor(settings.models, provider);
+      const model = modelOverride?.trim() || modelFor(settings.models, provider);
       const price = findPrice(provider, model);
       let usage: Usage | null = null;
 
@@ -152,12 +186,17 @@ export function useRun(): Run {
         ...EMPTY,
         status: 'running',
         price,
+        model,
       });
+
+      const { MAX_TOKENS, runStream } = await import('~/llm/stream');
+      if (!live.current || runId.current !== id) return;
 
       const stream = runStream({
         provider,
         model,
         apiKey: keyFor(keys, provider),
+        ...(provider === 'custom' ? { baseUrl: settings.customBaseUrl } : {}),
         system,
         turns,
         effort: effortOverride ?? settings.effort,

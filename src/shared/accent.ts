@@ -1,5 +1,4 @@
-// colour maths for the accent setting. pure, so it can be tested and so the
-// settings tab can preview a colour before it is saved.
+// colour maths for the accent setting and neutral dark/light palettes.
 
 export interface Rgb {
   r: number;
@@ -8,19 +7,15 @@ export interface Rgb {
 }
 
 export interface AccentTokens {
-  /** the colour itself. */
   accent: string;
-  /** a slightly lifted version, for hover. */
   accentHover: string;
-  /** a translucent wash, for selected rows and focus rings. */
   accentSoft: string;
-  /** black or white, whichever is legible on top of the accent. */
   accentInk: string;
 }
 
 const HEX = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i;
 
-/** accepts `#dd2f7f`, `dd2f7f`, `#d2f`; returns a canonical `#rrggbb`. */
+/** accepts `#d42675`, `d42675`, `#d2f`; returns a canonical `#rrggbb`. */
 export function normalizeHex(input: string): string | null {
   const match = HEX.exec(input.trim());
   if (!match) return null;
@@ -94,12 +89,7 @@ export function withAlpha(hex: string, alpha: number): string {
   return `${normal}${byte}`;
 }
 
-/**
- * how much we favour light ink when the two options are close. saturated
- * mid-tones like the default magenta score within a hair of each other, and
- * white on magenta is both the convention and the better-looking half of that
- * tie; only a genuinely light accent (amber, lime) should flip to dark ink.
- */
+/** favour light ink on saturated mid-tones when contrast against dark ink is similar. */
 export const LIGHT_INK_BIAS = 1.25;
 
 /** picks the text colour that reads best on a filled accent button. */
@@ -107,11 +97,11 @@ export function readableInk(hex: string, light = '#ffffff', dark = '#0b0b0e'): s
   return contrast(hex, light) * LIGHT_INK_BIAS >= contrast(hex, dark) ? light : dark;
 }
 
-/** the full set of css custom properties the ui paints itself with. */
-export function accentTokens(hex: string, fallback = '#dd2f7f'): AccentTokens {
-  const accent = normalizeHex(hex) ?? normalizeHex(fallback) ?? '#dd2f7f';
-  // dark accents lift towards white on hover, light ones deepen, so hover is
-  // always visible whatever the user picked.
+export const DEFAULT_ACCENT = '#d42675';
+
+/** computes accent tokens for interactive controls and active highlights. */
+export function accentTokens(hex: string, fallback = DEFAULT_ACCENT): AccentTokens {
+  const accent = normalizeHex(hex) ?? normalizeHex(fallback) ?? DEFAULT_ACCENT;
   const lift = luminance(accent) > 0.45 ? mix(accent, '#000000', 0.16) : mix(accent, '#ffffff', 0.16);
   return {
     accent,
@@ -122,10 +112,139 @@ export function accentTokens(hex: string, fallback = '#dd2f7f'): AccentTokens {
 }
 
 export const ACCENT_PRESETS = [
-  { name: 'magenta', hex: '#dd2f7f' },
+  { name: 'magenta', hex: '#d42675' },
   { name: 'teal', hex: '#1c9c9c' },
   { name: 'amber', hex: '#e0952c' },
-  { name: 'violet', hex: '#8b5cf6' },
+  { name: 'plum', hex: '#8c3b7a' },
   { name: 'lime', hex: '#8fcf3f' },
   { name: 'sky', hex: '#38a8ef' },
 ] as const;
+
+export const HLJS_TOKENS = {
+  dark: {
+    keyword: '#f472b6',
+    string: '#6ee7b7',
+    number: '#fbbf24',
+    comment: '#9ca3af',
+    title: '#93c5fd',
+    attr: '#c4b5fd',
+  },
+  light: {
+    keyword: '#be185d',
+    string: '#046c4e',
+    number: '#9a4607',
+    comment: '#575763',
+    title: '#1d4ed8',
+    attr: '#6d28d9',
+  },
+} as const;
+
+export const STATUS_TOKENS = {
+  dark: {
+    info: '#6897d4',
+    infoInk: '#a8c7ee',
+    infoSoft: 'rgba(104, 151, 212, 0.12)',
+    warning: '#c99846',
+    warningInk: '#e5c589',
+    warningSoft: 'rgba(201, 152, 70, 0.12)',
+    destructive: '#cf625b',
+    destructiveInk: '#efb3ae',
+    destructiveSoft: 'rgba(207, 98, 91, 0.12)',
+    success: '#55a676',
+    successInk: '#a8dab9',
+    successSoft: 'rgba(85, 166, 118, 0.12)',
+  },
+  light: {
+    info: '#2d5fa1',
+    infoInk: '#234d86',
+    infoSoft: 'rgba(45, 95, 161, 0.09)',
+    warning: '#9a6919',
+    warningInk: '#7c5210',
+    warningSoft: 'rgba(154, 105, 25, 0.09)',
+    destructive: '#b4433c',
+    destructiveInk: '#8f2e28',
+    destructiveSoft: 'rgba(180, 67, 60, 0.09)',
+    success: '#2c7a4d',
+    successInk: '#1f5e39',
+    successSoft: 'rgba(44, 122, 77, 0.09)',
+  },
+} as const;
+
+export interface ThemePalette extends AccentTokens {
+  canvas: string;
+  surface: string;
+  elevated: string;
+  elevatedHover: string;
+  border: string;
+  borderStrong: string;
+  header: string;
+  headerSubtle: string;
+  headerBorder: string;
+  headerInk: string;
+  headerMuted: string;
+  headerHover: string;
+  foreground: string;
+  muted: string;
+  subtle: string;
+  windowBorder: string;
+  windowShadow: string;
+  popoverShadow: string;
+}
+
+/** builds a neutral dark or light palette with the accent reserved for interactive focus. */
+export function themePalette(
+  hex: string,
+  theme: 'dark' | 'light',
+  fallback = DEFAULT_ACCENT,
+): ThemePalette {
+  const base = accentTokens(hex, fallback);
+  const accentSoft = withAlpha(base.accent, theme === 'light' ? 0.14 : 0.2);
+
+  if (theme === 'dark') {
+    return {
+      ...base,
+      accentSoft,
+      canvas: '#0a0a0b',
+      surface: '#111113',
+      elevated: '#18181b',
+      elevatedHover: '#1f1f23',
+      border: '#ffffff14',
+      borderStrong: '#ffffff24',
+      header: '#111113',
+      headerSubtle: '#18181b',
+      headerBorder: '#ffffff14',
+      headerInk: '#ededef',
+      headerMuted: '#a1a1aa',
+      headerHover: 'rgba(255, 255, 255, 0.06)',
+      foreground: '#ededef',
+      muted: '#a1a1aa',
+      subtle: '#8b8b94',
+      windowBorder: '#ffffff14',
+      windowShadow: '0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px -8px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.2)',
+      popoverShadow: '0 8px 24px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.24)',
+    };
+  }
+
+  return {
+    ...base,
+    accentSoft,
+    canvas: '#fafafa',
+    surface: '#ffffff',
+    elevated: '#f4f4f5',
+    elevatedHover: '#ececef',
+    border: '#0000000f',
+    borderStrong: '#0000001f',
+    header: '#ffffff',
+    headerSubtle: '#f4f4f5',
+    headerBorder: '#0000000f',
+    headerInk: '#18181b',
+    headerMuted: '#52525b',
+    headerHover: 'rgba(0, 0, 0, 0.05)',
+    foreground: '#18181b',
+    muted: '#52525b',
+    subtle: '#6b6b73',
+    windowBorder: '#0000000f',
+    windowShadow: '0 0 0 1px rgba(0, 0, 0, 0.06), 0 12px 32px -8px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06)',
+    popoverShadow: '0 8px 24px -6px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06)',
+  };
+}

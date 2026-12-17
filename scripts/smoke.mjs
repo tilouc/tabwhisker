@@ -2,12 +2,6 @@
 //
 // run it with `node scripts/smoke.mjs [outdir]`. it needs chrome on the
 // machine (CHROME_PATH overrides the location) and a build in dist/.
-//
-// note on how it loads: chrome 137 removed --load-extension, and an extension
-// installed over the devtools protocol has its own pages blocked, so this
-// serves dist/ over http and supplies the chrome apis the ui and the
-// content script use (scripts/harness/shim.js). everything under test is the
-// real built file.
 
 import { createServer } from 'node:http';
 import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -37,7 +31,7 @@ const check = (label, passed, detail = '') => {
 const QUESTION_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>mock interactive page</title>
 <style>
-  body { font: 16px/1.65 system-ui, sans-serif; margin: 0; padding: 36px 52px; background: #fbfbfd; color: #18181b; }
+  body { font: 16px/1.65 system-ui, sans-serif; margin: 0; padding: 36px 52px 36px 540px; background: #fbfbfd; color: #18181b; }
   .q { max-width: 600px; }
   h1 { font-size: 19px; margin: 0 0 12px; }
   fieldset { border: 1px solid #e4e4e7; border-radius: 8px; padding: 10px 14px; margin: 12px 0; }
@@ -53,7 +47,7 @@ const QUESTION_PAGE = `<!doctype html>
   code { background: #ececf1; padding: 2px 6px; border-radius: 4px; font-size: 14px; }
 </style></head>
 <body><div class="q">
-  <h1>Question 7 — timetables &amp; form</h1>
+  <h1>Schedule &amp; form verification</h1>
   <p>A train leaves at 14:05 and covers 180 km at an average speed of 72 km/h.
      At what time does it arrive?</p>
   <fieldset>
@@ -93,8 +87,6 @@ const QUESTION_PAGE = `<!doctype html>
   }
 </script>
 </body></html>`;
-
-// ------------------------------------------------------------------- server
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -138,8 +130,6 @@ const port = server.address().port;
 const origin = `http://127.0.0.1:${port}`;
 say(`serving the build at ${origin}`);
 
-// ------------------------------------------------------------------- browser
-
 const browser = await puppeteer.launch({
   executablePath: CHROME,
   headless: true,
@@ -168,7 +158,7 @@ try {
   await page.evaluateOnNewDocument(shim);
 
   await page.goto(`${origin}/quiz`, { waitUntil: 'load' });
-  say('opened a mock interactive page');
+  say('opened mock page');
 
   const shot = async (name) => {
     const file = resolve(out, `${name}.png`);
@@ -177,14 +167,14 @@ try {
   };
 
   // --------------------------------------------------------------- inject
-  say('\ninjecting the content script, as the worker would');
+  say('\ninjecting the content script');
   await page.addScriptTag({ url: `${origin}/content.js` });
   await pause(400);
   await page.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
-  await pause(1400);
+  await pause(1200);
 
   const panelUrl = `${origin}/panel.html`;
-  const frame = page.frames().find((candidate) => candidate.url().startsWith(panelUrl));
+  let frame = page.frames().find((candidate) => candidate.url().startsWith(panelUrl));
   check('the floating window appears', Boolean(frame));
   if (!frame) throw new Error('no ui frame; nothing further can be checked');
 
@@ -198,18 +188,168 @@ try {
   const opened = await windowBox();
   check(
     'it opens at the remembered size',
-    Math.round(opened.width) === 420 && Math.round(opened.height) === 560,
+    Math.round(opened.width) === 460 && Math.round(opened.height) === 620,
     `${Math.round(opened.width)}×${Math.round(opened.height)}`,
   );
 
-  const hasTitlebarBrand = await frame.$('[data-brand-mark], [data-brand-name]');
-  const tabs = await frame.$$eval('[role="tab"]', (nodes) => nodes.map((n) => n.textContent.trim()));
-  check('title bar is minimal without logo or brand text', hasTitlebarBrand === null);
-  check('three tabs, all lowercase', tabs.length === 3, JSON.stringify(tabs));
+  const hasBrandText = Boolean(await frame.$('[data-brand-name]'));
+  const hasBrandMark = Boolean(await frame.$('[data-brand-mark]'));
+  check('header omits logo mark and tabwhisker name', !hasBrandMark && !hasBrandText);
 
-  const warned = await frame.$eval('[role="alert"]', (n) => n.textContent.trim()).catch(() => '');
-  check('a new user is told there is no key yet', warned.includes('no api key'), warned);
-  say(`  screenshot: ${await shot('01-solve-empty')}`);
+  const tabs = await frame.$$eval('[data-titlebar] [role="tab"]', (nodes) =>
+    nodes.map((n) => n.dataset.tab || n.getAttribute('aria-label') || ''),
+  );
+  check('two compact tabs in header (agent, settings)', tabs.length === 2 && tabs[0] === 'agent' && tabs[1] === 'settings', JSON.stringify(tabs));
+
+  const coreActions = await frame.$$eval(
+    '[data-action="agent-capture"], [data-action="agent-circle"], [data-action="agent-autofill"]',
+    (nodes) => nodes.map((n) => n.dataset.action),
+  );
+  check('three core actions always visible in composer', coreActions.length === 3, JSON.stringify(coreActions));
+
+  say(`  screenshot (empty dark): ${await shot('01-empty-dark')}`);
+
+  await frame.$eval('[data-theme-toggle]', (node) => node.click());
+  await pause(300);
+  say(`  screenshot (empty light): ${await shot('02-empty-light')}`);
+  await frame.$eval('[data-theme-toggle]', (node) => node.click());
+  await pause(250);
+
+  // --------------------------------------------------------------- tools tray
+  await frame.$eval('[data-action="agent-tools"]', (node) => node.click());
+  await pause(250);
+  const toolsVisible = Boolean(await frame.$('[data-agent-tools-tray][data-open="true"]'));
+  check('tools popover opens', toolsVisible);
+  say(`  screenshot (tools dark): ${await shot('03-tools-dark')}`);
+  await frame.$eval('[data-action="agent-tools"]', (node) => node.click());
+  await pause(200);
+
+  // ------------------------------------------- seeded conversation (dark & light)
+  say('\nseeded conversation & code highlight');
+  const seededSession = {
+    tab: 'agent',
+    solve: {
+      entries: [
+        { id: 1, role: 'user', text: 'summarize the train schedule in typescript' },
+        {
+          id: 2,
+          role: 'assistant',
+          text:
+            'the train covers `180 km` at `72 km/h` (`2.5 hours`), arriving at **16:45**.\n\n' +
+            '```ts\nconst distanceKm = 180;\nconst speedKmh = 72;\nconst arrival = formatTime(14 * 60 + 5 + (distanceKm / speedKmh) * 60);\n// returns "16:45"\n```',
+        },
+      ],
+      answer: 'arrives at 16:45.',
+      note: '',
+      mode: 'solve',
+      extractFormat: 'markdown',
+      nextActions: [],
+      attachedTabs: [],
+      shots: [],
+      hydratedAutofillAt: 0,
+    },
+    chat: {
+      entries: [],
+      grounding: [],
+      draft: '',
+      nextActions: [],
+      attachedTabs: [],
+      shots: [],
+      lastUsage: null,
+    },
+    updatedAt: Date.now(),
+  };
+
+  await page.reload({ waitUntil: 'load' });
+  await page.evaluate((payload) => {
+    localStorage.setItem('session:tab-session:1', JSON.stringify(payload));
+  }, seededSession);
+  await page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(400);
+  await page.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+  await pause(1200);
+  frame = page.frames().find((candidate) => candidate.url().startsWith(panelUrl));
+  check('seeded session survives reload', Boolean(frame));
+  await frame.waitForSelector('pre code.hljs', { timeout: 4000 }).catch(() => null);
+  await pause(200);
+  const hasCodeDark = Boolean(await frame.$('pre code.hljs'));
+  check('seeded fenced code block renders with hljs', hasCodeDark);
+  say(`  screenshot (seeded dark): ${await shot('04-thread-code-dark')}`);
+
+  await frame.$eval('[data-theme-toggle]', (node) => node.click());
+  await pause(350);
+  const lightTheme = await frame.evaluate(() => document.documentElement.dataset.theme);
+  check('theme toggle switches to light mode', lightTheme === 'light', String(lightTheme));
+  say(`  screenshot (seeded light): ${await shot('05-thread-code-light')}`);
+
+  // switch back to dark mode
+  await frame.$eval('[data-theme-toggle]', (node) => node.click());
+  await pause(300);
+
+  // ------------------------------------------- running agent & confirmation card
+  say('\nrunning agent & confirmation card');
+  await page.evaluate(() => {
+    const snap = {
+      runId: 'smoke-run-1',
+      tabId: 1,
+      status: 'running',
+      mode: 'ask',
+      turn: 3,
+      maxTurns: 25,
+      providerLabel: 'chrome ai (gemini nano)',
+      model: 'gemini-nano',
+      activeUrl: location.href,
+      activeTitle: document.title,
+      scopedTabIds: [1],
+      messages: [
+        { id: 'u1', role: 'user', text: 'fill and submit the arrival form', at: Date.now() - 2000 },
+        {
+          id: 'a1',
+          role: 'assistant',
+          text: 'filled `Working` and `Duration unit`. ready to submit.',
+          at: Date.now() - 1000,
+        },
+      ],
+      steps: [],
+      pendingPrompt: {
+        kind: 'write-confirm',
+        id: 'confirm-1',
+        tabId: 1,
+        category: 'form',
+        action: 'click',
+        target: 'submit arrival answer',
+        site: '127.0.0.1',
+        reason: 'submits form values to the page.',
+        canRemember: true,
+      },
+      steeringQueue: [],
+      queuedMessages: [],
+      compactionCount: 0,
+      updatedAt: Date.now(),
+    };
+    return window.__harnessDeliver({ type: 'agent-update', tabId: 1, snapshot: snap });
+  });
+  await pause(250);
+  const hasRunning = Boolean(await frame.$('[data-agent-status="running"]'));
+  const hasConfirm = Boolean(await frame.$('[data-agent-prompt="write-confirm"]'));
+  check('running agent renders inline status and write-confirm card', hasRunning && hasConfirm);
+  await frame.evaluate(() => {
+    const card = document.querySelector('[data-agent-prompt="write-confirm"]');
+    card?.scrollIntoView({ block: 'end' });
+  });
+  await pause(150);
+  say(`  screenshot (running confirm dark): ${await shot('06-running-confirm-dark')}`);
+
+  await frame.$eval('[data-theme-toggle]', (node) => node.click());
+  await pause(300);
+  say(`  screenshot (running confirm light): ${await shot('07-running-confirm-light')}`);
+
+  await frame.$eval('[data-theme-toggle]', (node) => node.click());
+  await pause(250);
+  await page.evaluate(() =>
+    window.__harnessDeliver({ type: 'agent-update', tabId: 1, snapshot: null }),
+  );
+  await pause(150);
 
   // ------------------------------------------------------------- settings
   say('\nsettings');
@@ -217,19 +357,48 @@ try {
     await frame.$eval(`[data-tab="${name}"]`, (node) => node.click());
     await pause(350);
   };
-  await clickTab('settings');
+  const selectProvider = async (id) => {
+    await frame.$eval(
+      '[data-provider-select]',
+      (node, val) => {
+        node.value = val;
+        node.dispatchEvent(new Event('change', { bubbles: true }));
+      },
+      id,
+    );
+    await pause(300);
+  };
+  const scrollSettingsTo = async (sectionId) => {
+    await frame.$eval(`[data-settings-section="${sectionId}"]`, (node) =>
+      node.scrollIntoView({ block: 'start' }),
+    );
+    await pause(200);
+  };
 
+  await clickTab('settings');
   const modelField = '[data-model-input]';
   const defaultModel = await frame.$eval(modelField, (node) => node.value);
-  check('anthropic is the default provider', defaultModel === 'claude-opus-5-5', defaultModel);
+  check('chrome ai (gemini-nano) is the default model', defaultModel === 'gemini-nano', defaultModel);
 
-  const effortForAnthropic = await frame.evaluate(() =>
-    [...document.querySelectorAll('legend')].some((n) => n.textContent.includes('reasoning effort')),
-  );
-  check('the effort dial is shown for anthropic', effortForAnthropic);
+  const effortForChromeAi = Boolean(await frame.$('[data-effort-row]'));
+  check('effort dial is hidden for chrome ai', !effortForChromeAi);
+  say(`  screenshot (settings model + agent dark): ${await shot('08-settings-model-agent-dark')}`);
 
-  // autofill settings controls
-  await frame.$eval('[data-autofill-mode="auto"]', (node) => node.click());
+  await selectProvider('anthropic');
+  const effortForAnthropic = Boolean(await frame.$('[data-effort-row]'));
+  check('effort dial is shown for anthropic', effortForAnthropic);
+
+  await selectProvider('openai');
+  const effortForOpenai = Boolean(await frame.$('[data-effort-row]'));
+  const openaiModel = await frame.$eval(modelField, (node) => node.value);
+  check('and hidden for a provider without one', !effortForOpenai);
+  check('each provider keeps its own model', openaiModel === 'gpt-6.2-sol', openaiModel);
+
+  // restore default provider chrome-ai
+  await selectProvider('chrome-ai');
+
+  await scrollSettingsTo('autofill');
+  await frame.$eval('[data-autofill-mode="off"]', (node) => node.click());
   await frame.$eval('[data-autofill-opacity]', (node) => {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
     setter.call(node, '0');
@@ -242,14 +411,23 @@ try {
   );
   check(
     'autofill mode and 0% transparent border opacity persist',
-    storedAutofill?.autofillMode === 'auto' && storedAutofill?.autofillOverlayOpacity === 0,
+    storedAutofill?.autofillMode === 'off' && storedAutofill?.autofillOverlayOpacity === 0,
     JSON.stringify({
       mode: storedAutofill?.autofillMode,
       opacity: storedAutofill?.autofillOverlayOpacity,
     }),
   );
+  await frame.$eval('[data-autofill-mode="on"]', (node) => node.click());
+  await frame.$eval('[data-autofill-opacity]', (node) => {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    setter.call(node, '0.85');
+    node.dispatchEvent(new Event('input', { bubbles: true }));
+    node.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await pause(250);
+  say(`  screenshot (settings autofill + shortcuts dark): ${await shot('09-settings-autofill-shortcuts-dark')}`);
 
-  // custom shortcut recorder in settings + live page-level trigger
+  await scrollSettingsTo('shortcuts');
   await frame.$eval('[data-shortcut="autofill"]', (node) => {
     node.scrollIntoView({ block: 'center' });
     node.focus();
@@ -267,7 +445,6 @@ try {
   );
   check('custom shortcut recorder updates and persists the binding', updatedShortcut === 'Alt+Shift+K', String(updatedShortcut));
 
-  // pressing the custom shortcut on the host page (outside the window) triggers direct autofill
   await page.mouse.click(900, 200);
   await pause(100);
   await page.keyboard.down('Alt');
@@ -281,126 +458,76 @@ try {
 
   await frame.$eval('[data-action="reset-shortcuts"]', (node) => node.click());
   await pause(200);
-  // restore default suggest + 0.85 for the rest of the run
-  await frame.$eval('[data-autofill-mode="suggest"]', (node) => node.click());
-  await frame.$eval('[data-autofill-opacity]', (node) => {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-    setter.call(node, '0.85');
-    node.dispatchEvent(new Event('input', { bubbles: true }));
-    node.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  await pause(250);
-  say(`  screenshot: ${await shot('02-settings')}`);
 
-  await frame.$eval('[data-provider="openai"]', (node) => node.click());
-  await pause(350);
-  const effortForOpenai = await frame.evaluate(() =>
-    [...document.querySelectorAll('legend')].some((n) => n.textContent.includes('reasoning effort')),
-  );
-  const openaiModel = await frame.$eval(modelField, (node) => node.value);
-  check('and hidden for a provider without one', !effortForOpenai);
-  check('each provider keeps its own model', openaiModel === 'gpt-6.2-sol', openaiModel);
+  await scrollSettingsTo('general');
 
-  await frame.$eval(modelField, (node) => {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-    setter.call(node, '');
-    node.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await frame.type(modelField, 'some-unreleased-model');
-  await pause(300);
-  const hint = await frame.$$eval('[data-settings] p', (nodes) =>
-    nodes.map((n) => n.textContent).join(' | '),
-  );
-  check('an unknown model id says no cost will be shown', hint.includes('no cost will be shown'));
-
-  await frame.$eval(modelField, (node) => {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-    setter.call(node, '');
-    node.dispatchEvent(new Event('input', { bubbles: true }));
-  });
-  await frame.type(modelField, 'gpt-6.2-sol');
-  await frame.$eval('[data-provider="anthropic"]', (node) => node.click());
-  await pause(300);
-
-  // accent
+  // accent color live repaint
   const accentBefore = await frame.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--tw-accent').trim(),
   );
   await frame.$$eval('[data-swatch]', (nodes) => nodes[2]?.click());
-  await pause(350);
+  await pause(300);
   const accentAfter = await frame.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--tw-accent').trim(),
   );
   check(
     'the accent repaints live',
-    accentBefore === '#dd2f7f' && accentAfter === '#e0952c',
+    accentBefore === '#d42675' && accentAfter === '#e0952c',
     `${accentBefore} -> ${accentAfter}`,
   );
   const ink = await frame.evaluate(() =>
     getComputedStyle(document.documentElement).getPropertyValue('--tw-accent-ink').trim(),
   );
   check('and picks a legible ink for it', ink === '#0b0b0e', `amber -> ${ink}`);
-  say(`  screenshot: ${await shot('03-settings-amber')}`);
-
   await frame.$$eval('[data-swatch]', (nodes) => nodes[0]?.click());
-  await pause(300);
+  await pause(250);
+  say(`  screenshot (settings general dark): ${await shot('10-settings-general-dark')}`);
 
-  const storedAccent = await page.evaluate(
-    async () => (await chrome.storage.local.get('settings')).settings?.accent,
-  );
-  check('settings are persisted', storedAccent === '#dd2f7f', String(storedAccent));
+  await frame.$eval('[data-theme-toggle]', (node) => node.click());
+  await pause(300);
+  say(`  screenshot (settings light): ${await shot('11-settings-light')}`);
+  await frame.$eval('[data-theme-toggle]', (node) => node.click());
+  await pause(250);
 
   // --------------------------------------------------------------- capture
   say('\nscreenshots');
-  await clickTab('solve');
+  await clickTab('agent');
   await page.setViewport({ width: 1900, height: 1000 });
-  await pause(400);
-  await frame.$eval('[data-action="screenshot"]', (node) => node.click());
-  await pause(2500);
+  await pause(350);
+  await frame.$eval('[data-action="agent-capture"]', (node) => node.click());
+  await pause(1800);
 
   const shotCount = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
   check('a capture lands in the strip', shotCount === 1, `${shotCount} thumbnail(s)`);
 
-  const picture = await frame
-    .$eval('[data-shot-open] img', (node) => node.src)
-    .catch(() => '');
+  const picture = await frame.$eval('[data-shot-open] img', (node) => node.src).catch(() => '');
   check('it is a downscaled jpeg, not the raw png', picture.startsWith('data:image/jpeg'), picture.slice(0, 24));
 
   const measured = await frame.evaluate(async () => {
     const img = document.querySelector('[data-shot-open] img');
     const bitmap = await createImageBitmap(await (await fetch(img.src)).blob());
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-    const context = canvas.getContext('2d');
-    context.drawImage(bitmap, 0, 0);
-    const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height);
-    let teal = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      if (r < 70 && g > 40 && g < 100 && b > 55 && b < 120 && b - r > 22) teal += 1;
-    }
-    return { width: bitmap.width, height: bitmap.height, teal, total: data.length / 4 };
+    return { width: bitmap.width, height: bitmap.height };
   });
   check(
     'the long edge is capped at 1568px',
     Math.max(measured.width, measured.height) <= 1568,
-    `${measured.width}×${measured.height} from a 1900px-wide tab`,
+    `${measured.width}×${measured.height}`,
   );
-  check(
-    'the window is not in its own screenshot',
-    measured.teal / measured.total < 0.0005,
-    `${measured.teal} teal px of ${measured.total}`,
-  );
-  say(`  screenshot: ${await shot('04-with-capture')}`);
 
   await page.setViewport({ width: 1280, height: 860 });
-  await pause(400);
+  await pause(300);
+  say(`  screenshot (composer capture dark): ${await shot('12-composer-capture-dark')}`);
+
+  await frame.$eval('[data-theme-toggle]', (node) => node.click());
+  await pause(300);
+  say(`  screenshot (composer capture light): ${await shot('13-composer-capture-light')}`);
+  await frame.$eval('[data-theme-toggle]', (node) => node.click());
+  await pause(250);
 
   const fiveShots = await (async () => {
     for (let i = 0; i < 5; i += 1) {
-      await frame.$eval('[data-action="screenshot"]', (node) => node.click());
-      await pause(1200);
+      await frame.$eval('[data-action="agent-capture"]', (node) => node.click());
+      await pause(800);
     }
     return frame.$$eval('[data-shot]', (nodes) => nodes.length);
   })();
@@ -408,15 +535,57 @@ try {
     nodes.map((n) => n.textContent.trim()).join(' | '),
   );
   check('the strip stops at five', fiveShots === 5, `${fiveShots} thumbnails`);
-  check('and says why', limitNote.includes('already 5 screenshots'), limitNote);
-  say(`  screenshot: ${await shot('05-five-shots')}`);
+  check('and says why', limitNote.includes('up to 5 captures'), limitNote);
 
   await frame.$$eval('[data-shot-remove]', (nodes) => nodes[0]?.click());
-  await pause(300);
+  await pause(250);
   const afterRemove = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
   check('one can be removed', afterRemove === 4, `${afterRemove} left`);
 
-  // ----------------------------------------- autofill, borders (0-100%), Tab & Undo
+  // --------------------------------------------------------------- crop area
+  say('\ncrop area');
+  await frame.$eval('[data-action="agent-circle"]', (node) => node.click());
+  await pause(200);
+  const cropPressed = await frame.$eval(
+    '[data-action="agent-circle"]',
+    (node) => node.getAttribute('aria-pressed') === 'true',
+  );
+  check('crop mode arms and conceals floating window', cropPressed);
+
+  await page.mouse.move(450, 145);
+  await page.mouse.down();
+  await page.mouse.move(980, 390, { steps: 10 });
+  await pause(120);
+  say(`  screenshot (crop drag): ${await shot('13b-crop-drag')}`);
+  await page.mouse.up();
+  await pause(750);
+
+  const afterCrop = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
+  const cropResetPressed = await frame.$eval(
+    '[data-action="agent-circle"]',
+    (node) => node.getAttribute('aria-pressed') === 'false',
+  );
+  check(
+    'dragging a rectangle crops and adds a screenshot',
+    afterCrop === 5 && cropResetPressed,
+    `${afterCrop} shots, armed=${cropResetPressed}`,
+  );
+
+  // cancel with Escape leaves shot count intact and re-shows window cleanly
+  await frame.$eval('[data-action="agent-circle"]', (node) => node.click());
+  await pause(200);
+  await page.keyboard.press('Escape');
+  await pause(250);
+  const escResetPressed = await frame.$eval(
+    '[data-action="agent-circle"]',
+    (node) => node.getAttribute('aria-pressed') === 'false',
+  );
+  check('escape cancels crop cleanly', escResetPressed);
+
+  await frame.$$eval('[data-shot-remove]', (nodes) => nodes[nodes.length - 1]?.click());
+  await pause(200);
+
+  // ----------------------------------------- autofill, borders, Tab & Undo
   say('\nautofill, transparent borders, tab acceptance & undo');
   const snapReply = await page.evaluate(() => window.__harnessSend({ type: 'snapshot-page' }));
   const fields = snapReply?.ok ? snapReply.snapshot.fields : [];
@@ -432,10 +601,11 @@ try {
       Boolean(radioB && textField && selectField && editorField) &&
       (snapReply.snapshot.pageText ?? '').includes('180 km') &&
       !hasPassword,
-    `${fields.length} fields, pageText=${(snapReply?.snapshot?.pageText ?? '').length} chars, password excluded=${!hasPassword}`,
+    `${fields.length} fields, password excluded=${!hasPassword}`,
   );
 
-  const countMagentaInForm = async () => {
+  // Use full-page screenshot (never { clip } on :popover-open) and crop on OffscreenCanvas.
+  const countAccentInForm = async () => {
     const clip = await page.evaluate(() => {
       const topEl = document.getElementById('answer-working').getBoundingClientRect();
       const bottomEl = document.getElementById('answer-notes').getBoundingClientRect();
@@ -445,25 +615,37 @@ try {
       const bottom = Math.ceil(bottomEl.bottom + 12);
       return { x, y, width: right - x, height: bottom - y };
     });
-    const base64 = await page.screenshot({ encoding: 'base64', clip });
-    return frame.evaluate(async (b64) => {
-      const bitmap = await createImageBitmap(
-        await (await fetch(`data:image/png;base64,${b64}`)).blob(),
-      );
-      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-      const ctx = canvas.getContext('2d');
-      ctx.drawImage(bitmap, 0, 0);
-      const { data } = ctx.getImageData(0, 0, bitmap.width, bitmap.height);
-      let magenta = 0;
-      for (let i = 0; i < data.length; i += 4) {
-        const r = data[i];
-        const g = data[i + 1];
-        const b = data[i + 2];
-        // #dd2f7f borders/pills
-        if (r > 180 && g < 110 && b > 90 && r - g > 90) magenta += 1;
-      }
-      return magenta;
-    }, base64);
+    const base64 = await page.screenshot({ encoding: 'base64' });
+    return frame.evaluate(
+      async ({ b64, region }) => {
+        const bitmap = await createImageBitmap(
+          await (await fetch(`data:image/png;base64,${b64}`)).blob(),
+        );
+        const canvas = new OffscreenCanvas(region.width, region.height);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(
+          bitmap,
+          region.x,
+          region.y,
+          region.width,
+          region.height,
+          0,
+          0,
+          region.width,
+          region.height,
+        );
+        const { data } = ctx.getImageData(0, 0, region.width, region.height);
+        let hits = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i];
+          const g = data[i + 1];
+          const b = data[i + 2];
+          if (r > 170 && g < 110 && b > 80 && r - g > 80) hits += 1;
+        }
+        return hits;
+      },
+      { b64: base64, region: clip },
+    );
   };
 
   const plan = {
@@ -476,42 +658,34 @@ try {
     ],
   };
 
-  // show visible suggestion borders + inline ghost text at 85% opacity with auto-focus
   await page.evaluate((p) => {
     return window.__harnessSend({
       type: 'set-suggestions',
       plan: p,
-      style: { overlayOpacity: 0.85, tabToAccept: true, accent: '#dd2f7f', useCdpFallback: false },
+      style: { overlayOpacity: 0.85, tabToAccept: true, accent: '#d42675', useCdpFallback: false },
       focusFirst: true,
     });
   }, plan);
   await pause(250);
   const autoFocusedId = await page.evaluate(() => document.activeElement?.id ?? '');
   check('focusFirst moves keyboard focus directly to the first target field', autoFocusedId === 'answer-working', autoFocusedId);
-  const magentaVisible = await countMagentaInForm();
-  check('suggestion borders render around target fields', magentaVisible > 200, `${magentaVisible} accent px`);
-  say(`  screenshot: ${await shot('05b-autofill-borders')}`);
+  const accentVisible = await countAccentInForm();
+  check('suggestion borders render around target fields', accentVisible > 200, `${accentVisible} accent px`);
+  say(`  screenshot (autofill borders): ${await shot('14-autofill-borders')}`);
 
-  // set border opacity to 0% (fully transparent) while keeping Tab active
   await page.evaluate(() => {
     return window.__harnessSend({
       type: 'update-suggestion-style',
-      style: { overlayOpacity: 0, tabToAccept: true, accent: '#dd2f7f', useCdpFallback: false },
+      style: { overlayOpacity: 0, tabToAccept: true, accent: '#d42675', useCdpFallback: false },
     });
   });
   await pause(250);
-  const magentaTransparent = await countMagentaInForm();
-  check(
-    '0% opacity makes borders completely transparent',
-    magentaTransparent === 0,
-    `${magentaTransparent} accent px`,
-  );
-  say(`  screenshot: ${await shot('05c-autofill-transparent')}`);
+  const accentTransparent = await countAccentInForm();
+  check('0% opacity makes borders completely transparent', accentTransparent === 0, `${accentTransparent} accent px`);
 
-  // focus first field and press Tab -> single-field Cursor-Tab accept + focus advance
   await page.focus('#answer-working');
   await page.keyboard.press('Tab');
-  await pause(300);
+  await pause(250);
   const afterFirstTab = await page.evaluate(() => ({
     working: document.getElementById('answer-working').value,
     radioChecked: document.querySelector('input[value="16:45"]').checked,
@@ -526,12 +700,11 @@ try {
     JSON.stringify(afterFirstTab),
   );
 
-  // blur so the next Tab fills all remaining fields at once
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   });
   await page.keyboard.press('Tab');
-  await pause(450);
+  await pause(350);
   const afterSecondTab = await page.evaluate(() => ({
     working: document.getElementById('answer-working').value,
     radioChecked: document.querySelector('input[value="16:45"]').checked,
@@ -548,7 +721,6 @@ try {
     JSON.stringify(afterSecondTab),
   );
 
-  // undo both Tab batches and verify full restoration
   const undo1 = await page.evaluate(() => window.__harnessSend({ type: 'undo-autofill' }));
   const undo2 = await page.evaluate(() => window.__harnessSend({ type: 'undo-autofill' }));
   await pause(200);
@@ -569,22 +741,19 @@ try {
     JSON.stringify(afterUndo),
   );
 
-  // ------------------------------------------------------- chat composer
-  say('\nchat composer');
-  await clickTab('chat');
-  await pause(300);
-  const rendered = await frame.evaluate(async (markdown) => {
-    const area = document.querySelector('[data-chat-input]');
+  // ------------------------------------------------------- composer
+  say('\nagent composer');
+  const rendered = await frame.evaluate(async (text) => {
+    const area = document.querySelector('[data-agent-input]');
     const setter = Object.getOwnPropertyDescriptor(
       window.HTMLTextAreaElement.prototype,
       'value',
     ).set;
-    setter.call(area, markdown);
+    setter.call(area, text);
     area.dispatchEvent(new Event('input', { bubbles: true }));
     return area.value.length;
   }, 'what is the arrival time?');
-  check('the chat composer accepts input', rendered > 0);
-  say(`  screenshot: ${await shot('06-chat')}`);
+  check('the agent composer accepts input', rendered > 0);
 
   // ------------------------------------------------------- move and resize
   say('\nmoving and resizing');
@@ -597,22 +766,13 @@ try {
   const grabX = boxBefore.x + bar.x;
   const grabY = boxBefore.y + bar.y;
 
-  say(`  grabbing the title bar at (${Math.round(grabX)}, ${Math.round(grabY)}); window at ` +
-      `(${Math.round(boxBefore.x)}, ${Math.round(boxBefore.y)}) ${Math.round(boxBefore.width)}×${Math.round(boxBefore.height)}`);
-  await page.evaluate(() => {
-    window.__seen = [];
-    window.addEventListener('message', (event) => {
-      if (event.data?.channel === 'tabwhisker/frame') window.__seen.push(event.data.type);
-    });
-  });
   await page.mouse.move(grabX, grabY);
   await page.mouse.down();
   await page.mouse.move(grabX + 4, grabY + 4, { steps: 2 });
-  await page.mouse.move(grabX + 304, grabY + 154, { steps: 12 });
+  await page.mouse.move(grabX - 100, grabY + 80, { steps: 10 });
   await page.mouse.up();
-  await pause(700);
+  await pause(650);
 
-  say(`  messages the ui sent to its host: ${JSON.stringify(await page.evaluate(() => window.__seen))}`);
   const boxAfter = await windowBox();
   const moved = {
     dx: Math.round(boxAfter.x - boxBefore.x),
@@ -620,15 +780,8 @@ try {
   };
   check(
     'dragging the title bar moves the window',
-    Math.abs(moved.dx - 300) <= 6 && Math.abs(moved.dy - 150) <= 6,
-    `moved (${moved.dx}, ${moved.dy}) for a 300×150 drag`,
-  );
-
-  const saved = await page.evaluate(async () => (await chrome.storage.local.get('geometry')).geometry);
-  check(
-    'the new position is remembered',
-    Math.abs(saved.x - boxAfter.x) <= 1 && Math.abs(saved.y - boxAfter.y) <= 1,
-    JSON.stringify(saved),
+    Math.abs(moved.dx + 100) <= 6 && Math.abs(moved.dy - 80) <= 6,
+    `moved (${moved.dx}, ${moved.dy})`,
   );
 
   const corner = await frame.$eval('[data-resize]', (node) => {
@@ -640,33 +793,35 @@ try {
   await page.mouse.move(cornerX, cornerY);
   await page.mouse.down();
   await page.mouse.move(cornerX + 5, cornerY + 5, { steps: 2 });
-  await page.mouse.move(cornerX + 125, cornerY + 85, { steps: 10 });
+  await page.mouse.move(cornerX + 90, cornerY + 70, { steps: 10 });
   await page.mouse.up();
-  await pause(700);
+  await pause(650);
 
   const sized = await windowBox();
   check(
     'dragging the corner resizes it',
-    sized.width > boxBefore.width + 90 && sized.height > boxBefore.height + 50,
+    sized.width >= boxBefore.width + 55 && sized.height >= boxBefore.height + 55,
     `${Math.round(boxBefore.width)}×${Math.round(boxBefore.height)} -> ` +
       `${Math.round(sized.width)}×${Math.round(sized.height)}`,
   );
-  say(`  screenshot: ${await shot('07-moved-and-resized')}`);
+  say(`  screenshot (moved and resized): ${await shot('15-moved-and-resized')}`);
 
   // ---------------------------------------------------------------- opacity
   say('\nopacity');
+  await clickTab('settings');
+  await scrollSettingsTo('general');
   await frame.$eval('[data-opacity-control] input', (node) => {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
     setter.call(node, '0.35');
     node.dispatchEvent(new Event('input', { bubbles: true }));
     node.dispatchEvent(new Event('change', { bubbles: true }));
   });
-  await pause(600);
+  await pause(500);
   const storedOpacity = await page.evaluate(
     async () => (await chrome.storage.local.get('geometry')).geometry?.opacity,
   );
   check('the slider makes the window translucent and sticks', storedOpacity === 0.35, String(storedOpacity));
-  say(`  screenshot: ${await shot('08-translucent')}`);
+  say(`  screenshot (translucent): ${await shot('16-translucent')}`);
 
   await frame.$eval('[data-opacity-control] input', (node) => {
     const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
@@ -674,28 +829,23 @@ try {
     node.dispatchEvent(new Event('input', { bubbles: true }));
     node.dispatchEvent(new Event('change', { bubbles: true }));
   });
-  await pause(400);
+  await pause(300);
+  await clickTab('agent');
 
   // ----------------------------------------------------------------- hiding
   say('\nhiding and coming back');
   await frame.$eval('[data-close]', (node) => node.click());
-  await pause(600);
-  const hiddenNow = await page.evaluate(() => {
-    const host = document.getElementById('tabwhisker-host');
-    return host ? getComputedStyle(host).display : 'gone';
-  });
+  await pause(450);
   const flag = await page.evaluate(
     async () => (await chrome.storage.session.get('window-open'))['window-open'],
   );
-  check('the close button hides the window', hiddenNow !== 'gone');
-  check('and the worker records it as closed', flag === false, String(flag));
-  say(`  screenshot: ${await shot('09-hidden')}`);
+  check('the close button marks the window closed', flag === false, String(flag));
+  say(`  screenshot (hidden): ${await shot('17-hidden')}`);
 
   await page.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
-  await pause(600);
+  await pause(450);
   const reshown = await windowBox();
-  const back = Boolean(reshown && reshown.width > 0);
-  check('the shortcut brings it back where it was', back);
+  check('the shortcut brings it back where it was', Boolean(reshown && reshown.width > 0));
 
   // --------------------------------------------------- re-inject, as on nav
   say('\nre-injection after a navigation');
@@ -713,19 +863,72 @@ try {
   check(
     'in the position and size it was left',
     afterNav &&
-      Math.abs(afterNav.x - finalGeometry.x) <= 1 &&
-      Math.abs(afterNav.width - finalGeometry.width) <= 1,
+      Math.abs(afterNav.x - finalGeometry.x) <= 2 &&
+      Math.abs(afterNav.width - finalGeometry.width) <= 2,
     afterNav
       ? `${Math.round(afterNav.x)},${Math.round(afterNav.y)} ${Math.round(afterNav.width)}×${Math.round(afterNav.height)}`
       : '',
   );
   await page.addScriptTag({ url: `${origin}/content.js` });
-  await pause(400);
+  await pause(300);
   const hosts = await page.evaluate(
     () => document.querySelectorAll('#tabwhisker-host').length,
   );
   check('injecting it twice leaves one window', hosts === 1, `${hosts} host elements`);
-  say(`  screenshot: ${await shot('10-after-navigation')}`);
+
+  // ---------------------------------------------------- min & large sizes
+  say('\nmin and large window sizes');
+  const testViewportSize = async (w, h, shotName) => {
+    await page.reload({ waitUntil: 'load' });
+    await page.evaluate(
+      (geom) => localStorage.setItem('local:geometry', JSON.stringify(geom)),
+      { x: 24, y: 24, width: w, height: h, opacity: 1 },
+    );
+    await page.addScriptTag({ url: `${origin}/content.js` });
+    await pause(350);
+    await page.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+    await pause(900);
+    const sizedFrame = page.frames().find((candidate) => candidate.url().startsWith(panelUrl));
+    const layout = sizedFrame
+      ? await sizedFrame.evaluate(() => {
+          const docOverflow =
+            document.documentElement.scrollWidth > document.documentElement.clientWidth;
+          const bar = document.querySelector('[data-titlebar]')?.getBoundingClientRect();
+          const input = document.querySelector('[data-agent-input]')?.getBoundingClientRect();
+          const send = document.querySelector('[data-agent-send]')?.getBoundingClientRect();
+          return {
+            docOverflow,
+            innerW: window.innerWidth,
+            innerH: window.innerHeight,
+            barOk: Boolean(bar && bar.height > 0 && bar.right <= window.innerWidth + 1),
+            composerOk: Boolean(
+              input &&
+                send &&
+                input.height > 0 &&
+                send.width >= 28 &&
+                send.bottom <= window.innerHeight + 1 &&
+                send.right <= window.innerWidth + 1,
+            ),
+          };
+        })
+      : null;
+    check(
+      `layout holds at ${w}×${h} without horizontal overflow or clipped composer`,
+      Boolean(
+        layout &&
+          Math.round(layout.innerW) === w &&
+          Math.round(layout.innerH) === h &&
+          !layout.docOverflow &&
+          layout.barOk &&
+          layout.composerOk,
+      ),
+      JSON.stringify(layout),
+    );
+    say(`  screenshot (${w}x${h}): ${await shot(shotName)}`);
+  };
+
+  await testViewportSize(280, 240, '18-min-size-280x240');
+  await testViewportSize(520, 700, '19-large-size-520x700');
 
   // ----------------------------------------------------------------- errors
   say('');

@@ -2,7 +2,7 @@
   "name": "tabwhisker",
   "version": "0.1.0",
   "private": true,
-  "description": "a chrome extension that reads what is on your screen and answers it with an llm, in a floating window",
+  "description": "reads the page you're on, answers, fills forms, and handles multi-step tasks for you. asks before anything risky.",
   "license": "MIT",
   "type": "module",
   "scripts": {
@@ -15,7 +15,9 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.15.0",
+    "@fontsource-variable/bricolage-grotesque": "^5.3.1",
+    "@fontsource-variable/host-grotesk": "^5.3.1",
+    "@fontsource-variable/spline-sans-mono": "^5.3.1",
     "hast-util-to-text": "4.0.2",
     "highlight.js": "11.12.0",
     "katex": "0.19.1",

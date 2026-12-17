@@ -4,11 +4,10 @@
 
 export const SHORTCUT_IDS = [
   'autofill',
+  'autofillPage',
   'circleSelect',
   'toggleWindow',
-  'solve',
   'capture',
-  'reset',
   'acceptSuggestion',
   'dismissSuggestion',
   'undoAutofill',
@@ -30,9 +29,16 @@ export interface ShortcutMeta {
 
 export const SHORTCUT_META: readonly ShortcutMeta[] = [
   {
+    id: 'autofillPage',
+    label: 'autofill full page',
+    hint: 'fills all visible fields/questions across the entire scrollable page.',
+    chromeCommand: 'autofill-page',
+    allowBareKey: false,
+  },
+  {
     id: 'autofill',
-    label: 'autofill page (direct)',
-    hint: 'runs directly on the page without opening the window.',
+    label: 'autofill visible area',
+    hint: 'fills only the fields/questions currently visible in your viewport.',
     chromeCommand: 'autofill',
     allowBareKey: false,
   },
@@ -50,24 +56,10 @@ export const SHORTCUT_META: readonly ShortcutMeta[] = [
     allowBareKey: false,
   },
   {
-    id: 'solve',
-    label: 'capture & solve',
-    hint: 'opens the window and solves or debugs the current tab.',
-    chromeCommand: 'solve',
-    allowBareKey: false,
-  },
-  {
     id: 'capture',
     label: 'screenshot tab',
     hint: 'queues a screenshot of the active tab.',
     chromeCommand: 'capture',
-    allowBareKey: false,
-  },
-  {
-    id: 'reset',
-    label: 'start over',
-    hint: 'clears screenshots, suggestions, and answer.',
-    chromeCommand: 'reset',
     allowBareKey: false,
   },
   {
@@ -92,11 +84,10 @@ export const SHORTCUT_META: readonly ShortcutMeta[] = [
 
 export const DEFAULT_SHORTCUTS: ShortcutMap = {
   autofill: 'Alt+Shift+F',
+  autofillPage: 'Alt+Shift+G',
   circleSelect: 'Alt+Shift+C',
   toggleWindow: 'Alt+Shift+W',
-  solve: 'Alt+Shift+A',
   capture: 'Alt+Shift+S',
-  reset: 'Alt+Shift+X',
   acceptSuggestion: 'Tab',
   dismissSuggestion: 'Escape',
   undoAutofill: 'Alt+Shift+Z',

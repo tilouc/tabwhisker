@@ -6,7 +6,8 @@
 // action when standard DOM input fails and always detaches in finally so the
 // browser debugging bar never lingers.
 
-import type { AckReply, CdpInputRequest } from '~/shared/protocol';
+import { MAX_AUTOFILL_VALUE_CHARS } from '~/shared/autofill';
+import { isValidCdpInputRequest, type AckReply, type CdpInputRequest } from '~/shared/protocol';
 import { coerceSettings, SETTINGS_KEY } from '~/shared/settings';
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -31,6 +32,9 @@ export async function runCdpTrustedInput(
   tabId: number,
   request: CdpInputRequest,
 ): Promise<AckReply> {
+  if (!isValidCdpInputRequest(request)) {
+    return { ok: false, error: 'invalid cdp input request.' };
+  }
   if (!(await isTrustedCdpEnabled())) {
     return { ok: false, error: 'trusted input engine (cdp) is disabled in settings.' };
   }
@@ -90,7 +94,7 @@ export async function runCdpTrustedInput(
         windowsVirtualKeyCode: 8,
       });
 
-      const text = request.value ?? '';
+      const text = (request.value ?? '').slice(0, MAX_AUTOFILL_VALUE_CHARS);
       if (text.length > 0) {
         await chrome.debugger.sendCommand(target, 'Input.insertText', { text });
       }

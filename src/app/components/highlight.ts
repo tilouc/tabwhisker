@@ -56,13 +56,60 @@ export const lowlight = createLowlight({
   yaml,
 });
 
+const MAX_HIGHLIGHT_CACHE_ENTRIES = 64;
+const MAX_CACHED_CODE_CHARS = 16_000;
+const highlightCache = new Map<string, Element['children']>();
+
+function cloneHastNode<T>(node: T): T {
+  if (!node || typeof node !== 'object') return node;
+  if (Array.isArray(node)) return node.map((item) => cloneHastNode(item)) as unknown as T;
+  const record = node as Record<string, unknown>;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(record)) {
+    if (k === 'children' && Array.isArray(v)) {
+      out[k] = v.map((child) => cloneHastNode(child));
+    } else if (k === 'properties' && v && typeof v === 'object') {
+      const props = v as Record<string, unknown>;
+      const nextProps: Record<string, unknown> = {};
+      for (const [pk, pv] of Object.entries(props)) {
+        nextProps[pk] = Array.isArray(pv) ? [...pv] : pv;
+      }
+      out[k] = nextProps;
+    } else {
+      out[k] = v;
+    }
+  }
+  return out as T;
+}
+
+function getCachedHighlight(key: string): Element['children'] | null {
+  const hit = highlightCache.get(key);
+  if (!hit) return null;
+  // refresh LRU recency in O(1)
+  highlightCache.delete(key);
+  highlightCache.set(key, hit);
+  return cloneHastNode(hit);
+}
+
+function setCachedHighlight(key: string, children: Element['children']): void {
+  if (highlightCache.has(key)) highlightCache.delete(key);
+  highlightCache.set(key, cloneHastNode(children));
+  while (highlightCache.size > MAX_HIGHLIGHT_CACHE_ENTRIES) {
+    const oldest = highlightCache.keys().next().value;
+    if (oldest !== undefined) highlightCache.delete(oldest);
+    else break;
+  }
+}
+
 /**
  * the highlighting plugin.
  *
  * rehype-highlight would do this, but it imports lowlight's whole `common` set
  * at module scope, so the bundler cannot drop it however the plugin is
  * configured — half a megabyte of grammars for a window that shows a code
- * block now and then. this does the same job against the list above.
+ * block now and then. this does the same job against the list above, with an
+ * O(1) LRU cache so streaming answers don't re-highlight finished code blocks
+ * across 21 grammars on every stream tick.
  */
 export function rehypeHighlightLite() {
   return function transform(tree: Root): undefined {
@@ -80,6 +127,16 @@ export function rehypeHighlightLite() {
       const text = toText(node, { whitespace: 'pre' });
       if (!text.trim()) return;
 
+      const cacheKey = text.length <= MAX_CACHED_CODE_CHARS ? `${language ?? 'auto'}\0${text}` : null;
+      if (cacheKey) {
+        const cached = getCachedHighlight(cacheKey);
+        if (cached) {
+          node.properties.className = [...new Set([...classes, 'hljs'])];
+          node.children = cached;
+          return;
+        }
+      }
+
       let result: Root | null = null;
       try {
         if (language && lowlight.registered(language)) {
@@ -93,8 +150,10 @@ export function rehypeHighlightLite() {
       }
       if (!result) return;
 
+      const children = result.children as Element['children'];
+      if (cacheKey) setCachedHighlight(cacheKey, children);
       node.properties.className = [...new Set([...classes, 'hljs'])];
-      node.children = result.children as Element['children'];
+      node.children = children;
     });
   };
 }

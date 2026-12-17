@@ -4,6 +4,7 @@
 import { Button, Kbd, Note, Spinner } from '~/app/components/bits';
 import type { AutofillController } from '~/app/state/autofill';
 import { describeAction } from '~/shared/autofill';
+import { t, type UiLanguage } from '~/shared/i18n';
 import { DEFAULT_SHORTCUTS, formatShortcutDisplay } from '~/shared/shortcuts';
 
 export function AutofillBar({
@@ -11,11 +12,13 @@ export function AutofillBar({
   tabToAccept,
   overlayOpacity,
   acceptShortcut = DEFAULT_SHORTCUTS.acceptSuggestion,
+  uiLanguage = 'en',
 }: {
   autofill: AutofillController;
   tabToAccept: boolean;
   overlayOpacity: number;
   acceptShortcut?: string;
+  uiLanguage?: UiLanguage;
 }): JSX.Element | null {
   const count = autofill.plan?.actions.length ?? 0;
   if (!count && !autofill.status && !autofill.canUndo) return null;
@@ -26,7 +29,7 @@ export function AutofillBar({
   return (
     <div
       data-autofill-bar
-      className="flex shrink-0 flex-col gap-1.5 rounded-lg border border-border bg-elevated/70 p-2"
+      className="flex shrink-0 flex-col gap-1.5 rounded-md border border-border bg-elevated p-2"
     >
       {count > 0 && autofill.plan ? (
         <>
@@ -37,10 +40,10 @@ export function AutofillBar({
               data-action="apply-autofill"
               onClick={() => void autofill.apply()}
               disabled={autofill.busy}
-              title="fill all suggested fields on the page"
+              title={t(uiLanguage, 'bar.applyTitle')}
             >
               {autofill.busy ? <Spinner /> : null}
-              <span>{`apply (${count})`}</span>
+              <span>{t(uiLanguage, 'bar.apply', { count })}</span>
             </Button>
 
             <Button
@@ -50,11 +53,13 @@ export function AutofillBar({
               onClick={autofill.toggleBordersTransparent}
               title={
                 autofill.bordersTransparent
-                  ? 'show suggestion borders on the page'
-                  : 'make suggestion borders fully transparent (0%)'
+                  ? t(uiLanguage, 'bar.showBordersTitle')
+                  : t(uiLanguage, 'bar.hideBordersTitle')
               }
             >
-              {autofill.bordersTransparent ? 'borders: transparent' : `borders: ${opacityPct}%`}
+              {autofill.bordersTransparent
+                ? t(uiLanguage, 'bar.bordersTransparent')
+                : t(uiLanguage, 'bar.bordersPct', { pct: opacityPct })}
             </Button>
 
             <Button
@@ -64,13 +69,13 @@ export function AutofillBar({
               onClick={autofill.dismiss}
               disabled={autofill.busy}
             >
-              dismiss
+              {t(uiLanguage, 'bar.dismiss')}
             </Button>
 
             {tabToAccept && acceptLabel !== 'not set' ? (
-              <span className="ml-auto inline-flex items-center gap-1 text-[10.5px] text-subtle">
+              <span className="ml-auto inline-flex items-center gap-1 text-2xs text-subtle">
                 <Kbd>{acceptLabel}</Kbd>
-                <span>to fill</span>
+                <span>{t(uiLanguage, 'bar.toFill')}</span>
               </span>
             ) : null}
           </div>
@@ -79,14 +84,14 @@ export function AutofillBar({
             {autofill.plan.actions.slice(0, 4).map((action, idx) => (
               <li
                 key={action.index}
-                className="max-w-full truncate rounded border border-border/80 bg-canvas px-1.5 py-0.5 font-mono text-[10.5px] text-muted"
+                className="max-w-full truncate rounded-sm border border-border bg-canvas px-1.5 py-0.5 font-mono text-2xs text-muted"
               >
                 {`${idx + 1}. ${describeAction(action)}`}
               </li>
             ))}
             {count > 4 ? (
-              <li className="rounded border border-border/80 bg-canvas px-1.5 py-0.5 font-mono text-[10.5px] text-subtle">
-                {`+${count - 4} more`}
+              <li className="rounded-sm border border-border bg-canvas px-1.5 py-0.5 font-mono text-2xs text-subtle">
+                {t(uiLanguage, 'bar.more', { count: count - 4 })}
               </li>
             ) : null}
           </ul>
@@ -96,7 +101,7 @@ export function AutofillBar({
       {autofill.status || autofill.canUndo ? (
         <div className="flex items-center gap-2">
           {autofill.status ? (
-            <Note tone={autofill.statusTone} className="flex-1 py-1 text-[11px]">
+            <Note tone={autofill.statusTone} className="flex-1 py-1 text-2xs">
               {autofill.status}
             </Note>
           ) : null}
@@ -108,7 +113,7 @@ export function AutofillBar({
               onClick={() => void autofill.undo()}
               disabled={autofill.busy}
             >
-              undo
+              {t(uiLanguage, 'bar.undo')}
             </Button>
           ) : null}
         </div>

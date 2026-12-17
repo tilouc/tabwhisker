@@ -1,7 +1,7 @@
 // google (gemini), over plain fetch to streamGenerateContent with ?alt=sse.
 // images go inline as base64, and the assistant role is called `model` here.
 
-import { describeHttpError, readSse } from './sse';
+import { appendRetryAfterHint, describeHttpError, readErrorBody, readSse } from './sse';
 import type { Request, StreamEvent, Turn, Usage } from '~/shared/types';
 
 export const GOOGLE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
@@ -14,20 +14,49 @@ export interface GoogleContent {
 }
 
 export function toContents(turns: Turn[]): GoogleContent[] {
-  return turns.map((turn) => ({
-    role: turn.role === 'assistant' ? 'model' : 'user',
-    parts: turn.parts.map((part) =>
-      part.kind === 'text'
-        ? { text: part.text }
-        : { inlineData: { mimeType: part.mediaType, data: part.base64 } },
-    ),
-  }));
+  const merged: GoogleContent[] = [];
+  for (const turn of turns) {
+    const role: 'user' | 'model' = turn.role === 'assistant' ? 'model' : 'user';
+    const parts: GooglePart[] = [];
+    for (const part of turn.parts) {
+      if (part.kind === 'text') {
+        if (part.text.length > 0) parts.push({ text: part.text });
+      } else {
+        parts.push({ inlineData: { mimeType: part.mediaType, data: part.base64 } });
+      }
+    }
+    const safeParts: GooglePart[] = parts.length ? parts : [{ text: ' ' }];
+    const prev = merged[merged.length - 1];
+    if (prev && prev.role === role) {
+      prev.parts.push(...safeParts);
+    } else {
+      merged.push({ role, parts: safeParts });
+    }
+  }
+  return merged;
+}
+
+/** strips JSON Schema keywords (like `additionalProperties`) that Gemini's responseSchema rejects. */
+function toGeminiSchema(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(toGeminiSchema);
+  if (!node || typeof node !== 'object') return node;
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+    if (key === 'additionalProperties') continue;
+    out[key] = toGeminiSchema(value);
+  }
+  return out;
 }
 
 export function buildBody(request: Request): Record<string, unknown> {
+  const generationConfig: Record<string, unknown> = { maxOutputTokens: request.maxTokens };
+  if (request.jsonSchema) {
+    generationConfig.responseMimeType = 'application/json';
+    generationConfig.responseSchema = toGeminiSchema(request.jsonSchema.schema);
+  }
   const body: Record<string, unknown> = {
     contents: toContents(request.turns),
-    generationConfig: { maxOutputTokens: request.maxTokens },
+    generationConfig,
   };
   if (request.system.trim()) {
     body.systemInstruction = { parts: [{ text: request.system }] };
@@ -109,7 +138,15 @@ export async function* streamGoogle(request: Request): AsyncGenerator<StreamEven
 
   const response = await fetch(`${GOOGLE_BASE}/models/${model}:streamGenerateContent?alt=sse`, init);
   if (!response.ok) {
-    yield { type: 'error', message: describeHttpError(response.status, await response.text()) };
+    const retryAfter =
+      response.status === 429 || response.status === 503 ? response.headers.get('retry-after') : null;
+    yield {
+      type: 'error',
+      message: appendRetryAfterHint(
+        describeHttpError(response.status, await readErrorBody(response), [request.apiKey]),
+        retryAfter,
+      ),
+    };
     return;
   }
 
@@ -153,5 +190,7 @@ export async function verifyGoogle(
   const init: RequestInit = { headers: { 'x-goog-api-key': apiKey } };
   if (signal) init.signal = signal;
   const response = await fetch(`${GOOGLE_BASE}/models/${id}`, init);
-  if (!response.ok) throw new Error(describeHttpError(response.status, await response.text()));
+  if (!response.ok) {
+    throw new Error(describeHttpError(response.status, await readErrorBody(response), [apiKey]));
+  }
 }

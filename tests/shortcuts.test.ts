@@ -27,13 +27,16 @@ describe('coerceShortcuts', () => {
   it('preserves explicit empty strings (unbound) and replaces junk with defaults', () => {
     const out = coerceShortcuts({
       autofill: 'ctrl+alt+k',
-      reset: '',
-      solve: 'Shift',
+      autofillPage: 'alt+shift+p',
+      capture: '',
+      circleSelect: 'Shift',
     });
     expect(out.autofill).toBe('Ctrl+Alt+K');
-    expect(out.reset).toBe('');
-    expect(out.solve).toBe(DEFAULT_SHORTCUTS.solve);
+    expect(out.autofillPage).toBe('Alt+Shift+P');
+    expect(out.capture).toBe('');
+    expect(out.circleSelect).toBe(DEFAULT_SHORTCUTS.circleSelect);
     expect(out.acceptSuggestion).toBe('Tab');
+    expect(DEFAULT_SHORTCUTS.autofillPage).toBe('Alt+Shift+G');
   });
 });
 

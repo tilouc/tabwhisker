@@ -20,7 +20,7 @@ export interface Price {
  * base tier only, and the ui says so, rather than quietly under-reporting a
  * long prompt.
  */
-export const PRICES: Record<ProviderId, Record<string, Price>> = {
+export const PRICES: Partial<Record<ProviderId, Record<string, Price>>> = {
   anthropic: {
     'claude-fable-5-2': { input: 8, output: 40 },
     'claude-fable-5-1': { input: 10, output: 50 },
@@ -84,7 +84,8 @@ export const PRICES: Record<ProviderId, Record<string, Price>> = {
  * ends up showing token counts with no dollar figure.
  */
 export function findPrice(provider: ProviderId, model: string): Price | null {
-  return matchKnown(model, PRICES[provider]);
+  const table = PRICES[provider];
+  return table ? matchKnown(model, table) : null;
 }
 
 /** total dollars for one turn, or null when we have no price for the model. */

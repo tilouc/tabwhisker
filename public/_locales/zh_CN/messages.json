@@ -1,0 +1,11 @@
+{
+  "contextMenuAskSelection": {
+    "message": "向 tabwhisker 询问“%s”"
+  },
+  "contextMenuFillWholePage": {
+    "message": "填写整页"
+  },
+  "contextMenuFillThisScreen": {
+    "message": "填写当前屏幕"
+  }
+}

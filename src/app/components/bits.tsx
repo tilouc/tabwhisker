@@ -1,12 +1,14 @@
 // small, modular ui primitives built strictly on css-variable tailwind tokens.
 
 import type { ButtonHTMLAttributes, ReactNode } from 'react';
+import { IconChevronRight } from '~/app/components/icons';
+import { t, type UiLanguage } from '~/shared/i18n';
 import { formatUsage } from '~/shared/pricing';
 import type { Price } from '~/shared/pricing';
 import type { Usage } from '~/shared/types';
 
 export const INPUT_CLASSES =
-  'w-full rounded-lg border border-border bg-canvas px-2.5 py-1.5 text-[12px] text-foreground placeholder:text-subtle transition-colors duration-150 focus:border-accent focus:outline-none focus:ring-2 focus:ring-accent-soft disabled:cursor-not-allowed disabled:opacity-50';
+  'h-8 w-full rounded-md border border-border bg-surface px-2.5 text-xs text-foreground placeholder:text-subtle transition-[border-color,box-shadow] duration-150 focus:border-border-strong focus:outline-none focus:ring-2 focus:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-50';
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   tone?: 'accent' | 'plain' | 'quiet';
@@ -20,16 +22,77 @@ export function Button({
   ...rest
 }: ButtonProps): JSX.Element {
   const base =
-    'inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg border text-[12px] leading-none cursor-pointer select-none transition-all duration-150 ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-soft focus-visible:border-accent disabled:pointer-events-none disabled:opacity-45';
-  const padding = size === 'sm' ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5';
+    'inline-flex items-center justify-center gap-1.5 whitespace-nowrap border text-xs leading-none cursor-pointer select-none transition-[color,background-color,border-color,transform] duration-100 ease-out active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-45';
+  const sizing =
+    size === 'sm' ? 'h-7 rounded-sm px-2.5 text-2xs' : 'h-8 rounded-md px-3 text-xs';
   const look =
     tone === 'accent'
-      ? 'border-accent bg-accent font-semibold text-accent-foreground hover:border-accent-hover hover:bg-accent-hover'
+      ? 'border-accent bg-accent font-medium text-accent-foreground hover:border-accent-hover hover:bg-accent-hover'
       : tone === 'quiet'
-        ? 'border-border/80 bg-transparent text-muted hover:border-border-strong hover:bg-elevated hover:text-foreground'
-        : 'border-border bg-elevated text-foreground hover:border-border-strong hover:bg-elevated-hover';
+        ? 'border-transparent bg-transparent font-medium text-muted hover:bg-elevated hover:text-foreground'
+        : 'border-border bg-elevated font-medium text-foreground hover:border-border-strong hover:bg-elevated-hover';
 
-  return <button type="button" className={`${base} ${padding} ${look} ${className}`.trim()} {...rest} />;
+  return <button type="button" className={`${base} ${sizing} ${look} ${className}`.trim()} {...rest} />;
+}
+
+export interface SegmentedOption<T extends string> {
+  value: T;
+  label: string;
+  dataAttr?: Record<string, string>;
+}
+
+/** sliding equal-width segmented control for 2-4 mutually exclusive choices. */
+export function SegmentedControl<T extends string>({
+  options,
+  value,
+  onChange,
+  ariaLabel,
+}: {
+  options: readonly SegmentedOption<T>[];
+  value: T;
+  onChange: (value: T) => void;
+  ariaLabel?: string;
+}): JSX.Element {
+  const activeIndex = Math.max(
+    0,
+    options.findIndex((opt) => opt.value === value),
+  );
+  const count = Math.max(1, options.length);
+
+  return (
+    <div
+      role="group"
+      aria-label={ariaLabel}
+      className="relative grid rounded-md border border-border bg-canvas p-0.5"
+      style={{ gridTemplateColumns: `repeat(${count}, minmax(0, 1fr))` }}
+    >
+      <span
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-sm border border-border-strong bg-elevated transition-transform duration-[180ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+        style={{
+          width: `calc((100% - 4px) / ${count})`,
+          transform: `translateX(${activeIndex * 100}%)`,
+        }}
+      />
+      {options.map((opt) => {
+        const active = opt.value === value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(opt.value)}
+            className={`relative z-10 flex h-7 cursor-pointer items-center justify-center whitespace-nowrap rounded-sm border-0 bg-transparent px-2.5 text-2xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface ${
+              active ? 'text-foreground' : 'text-muted hover:text-foreground'
+            }`}
+            {...(opt.dataAttr ?? {})}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 /** single-control form field wired via explicit htmlFor so labels stay valid html. */
@@ -46,11 +109,11 @@ export function Field({
 }): JSX.Element {
   return (
     <div className="space-y-1.5">
-      <label htmlFor={htmlFor} className="block text-[11px] font-medium tracking-wide text-muted">
+      <label htmlFor={htmlFor} className="block text-xs font-medium text-muted">
         {label}
       </label>
       {children}
-      {hint ? <p className="m-0 text-[11px] leading-snug text-subtle">{hint}</p> : null}
+      {hint ? <p className="m-0 text-2xs leading-snug text-subtle">{hint}</p> : null}
     </div>
   );
 }
@@ -67,9 +130,9 @@ export function FieldGroup({
 }): JSX.Element {
   return (
     <fieldset className="m-0 min-w-0 space-y-1.5 border-0 p-0">
-      <legend className="block p-0 text-[11px] font-medium tracking-wide text-muted">{label}</legend>
+      <legend className="block p-0 text-xs font-medium text-muted">{label}</legend>
       {children}
-      {hint ? <p className="m-0 text-[11px] leading-snug text-subtle">{hint}</p> : null}
+      {hint ? <p className="m-0 text-2xs leading-snug text-subtle">{hint}</p> : null}
     </fieldset>
   );
 }
@@ -88,14 +151,14 @@ export function Note({
       ? 'border-border border-l-destructive bg-destructive-soft text-destructive-foreground'
       : tone === 'good'
         ? 'border-border border-l-success bg-success-soft text-success-foreground'
-        : 'border-border border-l-accent bg-elevated text-foreground';
+        : 'border-border border-l-info bg-elevated text-foreground';
 
   return (
     <div
       role={tone === 'bad' ? 'alert' : 'status'}
       aria-live={tone === 'bad' ? 'assertive' : 'polite'}
       data-tone={tone}
-      className={`shrink-0 rounded-lg border border-l-2 px-2.5 py-1.5 text-[12px] leading-snug ${look} ${className}`.trim()}
+      className={`shrink-0 rounded-md border border-l-2 px-2.5 py-1.5 text-xs leading-snug ${look} ${className}`.trim()}
     >
       {children}
     </div>
@@ -113,7 +176,7 @@ export function Spinner({ className = '' }: { className?: string }): JSX.Element
 
 export function Kbd({ children }: { children: ReactNode }): JSX.Element {
   return (
-    <kbd className="inline-flex items-center rounded border border-border bg-elevated px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-muted">
+    <kbd className="inline-flex items-center rounded-sm border border-border bg-elevated px-1.5 py-0.5 font-mono text-2xs leading-none text-muted">
       {children}
     </kbd>
   );
@@ -129,17 +192,23 @@ export function Empty({
   showMark?: boolean;
 }): JSX.Element {
   return (
-    <div className="flex h-full min-h-[140px] flex-col items-center justify-center gap-3 px-4 py-6 text-center">
+    <div className="flex h-full min-h-[148px] flex-col items-center justify-center gap-3 px-4 py-6 text-center">
       {showMark ? (
         <div
-          className="flex h-11 w-[84px] items-center justify-center rounded-xl bg-white px-2.5 py-1.5 ring-1 ring-border shadow-xs transition-transform duration-200 ease-out hover:scale-[1.03]"
+          className="flex h-10 w-20 items-center justify-center rounded-md border border-border bg-elevated px-2 py-1"
           aria-hidden="true"
         >
           <img src="icons/logo-mark.png" alt="" className="block h-full w-full object-contain" />
         </div>
       ) : null}
-      <p className="m-0 max-w-[260px] text-[12px] leading-relaxed text-muted">{children}</p>
-      {hint ? <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] text-subtle">{hint}</div> : null}
+      <p className="tw-display m-0 max-w-[270px] text-md font-semibold text-foreground">
+        {children}
+      </p>
+      {hint ? (
+        <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1.5 text-2xs text-subtle">
+          {hint}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -148,52 +217,45 @@ export function Empty({
 export function AnswerSkeleton({ label }: { label: string }): JSX.Element {
   return (
     <div className="space-y-3 py-2" role="status" aria-live="polite">
-      <div className="flex items-center gap-2 text-[12px] text-muted">
+      <div className="flex items-center gap-2 text-xs text-muted">
         <Spinner />
         <span>{label}</span>
       </div>
-      <div className="space-y-2 animate-pulse motion-reduce:animate-none" aria-hidden="true">
-        <div className="h-3 w-4/5 rounded bg-elevated" />
-        <div className="h-3 w-full rounded bg-elevated" />
-        <div className="h-3 w-2/3 rounded bg-elevated" />
+      <div className="space-y-2" aria-hidden="true">
+        <div className="tw-scanbar h-2.5 w-4/5 rounded-sm" />
+        <div className="tw-scanbar h-2.5 w-full rounded-sm" />
+        <div className="tw-scanbar h-2.5 w-2/3 rounded-sm" />
       </div>
     </div>
   );
 }
 
-/** collapsible reasoning trace shared by solve and chat tabs. */
+/** one-line ghost disclosure for model reasoning. */
 export function ThinkingDisclosure({
   reasoning,
   streaming = false,
+  uiLanguage = 'en',
 }: {
   reasoning: string;
   streaming?: boolean;
+  uiLanguage?: UiLanguage;
 }): JSX.Element {
   return (
-    <details
-      className="group mb-2 rounded-lg border border-border/70 bg-elevated/50 px-2.5 py-1.5 text-[11.5px] text-muted transition-colors duration-150"
-      open={streaming}
-    >
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 select-none text-[11px] font-medium text-muted hover:text-foreground focus-visible:outline-none">
-        <span
-          className="inline-block text-[9px] text-subtle transition-transform duration-150 group-open:rotate-90"
-          aria-hidden="true"
-        >
-          ▶
+    <details className="group mb-1.5 text-xs text-muted" open={streaming}>
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1 rounded-sm py-0.5 select-none text-2xs font-medium text-muted transition-colors duration-150 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface">
+        <span className="inline-flex text-subtle transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none">
+          <IconChevronRight size={14} />
         </span>
-        <span>{streaming ? 'thinking…' : 'thinking'}</span>
+        <span>{t(uiLanguage, streaming ? 'bits.thinkingLive' : 'bits.thinking')}</span>
       </summary>
-      <p className="mt-1.5 mb-0 max-h-40 overflow-y-auto whitespace-pre-wrap border-l-2 border-border pl-2 text-[11.5px] leading-relaxed text-subtle">
+      <p className="mt-1 mb-1 max-h-40 overflow-y-auto whitespace-pre-wrap border-l border-border-strong pl-2.5 text-xs leading-relaxed text-subtle">
         {reasoning}
       </p>
     </details>
   );
 }
 
-/**
- * the usage readout. a model we have no price for shows token counts only,
- * which is the honest option: a made-up cost is worse than none.
- */
+/** usage readout showing formatted tokens and active model. */
 export function UsageLine({
   usage,
   price,
@@ -202,19 +264,15 @@ export function UsageLine({
   usage: Usage | null;
   price: Price | null;
   model: string;
+  uiLanguage?: UiLanguage;
 }): JSX.Element | null {
   if (!usage) return null;
   return (
-    <div className="flex shrink-0 items-baseline gap-2 border-t border-border/60 pt-1.5 text-[11px] tabular-nums text-subtle">
+    <div className="flex shrink-0 items-baseline gap-2 border-t border-border pt-1.5 font-mono text-2xs tabular-nums text-subtle">
       <span>{formatUsage(usage, price)}</span>
-      <span className="ml-auto max-w-[48%] truncate font-mono text-[10.5px] text-muted" title={model}>
+      <span className="ml-auto max-w-[48%] truncate font-mono text-2xs text-muted" title={model}>
         {model}
       </span>
-      {price ? null : (
-        <span className="shrink-0" title="no price on file for this model id">
-          cost unknown
-        </span>
-      )}
     </div>
   );
 }

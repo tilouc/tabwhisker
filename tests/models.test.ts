@@ -1,13 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_MODELS,
+  fastModelFor,
   hasKey,
+  isLocalBaseUrl,
   keyFor,
   KEY_CONSOLES,
   looksLikeKey,
   maskKey,
   modelFor,
   MODEL_SUGGESTIONS,
+  normalizeBaseUrl,
   PROVIDER_LABELS,
   supportsEffort,
 } from '~/llm/models';
@@ -30,9 +33,13 @@ describe('provider tables', () => {
     }
   });
 
-  it('knows the price of every default, so cost shows out of the box', () => {
+  it('knows the price of every hosted cloud default, and leaves local providers unpriced', () => {
     for (const provider of PROVIDERS) {
-      expect(findPrice(provider, DEFAULT_MODELS[provider]), provider).not.toBeNull();
+      if (provider === 'custom' || provider === 'chrome-ai') {
+        expect(findPrice(provider, DEFAULT_MODELS[provider]), provider).toBeNull();
+      } else {
+        expect(findPrice(provider, DEFAULT_MODELS[provider]), provider).not.toBeNull();
+      }
     }
   });
 });
@@ -53,6 +60,36 @@ describe('modelFor', () => {
   it('falls back to the default when the field is blank or missing', () => {
     expect(modelFor({ anthropic: '   ' }, 'anthropic')).toBe(DEFAULT_MODELS.anthropic);
     expect(modelFor({}, 'google')).toBe(DEFAULT_MODELS.google);
+  });
+});
+
+describe('fastModelFor', () => {
+  it('routes to the configured fast model and falls back to the main model when blank', () => {
+    const models = { anthropic: 'claude-opus-5-5', openai: 'gpt-6.2-sol' };
+    expect(fastModelFor(models, { anthropic: 'claude-haiku-5-5' }, 'anthropic')).toBe('claude-haiku-5-5');
+    expect(fastModelFor(models, { anthropic: '   ' }, 'anthropic')).toBe('claude-opus-5-5');
+    expect(fastModelFor(models, {}, 'openai')).toBe('gpt-6.2-sol');
+  });
+});
+
+describe('normalizeBaseUrl / isLocalBaseUrl', () => {
+  it('normalizes valid http/https base URLs and rejects unsafe schemes', () => {
+    expect(normalizeBaseUrl('  http://localhost:11434/v1/  ')).toBe('http://localhost:11434/v1');
+    expect(normalizeBaseUrl('https://openrouter.ai/api/v1///')).toBe('https://openrouter.ai/api/v1');
+    expect(normalizeBaseUrl('file:///etc/passwd')).toBe('');
+    expect(normalizeBaseUrl('javascript:alert(1)')).toBe('');
+    expect(normalizeBaseUrl('not-a-url')).toBe('');
+  });
+
+  it('allows keyless custom endpoints only on localhost / loopback / .local hosts', () => {
+    expect(isLocalBaseUrl('http://localhost:11434/v1')).toBe(true);
+    expect(isLocalBaseUrl('http://127.0.0.1:1234/v1')).toBe(true);
+    expect(isLocalBaseUrl('http://ollama.local:11434/v1')).toBe(true);
+    expect(isLocalBaseUrl('https://openrouter.ai/api/v1')).toBe(false);
+    expect(hasKey({ custom: '' }, 'custom', 'http://localhost:11434/v1')).toBe(true);
+    expect(hasKey({ custom: '' }, 'custom', 'https://openrouter.ai/api/v1')).toBe(false);
+    expect(hasKey({ custom: 'sk-or-v1-abc123' }, 'custom', 'https://openrouter.ai/api/v1')).toBe(true);
+    expect(hasKey({}, 'chrome-ai')).toBe(true);
   });
 });
 
