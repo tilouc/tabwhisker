@@ -6,7 +6,7 @@
 // forbid dynamic `import()` (and vite's modulepreload helper touches `document`).
 
 import { streamAnthropic, verifyAnthropic } from './anthropic';
-import { streamChromeAi, verifyChromeAi } from './chrome-ai';
+import { streamChromeAi, verifyChromeAi, type ChromeAiDownloadProgress } from './chrome-ai';
 import { streamGoogle, verifyGoogle } from './google';
 import { isLocalBaseUrl, normalizeBaseUrl, PROVIDER_LABELS } from './models';
 import { streamOpenai, verifyOpenai } from './openai';
@@ -97,6 +97,7 @@ export async function verifyKey(
   key: string,
   signal?: AbortSignal,
   baseUrl?: string,
+  onProgress?: (progress: ChromeAiDownloadProgress) => void,
 ): Promise<VerifyResult> {
   if (provider === 'custom' && !normalizeBaseUrl(baseUrl)) {
     return {
@@ -117,7 +118,7 @@ export async function verifyKey(
     } else if (provider === 'custom') {
       await verifyOpenai(model, key, signal, baseUrl);
     } else if (provider === 'chrome-ai') {
-      const status = await verifyChromeAi(signal);
+      const status = await verifyChromeAi(signal, onProgress);
       return {
         ok: true,
         message:

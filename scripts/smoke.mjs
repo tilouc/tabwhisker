@@ -555,9 +555,17 @@ try {
   await page.mouse.move(450, 145);
   await page.mouse.down();
   await page.mouse.move(980, 390, { steps: 10 });
-  await pause(120);
-  say(`  screenshot (crop drag): ${await shot('13b-crop-drag')}`);
   await page.mouse.up();
+  await pause(220);
+  say(`  screenshot (crop bar): ${await shot('13b-crop-drag')}`);
+
+  const cropStillArmed = await frame.$eval(
+    '[data-action="agent-circle"]',
+    (node) => node.getAttribute('aria-pressed') === 'true',
+  );
+  check('releasing drag locks selection with action bar before capturing', cropStillArmed);
+
+  await page.keyboard.press('Enter');
   await pause(750);
 
   const afterCrop = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
@@ -566,21 +574,27 @@ try {
     (node) => node.getAttribute('aria-pressed') === 'false',
   );
   check(
-    'dragging a rectangle crops and adds a screenshot',
+    'confirming crop with enter adds a screenshot',
     afterCrop === 5 && cropResetPressed,
     `${afterCrop} shots, armed=${cropResetPressed}`,
   );
 
-  // cancel with Escape leaves shot count intact and re-shows window cleanly
+  // cancel a locked selection with Escape leaves shot count intact and re-shows window cleanly
   await frame.$eval('[data-action="agent-circle"]', (node) => node.click());
   await pause(200);
+  await page.mouse.move(450, 145);
+  await page.mouse.down();
+  await page.mouse.move(720, 260, { steps: 6 });
+  await page.mouse.up();
+  await pause(120);
   await page.keyboard.press('Escape');
   await pause(250);
   const escResetPressed = await frame.$eval(
     '[data-action="agent-circle"]',
     (node) => node.getAttribute('aria-pressed') === 'false',
   );
-  check('escape cancels crop cleanly', escResetPressed);
+  const afterEscCount = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
+  check('escape cancels locked crop bar cleanly', escResetPressed && afterEscCount === 5, `${afterEscCount} shots`);
 
   await frame.$$eval('[data-shot-remove]', (nodes) => nodes[nodes.length - 1]?.click());
   await pause(200);

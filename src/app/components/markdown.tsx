@@ -19,6 +19,7 @@ import remarkMath from 'remark-math';
 import type { Element, Root, Text } from 'hast';
 import { visit } from 'unist-util-visit';
 import { IconCheck, IconCopy } from '~/app/components/icons';
+import { toCsv } from '~/shared/csv';
 import { t, type UiLanguage } from '~/shared/i18n';
 import { rehypeHighlightLite } from './highlight';
 
@@ -129,20 +130,7 @@ function flattenReactText(node: ReactNode): string {
   return '';
 }
 
-/** RFC-4180 CSV serializer with spreadsheet-formula neutralization. */
-export function toCsv(rows: readonly (readonly string[])[]): string {
-  return rows
-    .map((row) =>
-      row
-        .map((raw) => {
-          const clean = String(raw ?? '').replace(/\r?\n/g, ' ').trim();
-          const safe = /^[=+@\t\r]|^-(?![0-9.])/.test(clean) ? `'${clean}` : clean;
-          return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
-        })
-        .join(','),
-    )
-    .join('\n');
-}
+export { toCsv };
 
 function RemoteImage({
   src,

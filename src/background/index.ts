@@ -27,6 +27,7 @@ import {
   isInjectable,
   isValidAutofillScope,
   isValidCdpInputRequest,
+  isCircleAction,
   isValidCircleRect,
   isValidMountNonce,
   isValidShortcutAction,
@@ -1607,11 +1608,18 @@ chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse)
         if (captured.ok) {
           const snappedText =
             typeof message.snappedText === 'string' ? message.snappedText.slice(0, 2000) : undefined;
+          const action = isCircleAction(message.action) ? message.action : undefined;
+          const csvText =
+            action === 'csv' && typeof message.csvText === 'string' && message.csvText.trim()
+              ? message.csvText.slice(0, 24_000)
+              : undefined;
           const circlePayload: Extract<RuntimeMessage, { type: 'circle-captured' }> = {
             type: 'circle-captured',
             dataUrl: captured.dataUrl,
             rect: message.rect,
             ...(snappedText ? { snappedText } : {}),
+            ...(action ? { action } : {}),
+            ...(csvText ? { csvText } : {}),
             snapshot: captured.snapshot ?? null,
           };
           const wasOpen = await isOpenForTab(tab.id);

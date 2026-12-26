@@ -13,6 +13,7 @@ import {
 import {
   describePage,
   EMPTY_PENDING,
+  isCircleAction,
   isFrameMessage,
   isInjectable,
   queuePending,
@@ -153,6 +154,17 @@ describe('isInjectable', () => {
     expect(isInjectable(undefined)).toBe(false);
     expect(isInjectable('')).toBe(false);
     expect(isInjectable('ftp://example.com')).toBe(false);
+  });
+});
+
+describe('isCircleAction', () => {
+  it('accepts only supported post-crop actions', () => {
+    expect(isCircleAction('ask')).toBe(true);
+    expect(isCircleAction('csv')).toBe(true);
+    expect(isCircleAction('translate')).toBe(true);
+    expect(isCircleAction('delete')).toBe(false);
+    expect(isCircleAction(undefined)).toBe(false);
+    expect(isCircleAction(null)).toBe(false);
   });
 });
 

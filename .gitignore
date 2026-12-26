@@ -7,3 +7,6 @@ public/icons/
 tabwhisker.docx
 .env
 .env.*
+design/
+.agents/
+.smoke/

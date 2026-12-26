@@ -1,13 +1,14 @@
 // Precision rectangular crop & click-element selector inside tabwhisker's
-// closed shadow root: dims outside the selection, shows corner handles and live
-// pixel dimensions, supports click-to-crop on semantic elements, and never
-// reads sensitive/password controls into snapped context text.
+// closed shadow root: dims outside the selection, shows corner handles, live
+// pixel dimensions, and a compact post-crop action bar (ask / csv / translate),
+// while refusing to read sensitive/password controls into snapped text or CSV.
 
 import { DEFAULT_ACCENT, normalizeHex, themePalette } from '~/shared/accent';
 import { isSensitiveField } from '~/shared/autofill';
+import { toCsv } from '~/shared/csv';
 import { scoreCircleSnapCandidate, type SnapRect } from '~/shared/guidance';
 import { t, type UiLanguage } from '~/shared/i18n';
-import type { CircleRect, RuntimeMessage } from '~/shared/protocol';
+import type { CircleAction, CircleRect, RuntimeMessage } from '~/shared/protocol';
 import type { ThemeMode } from '~/shared/settings';
 import { extractSafetyMeta } from './snapshot';
 
@@ -53,6 +54,15 @@ const SEMANTIC_SELECTOR = [
 const HIGH_BOOST_TAGS = new Set(['PRE', 'TABLE', 'FIELDSET', 'FIGURE', 'IMG', 'CANVAS', 'BLOCKQUOTE']);
 const DRAG_THRESHOLD_PX = 6;
 const MIN_CROP_PX = 12;
+const MAX_CSV_ROWS = 200;
+const MAX_CSV_COLS = 40;
+const MAX_CSV_CHARS = 24_000;
+
+interface LockedSelection {
+  rect: CircleRect;
+  cropRect: SnapRect;
+  snappedText?: string;
+}
 
 function toSnapRect(r: DOMRect): SnapRect {
   return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
@@ -62,8 +72,7 @@ function clamp(value: number, low: number, high: number): number {
   return Math.min(high, Math.max(low, value));
 }
 
-function extractCleanElementText(el: Element): string {
-  // never scrape passwords, payment cards, OTP, or other sensitive controls into context text.
+function extractCleanNodeText(el: Element, limit: number): string {
   if (el instanceof HTMLElement && isSensitiveField(extractSafetyMeta(el))) return '';
   const sensitiveControls = Array.from(
     el.querySelectorAll('input, textarea, select, [contenteditable]'),
@@ -78,16 +87,108 @@ function extractCleanElementText(el: Element): string {
       }
     });
     clone.querySelectorAll('input[type="password"], script, style, noscript').forEach((n) => n.remove());
-    return (clone.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, 800);
+    return (clone.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
+  }
+  const hasNoise = el.querySelector('script, style, noscript') !== null;
+  if (hasNoise) {
+    const clone = el.cloneNode(true) as Element;
+    clone.querySelectorAll('script, style, noscript').forEach((n) => n.remove());
+    return (clone.textContent ?? '').replace(/\s+/g, ' ').trim().slice(0, limit);
   }
   const raw = (el instanceof HTMLElement ? el.innerText : el.textContent) ?? '';
-  return raw.replace(/\s+/g, ' ').trim().slice(0, 800);
+  return raw.replace(/\s+/g, ' ').trim().slice(0, limit);
+}
+
+function extractCleanElementText(el: Element): string {
+  return extractCleanNodeText(el, 800);
+}
+
+export function extractTableCsv(
+  cropRect: SnapRect,
+  hostId: string,
+  root: ParentNode = document,
+): string | null {
+  const cropArea = Math.max(1, cropRect.width * cropRect.height);
+  let bestTable: HTMLTableElement | null = null;
+  let bestIou = 0;
+
+  for (const node of root.querySelectorAll('table')) {
+    if (!(node instanceof HTMLTableElement)) continue;
+    if (node.id === hostId || node.closest(`#${hostId}`)) continue;
+    const r = node.getBoundingClientRect();
+    if (r.width < 20 || r.height < 16) continue;
+    const tableArea = Math.max(1, r.width * r.height);
+    const iw = Math.max(0, Math.min(r.right, cropRect.right) - Math.max(r.left, cropRect.left));
+    const ih = Math.max(0, Math.min(r.bottom, cropRect.bottom) - Math.max(r.top, cropRect.top));
+    const inter = iw * ih;
+    if (inter <= 0) continue;
+    if (inter / tableArea < 0.45 && inter / cropArea < 0.6) continue;
+    const iou = inter / Math.max(1, tableArea + cropArea - inter);
+    if (iou > bestIou) {
+      bestIou = iou;
+      bestTable = node;
+    }
+  }
+
+  if (!bestTable) return null;
+
+  const rows: string[][] = [];
+  for (const row of Array.from(bestTable.rows)) {
+    if (row.closest('table') !== bestTable) continue;
+    if (rows.length >= MAX_CSV_ROWS) break;
+    const cells: string[] = [];
+    for (const cell of Array.from(row.cells)) {
+      if (cells.length >= MAX_CSV_COLS) break;
+      cells.push(extractCleanNodeText(cell, 500));
+      const span = Math.min(MAX_CSV_COLS - cells.length, Math.max(0, (cell.colSpan || 1) - 1));
+      for (let i = 0; i < span; i += 1) cells.push('');
+    }
+    if (cells.some((c) => c.length > 0)) rows.push(cells);
+  }
+
+  if (!rows.length) return null;
+
+  let csv = toCsv(rows);
+  if (csv.length > MAX_CSV_CHARS) {
+    let low = 1;
+    let high = rows.length;
+    let fit = '';
+    while (low <= high) {
+      const mid = (low + high) >> 1;
+      const candidate = toCsv(rows.slice(0, mid));
+      if (candidate.length <= MAX_CSV_CHARS) {
+        fit = candidate;
+        low = mid + 1;
+      } else {
+        high = mid - 1;
+      }
+    }
+    csv = fit;
+  }
+  return csv.trim() ? csv : null;
 }
 
 function scrimPath(vw: number, vh: number, hole?: { x: number; y: number; width: number; height: number }): string {
   const outer = `M0 0 H${vw} V${vh} H0 Z`;
   if (!hole || hole.width < 2 || hole.height < 2) return outer;
   return `${outer} M${hole.x} ${hole.y} h${hole.width} v${hole.height} h-${hole.width} Z`;
+}
+
+function makeCloseIcon(): SVGSVGElement {
+  const svgNS = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(svgNS, 'svg');
+  svg.setAttribute('width', '14');
+  svg.setAttribute('height', '14');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(svgNS, 'path');
+  path.setAttribute('d', 'M4 4l8 8M12 4l-8 8');
+  path.setAttribute('stroke', 'currentColor');
+  path.setAttribute('stroke-width', '1.75');
+  path.setAttribute('stroke-linecap', 'round');
+  svg.append(path);
+  return svg;
 }
 
 export function createCircleSelect(
@@ -159,6 +260,75 @@ export function createCircleSelect(
       white-space: nowrap;
       pointer-events: none;
     }
+    .tw-crop-bar {
+      position: fixed;
+      display: none;
+      align-items: center;
+      gap: 4px;
+      padding: 4px;
+      border-radius: 10px;
+      background: var(--tw-c-surface, #18181b);
+      border: 1px solid var(--tw-c-border, #ffffff24);
+      box-shadow: var(--tw-c-shadow, 0 8px 24px -6px rgba(0, 0, 0, 0.48));
+      pointer-events: auto;
+      cursor: default;
+      opacity: 0;
+      transform: translateY(4px) scale(0.97);
+      transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1), transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    .tw-crop-bar[data-open='true'] {
+      display: inline-flex;
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+    .tw-crop-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      height: 28px;
+      padding: 0 10px;
+      border: 0;
+      border-radius: 6px;
+      background: transparent;
+      color: var(--tw-c-fg, #ededef);
+      font: 500 12px/1 system-ui, -apple-system, sans-serif;
+      text-transform: lowercase;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color 120ms ease-out, color 120ms ease-out, transform 100ms ease-out;
+    }
+    .tw-crop-btn:hover {
+      background: var(--tw-c-hover, #1f1f23);
+    }
+    .tw-crop-btn:active {
+      transform: scale(0.97);
+    }
+    .tw-crop-btn:focus-visible {
+      outline: 2px solid var(--tw-c-accent, #d42675);
+      outline-offset: 1px;
+    }
+    .tw-crop-btn[data-primary='true'] {
+      background: var(--tw-c-accent, #d42675);
+      color: var(--tw-c-accent-ink, #ffffff);
+    }
+    .tw-crop-btn[data-primary='true']:hover {
+      background: var(--tw-c-accent-hover, #e0478e);
+    }
+    .tw-crop-btn-icon {
+      width: 28px;
+      padding: 0;
+      color: var(--tw-c-muted, #a1a1aa);
+    }
+    .tw-crop-btn-icon:hover {
+      color: var(--tw-c-fg, #ededef);
+    }
+    .tw-crop-sep {
+      width: 1px;
+      height: 16px;
+      margin: 0 2px;
+      background: var(--tw-c-border, #ffffff24);
+      flex-shrink: 0;
+    }
     .tw-crop-hint {
       position: fixed;
       top: 16px;
@@ -190,8 +360,14 @@ export function createCircleSelect(
     }
     @media (prefers-reduced-motion: reduce) {
       .tw-crop-hover,
-      .tw-crop-hint {
+      .tw-crop-hint,
+      .tw-crop-bar,
+      .tw-crop-btn {
         transition: none;
+        transform: none;
+      }
+      .tw-crop-hint {
+        transform: translateX(-50%);
       }
     }
   `;
@@ -290,8 +466,11 @@ export function createCircleSelect(
     const backdrop = document.createElement('div');
     backdrop.className = 'tw-crop-backdrop';
     backdrop.dataset.cropBackdrop = 'true';
-    backdrop.style.setProperty('--tw-c-accent', color);
+    backdrop.style.setProperty('--tw-c-accent', palette.accent);
+    backdrop.style.setProperty('--tw-c-accent-hover', palette.accentHover);
+    backdrop.style.setProperty('--tw-c-accent-ink', palette.accentInk);
     backdrop.style.setProperty('--tw-c-surface', palette.elevated);
+    backdrop.style.setProperty('--tw-c-hover', palette.elevatedHover);
     backdrop.style.setProperty('--tw-c-border', palette.borderStrong);
     backdrop.style.setProperty('--tw-c-fg', palette.foreground);
     backdrop.style.setProperty('--tw-c-muted', palette.muted);
@@ -327,6 +506,48 @@ export function createCircleSelect(
     dimsEl.className = 'tw-crop-dims';
     dimsEl.dataset.cropDims = 'true';
 
+    const bar = document.createElement('div');
+    bar.className = 'tw-crop-bar';
+    bar.dataset.cropBar = 'true';
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', t(currentLang, 'crop.barAria'));
+
+    const makeActionBtn = (action: CircleAction, labelKey: 'crop.ask' | 'crop.csv' | 'crop.translate', primary = false): HTMLButtonElement => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'tw-crop-btn';
+      btn.dataset.cropAction = action;
+      if (primary) btn.dataset.primary = 'true';
+      btn.textContent = t(currentLang, labelKey);
+      btn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (!lockedSelection) return;
+        const chosen = lockedSelection;
+        const csvText =
+          action === 'csv' ? extractTableCsv(chosen.cropRect, hostId) ?? undefined : undefined;
+        submitSelection(chosen.rect, chosen.snappedText, action, csvText);
+      });
+      return btn;
+    };
+
+    const askBtn = makeActionBtn('ask', 'crop.ask', true);
+    const csvBtn = makeActionBtn('csv', 'crop.csv');
+    const translateBtn = makeActionBtn('translate', 'crop.translate');
+    const sep = document.createElement('span');
+    sep.className = 'tw-crop-sep';
+    sep.setAttribute('aria-hidden', 'true');
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'tw-crop-btn tw-crop-btn-icon';
+    cancelBtn.dataset.cropAction = 'cancel';
+    cancelBtn.setAttribute('aria-label', t(currentLang, 'crop.cancelAria'));
+    cancelBtn.append(makeCloseIcon());
+    cancelBtn.addEventListener('click', (event) => {
+      event.stopPropagation();
+      cancel(true, 'cancelled.');
+    });
+    bar.append(askBtn, csvBtn, translateBtn, sep, cancelBtn);
+
     const hint = document.createElement('div');
     hint.className = 'tw-crop-hint';
     hint.dataset.cropHint = 'true';
@@ -336,7 +557,7 @@ export function createCircleSelect(
     escKey.textContent = t(currentLang, 'crop.esc');
     hint.append(hintText, escKey);
 
-    backdrop.append(scrimSvg, hoverEl, cropBox, dimsEl, hint);
+    backdrop.append(scrimSvg, hoverEl, cropBox, dimsEl, bar, hint);
     shadow.append(backdrop);
 
     let pointerDown = false;
@@ -349,8 +570,11 @@ export function createCircleSelect(
     let hoverRafId: number | null = null;
     let pendingHoverPoint: { x: number; y: number } | null = null;
     let hoveredTarget: { el: Element; rect: SnapRect } | null = null;
+    let lockedSelection: LockedSelection | null = null;
 
-    const currentDragBox = () => {
+    const isInsideBar = (event: Event): boolean => event.composedPath().includes(bar);
+
+    const currentDragBox = (): SnapRect => {
       const x = Math.round(Math.min(startX, curX));
       const y = Math.round(Math.min(startY, curY));
       const right = Math.round(Math.max(startX, curX));
@@ -365,13 +589,60 @@ export function createCircleSelect(
       };
     };
 
+    const positionDims = (box: SnapRect, placement: 'bottom-right' | 'top-left'): void => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      dimsEl.textContent = `${box.width} × ${box.height}`;
+      dimsEl.style.display = 'block';
+      const dimsW = dimsEl.offsetWidth || 68;
+      const dimsH = dimsEl.offsetHeight || 22;
+      if (placement === 'top-left') {
+        const dimsX = clamp(box.left, 8, Math.max(8, vw - dimsW - 8));
+        const aboveY = box.top - dimsH - 8;
+        const dimsY = aboveY >= 8 ? aboveY : clamp(box.top + 8, 8, Math.max(8, vh - dimsH - 8));
+        dimsEl.style.left = `${dimsX}px`;
+        dimsEl.style.top = `${dimsY}px`;
+        return;
+      }
+      const dimsX = clamp(box.right - dimsW, 8, Math.max(8, vw - dimsW - 8));
+      const belowY = box.bottom + 8;
+      const aboveY = box.top - dimsH - 8;
+      const dimsY =
+        belowY + dimsH <= vh - 8
+          ? belowY
+          : aboveY >= 8
+            ? aboveY
+            : clamp(box.bottom - dimsH - 8, 8, Math.max(8, vh - dimsH - 8));
+      dimsEl.style.left = `${dimsX}px`;
+      dimsEl.style.top = `${dimsY}px`;
+    };
+
+    const positionBar = (box: SnapRect): void => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      bar.dataset.open = 'true';
+      const barW = bar.offsetWidth || 200;
+      const barH = bar.offsetHeight || 36;
+      const barX = clamp(box.right - barW, 8, Math.max(8, vw - barW - 8));
+      const belowY = box.bottom + 8;
+      const aboveY = box.top - barH - 8;
+      const barY =
+        belowY + barH <= vh - 8
+          ? belowY
+          : aboveY >= 8
+            ? aboveY
+            : clamp(box.bottom - barH - 8, 8, Math.max(8, vh - barH - 8));
+      bar.style.left = `${barX}px`;
+      bar.style.top = `${barY}px`;
+    };
+
     const paintHover = (target: { el: Element; rect: SnapRect } | null): void => {
       hoveredTarget = target;
       const vw = window.innerWidth;
       const vh = window.innerHeight;
-      if (!target || dragging) {
+      if (!target || dragging || lockedSelection) {
         hoverEl.style.display = 'none';
-        if (!dragging) scrimPathEl.setAttribute('d', scrimPath(vw, vh));
+        if (!dragging && !lockedSelection) scrimPathEl.setAttribute('d', scrimPath(vw, vh));
         return;
       }
       const x = clamp(Math.round(target.rect.left - 3), 0, vw - 2);
@@ -386,6 +657,56 @@ export function createCircleSelect(
       scrimPathEl.setAttribute('d', scrimPath(vw, vh, { x, y, width, height }));
     };
 
+    const paintBox = (box: SnapRect): void => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      cropBox.style.display = 'block';
+      cropBox.style.left = `${box.left}px`;
+      cropBox.style.top = `${box.top}px`;
+      cropBox.style.width = `${box.width}px`;
+      cropBox.style.height = `${box.height}px`;
+      scrimPathEl.setAttribute(
+        'd',
+        scrimPath(vw, vh, { x: box.left, y: box.top, width: box.width, height: box.height }),
+      );
+    };
+
+    const clearLock = (): void => {
+      lockedSelection = null;
+      delete bar.dataset.open;
+      cropBox.style.display = 'none';
+      dimsEl.style.display = 'none';
+      delete hint.dataset.dragging;
+      scrimPathEl.setAttribute('d', scrimPath(window.innerWidth, window.innerHeight));
+    };
+
+    const lockSelection = (box: SnapRect, snappedText?: string): void => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const rect: CircleRect = {
+        x: box.left,
+        y: box.top,
+        width: Math.max(MIN_CROP_PX, box.width),
+        height: Math.max(MIN_CROP_PX, box.height),
+        viewportWidth: vw,
+        viewportHeight: vh,
+      };
+      const cropRect: SnapRect = {
+        left: rect.x,
+        top: rect.y,
+        right: rect.x + rect.width,
+        bottom: rect.y + rect.height,
+        width: rect.width,
+        height: rect.height,
+      };
+      lockedSelection = { rect, cropRect, ...(snappedText ? { snappedText } : {}) };
+      hoverEl.style.display = 'none';
+      hint.dataset.dragging = 'true';
+      paintBox(cropRect);
+      positionDims(cropRect, 'top-left');
+      positionBar(cropRect);
+    };
+
     const paintDrag = (): void => {
       const vw = window.innerWidth;
       const vh = window.innerHeight;
@@ -396,35 +717,16 @@ export function createCircleSelect(
         scrimPathEl.setAttribute('d', scrimPath(vw, vh));
         return;
       }
-
-      cropBox.style.display = 'block';
-      cropBox.style.left = `${box.left}px`;
-      cropBox.style.top = `${box.top}px`;
-      cropBox.style.width = `${box.width}px`;
-      cropBox.style.height = `${box.height}px`;
-      scrimPathEl.setAttribute(
-        'd',
-        scrimPath(vw, vh, { x: box.left, y: box.top, width: box.width, height: box.height }),
-      );
-
-      dimsEl.textContent = `${box.width} × ${box.height}`;
-      dimsEl.style.display = 'block';
-      const dimsW = dimsEl.offsetWidth || 68;
-      const dimsH = dimsEl.offsetHeight || 22;
-      const dimsX = clamp(box.right - dimsW, 8, Math.max(8, vw - dimsW - 8));
-      const belowY = box.bottom + 8;
-      const aboveY = box.top - dimsH - 8;
-      const dimsY =
-        belowY + dimsH <= vh - 8
-          ? belowY
-          : aboveY >= 8
-            ? aboveY
-            : clamp(box.bottom - dimsH - 8, 8, Math.max(8, vh - dimsH - 8));
-      dimsEl.style.left = `${dimsX}px`;
-      dimsEl.style.top = `${dimsY}px`;
+      paintBox(box);
+      positionDims(box, 'bottom-right');
     };
 
-    const submitSelection = (rect: CircleRect, snappedText?: string): void => {
+    const submitSelection = (
+      rect: CircleRect,
+      snappedText: string | undefined,
+      action: CircleAction,
+      csvText?: string,
+    ): void => {
       teardown(true);
       // wait two frames so the crop overlay is completely painted away before capture.
       requestAnimationFrame(() => {
@@ -434,7 +736,9 @@ export function createCircleSelect(
             .sendMessage({
               type: 'circle-selected',
               rect,
+              action,
               ...(snappedText ? { snappedText } : {}),
+              ...(csvText ? { csvText } : {}),
             } satisfies RuntimeMessage)
             .catch(() => {});
         });
@@ -442,6 +746,7 @@ export function createCircleSelect(
     };
 
     const onPointerDown = (event: PointerEvent): void => {
+      if (isInsideBar(event)) return;
       if (event.button === 2) {
         event.preventDefault();
         cancel(true, 'cancelled.');
@@ -467,11 +772,12 @@ export function createCircleSelect(
 
     const onPointerMove = (event: PointerEvent): void => {
       if (!pointerDown) {
+        if (lockedSelection || isInsideBar(event)) return;
         pendingHoverPoint = { x: event.clientX, y: event.clientY };
         if (hoverRafId === null) {
           hoverRafId = requestAnimationFrame(() => {
             hoverRafId = null;
-            if (!pendingHoverPoint || pointerDown) return;
+            if (!pendingHoverPoint || pointerDown || lockedSelection) return;
             paintHover(findHoveredElement(pendingHoverPoint.x, pendingHoverPoint.y));
           });
         }
@@ -485,6 +791,8 @@ export function createCircleSelect(
       curY = clamp(event.clientY, 0, vh);
       if (!dragging && Math.hypot(curX - startX, curY - startY) >= DRAG_THRESHOLD_PX) {
         dragging = true;
+        lockedSelection = null;
+        delete bar.dataset.open;
         hoverEl.style.display = 'none';
         hint.dataset.dragging = 'true';
       }
@@ -506,6 +814,7 @@ export function createCircleSelect(
       curY = clamp(event.clientY, 0, vh);
 
       if (dragging) {
+        dragging = false;
         const box = currentDragBox();
         if (box.width < MIN_CROP_PX || box.height < MIN_CROP_PX) {
           cancel(true, t(currentLang, 'crop.tooSmall'));
@@ -513,22 +822,17 @@ export function createCircleSelect(
         }
         const snap = findBestSnap(box, 0.72);
         const snappedText = snap ? extractCleanElementText(snap.el) : undefined;
-        submitSelection(
-          {
-            x: box.left,
-            y: box.top,
-            width: Math.max(MIN_CROP_PX, box.width),
-            height: Math.max(MIN_CROP_PX, box.height),
-            viewportWidth: vw,
-            viewportHeight: vh,
-          },
-          snappedText,
-        );
+        lockSelection(box, snappedText);
         return;
       }
 
-      const target = hoveredTarget ?? findHoveredElement(startX, startY);
+      const wasLocked = lockedSelection !== null;
+      const target = findHoveredElement(startX, startY) ?? (!wasLocked ? hoveredTarget : null);
       if (!target) {
+        if (wasLocked) {
+          clearLock();
+          return;
+        }
         cancel(true, t(currentLang, 'crop.tooSmall'));
         return;
       }
@@ -538,14 +842,14 @@ export function createCircleSelect(
       const right = clamp(Math.round(target.rect.right + pad), x + MIN_CROP_PX, vw);
       const bottom = clamp(Math.round(target.rect.bottom + pad), y + MIN_CROP_PX, vh);
       const snappedText = extractCleanElementText(target.el);
-      submitSelection(
+      lockSelection(
         {
-          x,
-          y,
-          width: Math.max(MIN_CROP_PX, right - x),
-          height: Math.max(MIN_CROP_PX, bottom - y),
-          viewportWidth: vw,
-          viewportHeight: vh,
+          left: x,
+          top: y,
+          right,
+          bottom,
+          width: right - x,
+          height: bottom - y,
         },
         snappedText,
       );
@@ -571,6 +875,16 @@ export function createCircleSelect(
         event.preventDefault();
         event.stopImmediatePropagation();
         cancel(true, 'cancelled.');
+        return;
+      }
+      if (event.key === 'Enter' && lockedSelection) {
+        const activeEl = shadow.activeElement;
+        if (activeEl instanceof HTMLButtonElement && bar.contains(activeEl)) {
+          return;
+        }
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        submitSelection(lockedSelection.rect, lockedSelection.snappedText, 'ask');
       }
     };
 

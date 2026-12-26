@@ -171,6 +171,14 @@
           await deliverLocal({ type: 'reveal-after-capture' });
         }
         if (!dataUrl) return { ok: false, error: 'capture failed' };
+        const action =
+          message.action === 'ask' || message.action === 'csv' || message.action === 'translate'
+            ? message.action
+            : undefined;
+        const csvText =
+          action === 'csv' && typeof message.csvText === 'string' && message.csvText.trim()
+            ? message.csvText.slice(0, 24000)
+            : undefined;
         channel.postMessage({
           kind: 'broadcast',
           message: {
@@ -178,6 +186,8 @@
             dataUrl,
             rect: message.rect,
             ...(typeof message.snappedText === 'string' ? { snappedText: message.snappedText } : {}),
+            ...(action ? { action } : {}),
+            ...(csvText ? { csvText } : {}),
             snapshot,
           },
         });

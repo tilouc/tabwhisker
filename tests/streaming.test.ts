@@ -6,7 +6,12 @@ import { FALLBACK_BETA, streamAnthropic, verifyAnthropic } from '~/llm/anthropic
 import { streamGoogle } from '~/llm/google';
 import { streamOpenai } from '~/llm/openai';
 import { createSseParser } from '~/llm/sse';
-import { streamChromeAi, tryChromeRewriter } from '~/llm/chrome-ai';
+import {
+  streamChromeAi,
+  tryChromeRewriter,
+  tryChromeSummarizer,
+  verifyChromeAi,
+} from '~/llm/chrome-ai';
 import { runStream, verifyKey } from '~/llm/stream';
 import { imagePart, textPart, type Request, type StreamEvent } from '~/shared/types';
 
@@ -343,6 +348,82 @@ describe('runStream', () => {
       expect(rewritten).toBe('hello world (refined)');
     } finally {
       delete g.LanguageModel;
+      delete g.Rewriter;
+    }
+  });
+
+  it('tracks Gemini Nano downloadprogress on verifyChromeAi and uses Chrome Summarizer when available', async () => {
+    const percents: number[] = [];
+    let availabilityState: string = 'downloadable';
+    let sessionDestroyed = false;
+
+    const fakeModel = {
+      availability: async () => availabilityState,
+      create: async (opts: Record<string, unknown>) => {
+        const monitor = opts.monitor as
+          | ((target: {
+              addEventListener: (
+                type: string,
+                cb: (ev: { loaded?: number; total?: number }) => void,
+              ) => void;
+            }) => void)
+          | undefined;
+        let emit: ((ev: { loaded?: number; total?: number }) => void) | undefined;
+        monitor?.({
+          addEventListener: (type, cb) => {
+            if (type === 'downloadprogress') emit = cb;
+          },
+        });
+        emit?.({ loaded: 0, total: 1 });
+        emit?.({ loaded: 50, total: 200 });
+        emit?.({ loaded: 1, total: 1 });
+        availabilityState = 'available';
+        return {
+          promptStreaming: async function* () {
+            yield 'ok';
+          },
+          destroy: () => {
+            sessionDestroyed = true;
+          },
+        };
+      },
+    };
+
+    let summarizerDestroyed = false;
+    const fakeSummarizer = {
+      availability: async () => 'available',
+      create: async () => ({
+        summarize: async (input: string) => `- key point from ${input.slice(0, 12)}`,
+        destroy: () => {
+          summarizerDestroyed = true;
+        },
+      }),
+    };
+
+    const g = globalThis as Record<string, unknown>;
+    g.LanguageModel = fakeModel;
+    g.Summarizer = fakeSummarizer;
+    try {
+      const status = await verifyChromeAi(undefined, (p) => percents.push(p.percent));
+      expect(status).toBe('available');
+      expect(percents).toEqual([0, 25, 100]);
+      expect(sessionDestroyed).toBe(true);
+
+      const summary = await tryChromeSummarizer('tabwhisker local summarizer input');
+      expect(summary).toBe('- key point from tabwhisker l');
+      expect(summarizerDestroyed).toBe(true);
+
+      expect(await tryChromeSummarizer('   ')).toBeNull();
+      expect(await tryChromeRewriter('   ', 'be concise')).toBeNull();
+
+      delete g.LanguageModel;
+      delete g.Summarizer;
+      await expect(verifyChromeAi()).rejects.toThrow(/unavailable/i);
+      expect(await tryChromeSummarizer('hello world')).toBeNull();
+      expect(await tryChromeRewriter('hello world', 'be concise')).toBeNull();
+    } finally {
+      delete g.LanguageModel;
+      delete g.Summarizer;
       delete g.Rewriter;
     }
   });

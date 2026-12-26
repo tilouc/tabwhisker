@@ -1,15 +1,28 @@
 // Chrome Built-in AI (Gemini Nano on-device) adapter.
-// supports Chrome's standard Prompt API (`LanguageModel`), legacy `ai.languageModel`,
-// and Chrome's on-device `Rewriter` API — zero API key, 100% local, free.
+// supports Chrome's Prompt API (`LanguageModel`), `Rewriter`, `Summarizer`,
+// and legacy `ai.*` aliases — zero API key, local on-device execution.
 
 import type { Request, StreamEvent } from '~/shared/types';
 
 export type ChromeAiStatus = 'available' | 'downloadable' | 'downloading' | 'unavailable';
 
+export interface ChromeAiDownloadProgress {
+  loaded: number;
+  total: number;
+  percent: number;
+}
+
 type PromptContentPart = { type: 'text'; value: string } | { type: 'image'; value: Blob };
 type PromptInput =
   | string
   | { role: 'user' | 'assistant'; content: string | PromptContentPart[] }[];
+
+interface DownloadMonitorTarget {
+  addEventListener?(
+    type: string,
+    listener: (event: { loaded?: number; total?: number }) => void,
+  ): void;
+}
 
 interface PromptSession {
   promptStreaming(
@@ -39,12 +52,24 @@ interface RewriterGlobal {
   create(options?: Record<string, unknown>): Promise<RewriterSession>;
 }
 
+interface SummarizerSession {
+  summarize(input: string, options?: { context?: string; signal?: AbortSignal }): Promise<string>;
+  destroy?(): void;
+}
+
+interface SummarizerGlobal {
+  availability?(options?: Record<string, unknown>): Promise<string>;
+  create(options?: Record<string, unknown>): Promise<SummarizerSession>;
+}
+
 type AiHost = typeof globalThis & {
   LanguageModel?: LanguageModelGlobal;
   Rewriter?: RewriterGlobal;
+  Summarizer?: SummarizerGlobal;
   ai?: {
     languageModel?: LanguageModelGlobal;
     rewriter?: RewriterGlobal;
+    summarizer?: SummarizerGlobal;
   };
 };
 
@@ -58,12 +83,32 @@ function getRewriterApi(): RewriterGlobal | null {
   return host.Rewriter ?? host.ai?.rewriter ?? null;
 }
 
+function getSummarizerApi(): SummarizerGlobal | null {
+  const host = globalThis as AiHost;
+  return host.Summarizer ?? host.ai?.summarizer ?? null;
+}
+
 function normalizeAvailability(raw: string | undefined): ChromeAiStatus {
   const value = (raw ?? '').trim().toLowerCase();
   if (value === 'available' || value === 'readily') return 'available';
   if (value === 'downloadable' || value === 'after-download') return 'downloadable';
   if (value === 'downloading') return 'downloading';
   return 'unavailable';
+}
+
+function attachDownloadMonitor(
+  createOptions: Record<string, unknown>,
+  onProgress?: (progress: ChromeAiDownloadProgress) => void,
+): void {
+  if (!onProgress) return;
+  createOptions.monitor = (target: DownloadMonitorTarget) => {
+    target?.addEventListener?.('downloadprogress', (event) => {
+      const total = typeof event?.total === 'number' && event.total > 0 ? event.total : 1;
+      const loaded = typeof event?.loaded === 'number' && event.loaded >= 0 ? event.loaded : 0;
+      const ratio = Math.min(1, Math.max(0, loaded / total));
+      onProgress({ loaded, total, percent: Math.round(ratio * 100) });
+    });
+  };
 }
 
 export async function checkChromeAiAvailability(): Promise<ChromeAiStatus> {
@@ -83,10 +128,6 @@ export async function checkChromeAiAvailability(): Promise<ChromeAiStatus> {
   return 'unavailable';
 }
 
-/**
- * uses Chrome's built-in on-device Rewriter API for instant, free, 0-token
- * in-place text refinement when available; returns null otherwise.
- */
 export async function tryChromeRewriter(
   text: string,
   instruction: string,
@@ -109,6 +150,46 @@ export async function tryChromeRewriter(
       const result = await session.rewrite(text, {
         context: instruction.trim() || undefined,
         ...(signal ? { signal } : {}),
+      });
+      return result.trim() || null;
+    } finally {
+      session.destroy?.();
+    }
+  } catch {
+    return null;
+  }
+}
+
+export async function tryChromeSummarizer(
+  text: string,
+  options?: {
+    type?: 'key-points' | 'tldr' | 'teaser' | 'headline';
+    length?: 'short' | 'medium' | 'long';
+    format?: 'markdown' | 'plain-text';
+    context?: string;
+    signal?: AbortSignal;
+  },
+): Promise<string | null> {
+  const api = getSummarizerApi();
+  const clean = text.trim();
+  if (!api || !clean) return null;
+  try {
+    const status =
+      typeof api.availability === 'function'
+        ? normalizeAvailability(await api.availability())
+        : 'unavailable';
+    if (status !== 'available') return null;
+
+    const session = await api.create({
+      type: options?.type ?? 'key-points',
+      format: options?.format ?? 'markdown',
+      length: options?.length ?? 'medium',
+      ...(options?.signal ? { signal: options.signal } : {}),
+    });
+    try {
+      const result = await session.summarize(clean.slice(0, 24_000), {
+        ...(options?.context ? { context: options.context } : {}),
+        ...(options?.signal ? { signal: options.signal } : {}),
       });
       return result.trim() || null;
     } finally {
@@ -221,7 +302,7 @@ const UNAVAILABLE_MESSAGE =
   'chrome built-in ai (gemini nano) is unavailable in this browser. enable chrome://flags/#prompt-api-for-gemini-nano or pick another provider with an api key in settings.';
 
 const NOT_ALLOWED_MESSAGE =
-  'chrome needs a click inside tabwhisker (or Settings -> check availability) once to start downloading gemini nano.';
+  'chrome needs a click inside tabwhisker (or Settings -> check gemini nano) once to start downloading gemini nano.';
 
 function isNotAllowedError(err: unknown): boolean {
   if (!err) return false;
@@ -272,7 +353,6 @@ async function createSessionWithFallback(
       return { session, lastPrompt };
     } catch (err) {
       if (isNotAllowedError(err)) throw normalizeCreateError(err);
-      // fall through cleanly to text-only Gemini Nano if image input is not supported
     }
   }
 
@@ -290,7 +370,6 @@ async function createSessionWithFallback(
     return { session, lastPrompt };
   } catch (err) {
     if (isNotAllowedError(err)) throw normalizeCreateError(err);
-    // On QuotaExceededError or long histories, retry first with system + last 2 trimmed turns.
     if (initialPrompts.length > 2) {
       const sysEntry = initialPrompts[0]?.role === 'system' ? [initialPrompts[0]] : [];
       const nonSys = sysEntry.length ? initialPrompts.slice(1) : initialPrompts;
@@ -314,7 +393,6 @@ async function createSessionWithFallback(
       }
     }
 
-    // older Chrome Prompt API builds only accepted `systemPrompt` without `initialPrompts`.
     if (!initialPrompts.length) throw normalizeCreateError(err);
     const fallbackOptions: Record<string, unknown> = {};
     if (request.system.trim()) fallbackOptions.systemPrompt = request.system.trim().slice(0, 2400);
@@ -350,8 +428,6 @@ export async function* streamChromeAi(request: Request): AsyncGenerator<StreamEv
       }
       if (request.signal) promptOptions.signal = request.signal;
 
-      // Chrome's newer Prompt API streams deltas while earlier builds streamed
-      // cumulative buffers — handle both cleanly without duplicating text.
       let accumulated = '';
       let emittedAny = false;
       try {
@@ -376,12 +452,10 @@ export async function* streamChromeAi(request: Request): AsyncGenerator<StreamEv
       } catch (err) {
         if (emittedAny || request.signal?.aborted) throw normalizeCreateError(err);
         if (useConstraint) {
-          // Retry cleanly without responseConstraint (covers both sync and async stream rejections).
           useConstraint = false;
           continue;
         }
         if (currentWantImages) {
-          // Retry cleanly as text-only Gemini Nano if multimodal prompt fails at call/stream time.
           currentWantImages = false;
           session.destroy?.();
           ({ session, lastPrompt } = await createSessionWithFallback(api, request, false));
@@ -395,10 +469,26 @@ export async function* streamChromeAi(request: Request): AsyncGenerator<StreamEv
   }
 }
 
-export async function verifyChromeAi(_signal?: AbortSignal): Promise<ChromeAiStatus> {
+export async function verifyChromeAi(
+  signal?: AbortSignal,
+  onProgress?: (progress: ChromeAiDownloadProgress) => void,
+): Promise<ChromeAiStatus> {
+  const api = getLanguageModelApi();
   const status = await checkChromeAiAvailability();
-  if (status === 'unavailable') {
+  if (!api || status === 'unavailable') {
     throw new Error(UNAVAILABLE_MESSAGE);
+  }
+  if ((status === 'downloadable' || status === 'downloading') && onProgress) {
+    const createOptions: Record<string, unknown> = {};
+    if (signal) createOptions.signal = signal;
+    attachDownloadMonitor(createOptions, onProgress);
+    try {
+      const session = await api.create(createOptions);
+      session.destroy?.();
+      return await checkChromeAiAvailability();
+    } catch (err) {
+      throw normalizeCreateError(err);
+    }
   }
   return status;
 }

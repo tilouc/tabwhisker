@@ -41,6 +41,7 @@ export function SettingsTab({
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [revealed, setRevealed] = useState(false);
+  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
   const [draftCustomUrl, setDraftCustomUrl] = useState(settings.customBaseUrl);
   const verifyAbort = useRef<AbortController | null>(null);
 
@@ -56,6 +57,7 @@ export function SettingsTab({
     setChecking(false);
     setResult(null);
     setRevealed(false);
+    setDownloadProgress(null);
     setDraftKey(savedKey);
   }, [provider, savedKey]);
 
@@ -103,6 +105,7 @@ export function SettingsTab({
 
     setChecking(true);
     setResult(null);
+    setDownloadProgress(null);
 
     const targetProvider = provider;
     const candidate = trimmedDraft;
@@ -110,7 +113,18 @@ export function SettingsTab({
 
     void import('~/llm/stream')
       .then(({ verifyKey }) =>
-        verifyKey(targetProvider, model, candidate, controller.signal, targetBaseUrl),
+        verifyKey(
+          targetProvider,
+          model,
+          candidate,
+          controller.signal,
+          targetBaseUrl,
+          targetProvider === 'chrome-ai'
+            ? (progress) => {
+                if (!controller.signal.aborted) setDownloadProgress(progress.percent);
+              }
+            : undefined,
+        ),
       )
       .then((outcome) => {
         if (controller.signal.aborted) return;
@@ -133,6 +147,7 @@ export function SettingsTab({
       .finally(() => {
         if (!controller.signal.aborted) {
           setChecking(false);
+          setDownloadProgress(null);
           if (verifyAbort.current === controller) verifyAbort.current = null;
         }
       });
@@ -386,6 +401,21 @@ export function SettingsTab({
               </div>
             }
           >
+            {checking && downloadProgress !== null ? (
+              <div className="flex flex-col gap-1" data-chrome-ai-progress>
+                <div className="h-1 w-full overflow-hidden rounded-sm bg-elevated">
+                  <div
+                    className="h-full w-full origin-left bg-accent transition-transform duration-150 motion-reduce:transition-none"
+                    style={{
+                      transform: `scaleX(${Math.max(0.02, Math.min(1, downloadProgress / 100))})`,
+                    }}
+                  />
+                </div>
+                <span className="font-mono text-2xs tabular-nums text-muted">
+                  {t(lang, 'settings.chromeAiDownloading', { pct: downloadProgress })}
+                </span>
+              </div>
+            ) : null}
             {result ? <Note tone={result.ok ? 'good' : 'bad'}>{result.message}</Note> : null}
           </SettingsRow>
         )}

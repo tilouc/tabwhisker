@@ -243,3 +243,25 @@ export function IconCopy({ size = 14, className }: IconProps): JSX.Element {
     </Svg>
   );
 }
+
+export function IconList({ size = 14, className }: IconProps): JSX.Element {
+  return (
+    <Svg size={size} className={className}>
+      <line x1="8" x2="21" y1="6" y2="6" />
+      <line x1="8" x2="21" y1="12" y2="12" />
+      <line x1="8" x2="21" y1="18" y2="18" />
+      <line x1="3" x2="3.01" y1="6" y2="6" />
+      <line x1="3" x2="3.01" y1="12" y2="12" />
+      <line x1="3" x2="3.01" y1="18" y2="18" />
+    </Svg>
+  );
+}
+
+export function IconEdit({ size = 14, className }: IconProps): JSX.Element {
+  return (
+    <Svg size={size} className={className}>
+      <path d="M12 20h9" />
+      <path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z" />
+    </Svg>
+  );
+}

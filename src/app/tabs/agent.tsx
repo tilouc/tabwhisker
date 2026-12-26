@@ -33,7 +33,9 @@ import {
   IconClose,
   IconCopy,
   IconCrop,
+  IconEdit,
   IconGlobe,
+  IconList,
   IconMic,
   IconPlus,
   IconQueue,
@@ -61,6 +63,7 @@ import { useRun } from '~/app/state/run';
 import { useSettings } from '~/app/state/settings';
 import { useShots, type Shot } from '~/app/state/shots';
 import { useVoiceInput } from '~/app/state/voice';
+import { tryChromeRewriter, tryChromeSummarizer } from '~/llm/chrome-ai';
 import { fastModelFor, modelFor, supportsEffort } from '~/llm/models';
 import {
   AUTOFILL_FULL_PAGE_WITHOUT_NOTE,
@@ -88,7 +91,7 @@ import {
   type DomSnapshot,
 } from '~/shared/autofill';
 import { extractGuidance, extractGuidanceMarks } from '~/shared/guidance';
-import { t } from '~/shared/i18n';
+import { t, UI_LANGUAGES } from '~/shared/i18n';
 import {
   LAST_AUTOFILL_CONTEXT_KEY,
   type AckReply,
@@ -200,6 +203,8 @@ export function AgentTab({
   const [circling, setCircling] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [webSearch, setWebSearch] = useState(false);
+  const [summarizing, setSummarizing] = useState(false);
+  const [rewriting, setRewriting] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
 
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -218,6 +223,18 @@ export function AgentTab({
   const didMountStructuralRef = useRef(false);
   const didMountDraftRef = useRef(false);
   const proxyControllersRef = useRef<Set<AbortController>>(new Set());
+  const sendSolveFollowUpRef = useRef<
+    (
+      overrideText?: string,
+      options?: {
+        overrideShots?: Shot[];
+        visibleText?: string;
+        promptText?: string;
+        skipAutofill?: boolean;
+        preserveComposer?: boolean;
+      },
+    ) => Promise<void>
+  >(async () => {});
 
   const abortActiveProxies = useCallback(() => {
     for (const ctrl of proxyControllersRef.current) {
@@ -294,6 +311,7 @@ export function AgentTab({
   const { start: startRun, reset: resetRun, stop: stopRun, clearLive } = run;
   const {
     clear: clearShots,
+    remove: removeShot,
     capture: captureShot,
     addCroppedShot,
     addImageFile,
@@ -519,9 +537,48 @@ export function AgentTab({
 
       if (message.type === 'circle-captured' && active) {
         setCircling(false);
+        if (message.action === 'csv' && message.csvText) {
+          const csv = message.csvText;
+          const userLabel = t(lang, 'agent.cropCsvAction');
+          const assistantReply = `\`\`\`csv\n${csv}\n\`\`\`\n\n${t(lang, 'agent.cropCsvDownloaded')}`;
+          appendEntries(
+            { role: 'user', text: userLabel, modelText: userLabel },
+            { role: 'assistant', text: assistantReply, modelText: assistantReply },
+          );
+          setAnswer(assistantReply);
+          void navigator.clipboard?.writeText?.(csv).catch(() => {});
+          triggerDownload(
+            `tabwhisker-table-${Date.now().toString(36)}.csv`,
+            csv,
+            'text/csv;charset=utf-8',
+          );
+          return undefined;
+        }
         void addCroppedShot(message.dataUrl, message.rect, {
           snapshot: message.snapshot ?? null,
           ...(message.snappedText ? { snappedText: message.snappedText } : {}),
+        }).then((added) => {
+          if (!added || isAnyRunning) return;
+          if (message.action === 'csv') {
+            void sendSolveFollowUpRef.current(undefined, {
+              overrideShots: [added],
+              skipAutofill: true,
+              visibleText: t(lang, 'agent.cropCsvAction'),
+              promptText:
+                'Extract the data or table shown in this selection as RFC-4180 CSV. Output a single ```csv code block with headers on the first row and no extra prose. If there is no tabular data, briefly say so.',
+            });
+          } else if (message.action === 'translate') {
+            const targetLanguage =
+              settings.replyLanguage !== 'auto'
+                ? settings.replyLanguage
+                : (UI_LANGUAGES.find((entry) => entry.id === lang)?.label ?? lang);
+            void sendSolveFollowUpRef.current(undefined, {
+              overrideShots: [added],
+              skipAutofill: true,
+              visibleText: t(lang, 'agent.cropTranslateAction'),
+              promptText: `Translate all visible text in this selection into ${targetLanguage}. Preserve formatting and line breaks. Output only the translation.`,
+            });
+          }
         });
         return undefined;
       }
@@ -581,7 +638,7 @@ export function AgentTab({
 
     chrome.runtime.onMessage.addListener(onMessage);
     return () => chrome.runtime.onMessage.removeListener(onMessage);
-  }, [abortActiveProxies, active, addCroppedShot, tabId]);
+  }, [abortActiveProxies, active, addCroppedShot, appendEntries, isAnyRunning, lang, settings.replyLanguage, tabId]);
 
   // Hydrate recent headless autofill (Alt+Shift+F / Alt+Shift+G / right-click) so user can follow up cleanly.
   useEffect(() => {
@@ -898,63 +955,92 @@ export function AgentTab({
   );
 
   const sendSolveFollowUp = useCallback(
-    async (overrideText?: string) => {
-      if (isAnyRunning || shots.busy) return;
+    async (
+      overrideText?: string,
+      options?: {
+        overrideShots?: Shot[];
+        visibleText?: string;
+        promptText?: string;
+        skipAutofill?: boolean;
+        preserveComposer?: boolean;
+      },
+    ) => {
+      const hasOverrideShots = Boolean(options?.overrideShots?.length);
+      if (isAnyRunning || (!hasOverrideShots && !options?.preserveComposer && shots.busy)) return;
       const text = (overrideText ?? draft).trim();
       const abuseBlock = detectAbusiveUserPrompt(text);
       if (abuseBlock) {
         setAgentError(abuseBlock);
         return;
       }
-      const activeShots: Shot[] = shots.shots;
-      if (!text && !activeShots.length && !attachedTabs.length && !uploadedFiles.length) return;
+      const activeShots: Shot[] = hasOverrideShots
+        ? options!.overrideShots!
+        : options?.preserveComposer
+          ? []
+          : shots.shots;
+      const useComposerExtras = !hasOverrideShots && !options?.preserveComposer;
+      const activeTabs = useComposerExtras ? attachedTabs : [];
+      const activeFiles = useComposerExtras ? uploadedFiles : [];
+      if (
+        !text &&
+        !options?.promptText &&
+        !activeShots.length &&
+        !activeTabs.length &&
+        !activeFiles.length
+      ) {
+        return;
+      }
 
       const scope: AutofillScope =
         mode === 'autofill' ? activeAutofillScope : settings.autofillDefaultScope;
       const isFullPage = scope === 'page';
       const wantSnapshot =
-        mode === 'autofill' || settings.autofillMode !== 'off' || settings.provider === 'chrome-ai';
+        !options?.skipAutofill &&
+        (mode === 'autofill' || settings.autofillMode !== 'off' || settings.provider === 'chrome-ai');
       let activeSnapshot: DomSnapshot | null = wantSnapshot ? latestSnapshot() : null;
       if (wantSnapshot && !activeSnapshot) {
         activeSnapshot = await fetchLiveSnapshot(scope);
       }
 
-      const includeAutofill = Boolean(activeSnapshot?.fields.length) && wantSnapshot;
-      const includeSpatial = activeShots.some((s) => !s.cropped);
+      const includeAutofill =
+        Boolean(activeSnapshot?.fields.length) && wantSnapshot && !options?.skipAutofill;
+      const includeSpatial = !options?.skipAutofill && activeShots.some((s) => !s.cropped);
       const snappedContext = activeShots
         .map((s) => s.snappedText)
         .filter((txt): txt is string => Boolean(txt?.trim()))
         .join('\n');
 
       const tabSuffix = [
-        ...attachedTabs.map((tab) => `@tab ${tab.title}`),
-        ...uploadedFiles.map((file) => file.name),
+        ...activeTabs.map((tab) => `@tab ${tab.title}`),
+        ...activeFiles.map((file) => file.name),
       ].join(' · ');
       const contextSuffix = tabSuffix ? `\n${tabSuffix}` : '';
       const visibleUserText =
-        (text ||
-          (uploadedFiles.length
-            ? uploadedFiles.map((file) => file.name).join(', ')
-            : attachedTabs.length
-              ? t(lang, 'agent.useAttachedTab')
-              : t(lang, 'agent.lookAtScreenshot'))) + contextSuffix;
+        (options?.visibleText ??
+          (text ||
+            (activeFiles.length
+              ? activeFiles.map((file) => file.name).join(', ')
+              : activeTabs.length
+                ? t(lang, 'agent.useAttachedTab')
+                : t(lang, 'agent.lookAtScreenshot')))) + contextSuffix;
 
       const promptBase =
-        text ||
-        (uploadedFiles.length
-          ? 'Inspect the attached file(s) and respond.'
-          : attachedTabs.length
-            ? 'Use the attached reference tab context.'
-            : 'Inspect this screenshot and respond.');
+        options?.promptText ??
+        (text ||
+          (activeFiles.length
+            ? 'Inspect the attached file(s) and respond.'
+            : activeTabs.length
+              ? 'Use the attached reference tab context.'
+              : 'Inspect this screenshot and respond.'));
       const promptWithSnap = snappedContext
         ? `${promptBase}\n\nSelected element text:\n${snappedContext}`
         : promptBase;
-      const filesBlock = uploadedFiles
+      const filesBlock = activeFiles
         .map((file) => `Attached file (${file.name}):\n${file.content}`)
         .join('\n\n');
       const promptWithFiles = filesBlock ? `${promptWithSnap}\n\n${filesBlock}` : promptWithSnap;
-      const promptWithTabs = withAttachedTabs(promptWithFiles, attachedTabs);
-      const needPageTextForChromeAi = settings.provider === 'chrome-ai';
+      const promptWithTabs = withAttachedTabs(promptWithFiles, activeTabs);
+      const needPageTextForChromeAi = settings.provider === 'chrome-ai' && !options?.skipAutofill;
       const promptText = withFieldSnapshot(
         promptWithTabs,
         includeAutofill || needPageTextForChromeAi ? activeSnapshot : null,
@@ -979,11 +1065,15 @@ export function AgentTab({
       ];
 
       appendEntries({ role: 'user', text: visibleUserText, modelText: visibleUserText });
-      setDraft('');
-      setAttachedTabs([]);
-      setUploadedFiles([]);
+      if (useComposerExtras) {
+        setDraft('');
+        setAttachedTabs([]);
+        setUploadedFiles([]);
+        clearShots();
+      } else if (options?.overrideShots) {
+        for (const shotItem of options.overrideShots) removeShot(shotItem.id);
+      }
       setAgentError(null);
-      clearShots();
       lastMarksSig.current = '';
 
       preloadMarkdown();
@@ -1072,13 +1162,16 @@ export function AgentTab({
       appendEntries,
       patchEntryModelText,
       clearShots,
+      removeShot,
       startRun,
       pushMarksIfChanged,
       previewPlan,
       presentPlan,
       clearLive,
+      lang,
     ],
   );
+  sendSolveFollowUpRef.current = sendSolveFollowUp;
 
   const handleAutofillAction = useCallback(
     (scope: AutofillScope) => {
@@ -1090,6 +1183,95 @@ export function AgentTab({
     },
     [activeAutofillScope, autofill.plan, autofill.busy, applyAutofill, runSolveTask],
   );
+
+  const handleSummarizePage = useCallback(async () => {
+    setToolsOpen(false);
+    if (isAnyRunning || summarizing) return;
+    setAgentError(null);
+    setSummarizing(true);
+    try {
+      const snap = await fetchLiveSnapshot('page');
+      const pageText = snap?.pageText?.trim() ?? '';
+      if (!pageText) {
+        setAgentError(t(lang, 'agent.summarizeEmpty'));
+        return;
+      }
+      const onDevice = await tryChromeSummarizer(pageText, {
+        type: 'key-points',
+        format: 'markdown',
+        length: 'medium',
+        context: snap?.title ? `Page: ${snap.title}` : undefined,
+      });
+      if (onDevice) {
+        const userLabel = t(lang, 'agent.summarizeAction');
+        appendEntries(
+          { role: 'user', text: userLabel, modelText: userLabel },
+          { role: 'assistant', text: onDevice, modelText: onDevice },
+        );
+        setAnswer(onDevice);
+        return;
+      }
+      const targetLanguage =
+        settings.replyLanguage !== 'auto'
+          ? settings.replyLanguage
+          : (UI_LANGUAGES.find((entry) => entry.id === lang)?.label ?? lang);
+      await sendSolveFollowUpRef.current(undefined, {
+        skipAutofill: true,
+        preserveComposer: true,
+        visibleText: t(lang, 'agent.summarizeAction'),
+        promptText: `Summarize this page into concise key points in ${targetLanguage}. Stick strictly to facts present in the text.\n\nTitle: ${snap?.title ?? ''}\nURL: ${snap?.url ?? ''}\n\n${pageText.slice(0, 14_000)}`,
+      });
+    } finally {
+      setSummarizing(false);
+    }
+  }, [appendEntries, isAnyRunning, lang, settings.replyLanguage, summarizing]);
+
+  const handleRewriteDraft = useCallback(async () => {
+    setToolsOpen(false);
+    const raw = draft.trim();
+    if (!raw || isAnyRunning || rewriting) return;
+    setAgentError(null);
+    setRewriting(true);
+    const controller = new AbortController();
+    proxyControllersRef.current.add(controller);
+    try {
+      const onDevice = await tryChromeRewriter(
+        raw,
+        'Improve clarity, grammar, and conciseness while keeping the same meaning and language.',
+        controller.signal,
+      );
+      if (onDevice && !controller.signal.aborted) {
+        setDraft(onDevice);
+        return;
+      }
+      let out = '';
+      let errMsg = '';
+      for await (const event of runStream({
+        provider: settings.provider,
+        model: fastModelFor(settings.models, settings.fastModels, settings.provider),
+        apiKey: keys[settings.provider],
+        baseUrl: settings.provider === 'custom' ? settings.customBaseUrl : undefined,
+        system:
+          'Rewrite the user text for clarity, grammar, and conciseness. Keep the same language and meaning. Return only the rewritten text with no quotes or extra commentary.',
+        turns: [{ role: 'user', parts: [textPart(raw)] }],
+        effort: 'low',
+        maxTokens: 1024,
+        signal: controller.signal,
+      })) {
+        if (event.type === 'text') out += event.text;
+        else if (event.type === 'error') errMsg = event.message;
+      }
+      const cleaned = out.trim();
+      if (controller.signal.aborted) return;
+      if (cleaned) setDraft(cleaned);
+      else setAgentError(errMsg || t(lang, 'agent.rewriteFailed'));
+    } catch {
+      if (!controller.signal.aborted) setAgentError(t(lang, 'agent.rewriteFailed'));
+    } finally {
+      proxyControllersRef.current.delete(controller);
+      if (!controller.signal.aborted) setRewriting(false);
+    }
+  }, [draft, isAnyRunning, keys, lang, rewriting, settings]);
 
   // -------------------------------------------------------------------------
   // Autonomous Browser Agent actions
@@ -1809,6 +1991,38 @@ export function AgentTab({
                   disabled={isAnyRunning}
                   uiLanguage={lang}
                 />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-action="agent-summarize"
+                  aria-label={t(lang, 'solve.summarize')}
+                  title={t(lang, 'solve.summarizeTitle')}
+                  disabled={isAnyRunning || summarizing}
+                  onClick={() => void handleSummarizePage()}
+                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent px-2 text-left text-xs text-foreground transition-colors duration-[120ms] hover:bg-elevated-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-45"
+                >
+                  <span className="inline-flex shrink-0 text-muted">
+                    {summarizing ? <Spinner /> : <IconList size={14} />}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{t(lang, 'solve.summarize')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-action="agent-rewrite"
+                  aria-label={t(lang, 'solve.rewriteDraft')}
+                  title={t(lang, 'solve.rewriteDraftTitle')}
+                  disabled={isAnyRunning || rewriting || !draft.trim()}
+                  onClick={() => void handleRewriteDraft()}
+                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent px-2 text-left text-xs text-foreground transition-colors duration-[120ms] hover:bg-elevated-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-45"
+                >
+                  <span className="inline-flex shrink-0 text-muted">
+                    {rewriting ? <Spinner /> : <IconEdit size={14} />}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate">{t(lang, 'solve.rewriteDraft')}</span>
+                </button>
 
                 <button
                   type="button"

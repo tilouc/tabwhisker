@@ -28,6 +28,16 @@ import type { Request } from './types';
 /** the shortcuts and toolbar actions the ui reacts to. */
 export type UiCommand = 'capture' | 'autofill' | 'autofill-page' | 'circle';
 
+export const CIRCLE_ACTIONS = ['ask', 'csv', 'translate'] as const;
+export type CircleAction = (typeof CIRCLE_ACTIONS)[number];
+
+export function isCircleAction(value: unknown): value is CircleAction {
+  return (
+    typeof value === 'string' &&
+    (CIRCLE_ACTIONS as readonly string[]).includes(value)
+  );
+}
+
 export interface CircleRect {
   x: number;
   y: number;
@@ -190,7 +200,13 @@ export type RuntimeMessage =
   | { type: 'autofill-applied'; result: AutofillResult; remainingPlan: AutofillPlan | null }
   | { type: 'suggestions-dismissed' }
   | { type: 'guidance-state'; count: number }
-  | { type: 'circle-selected'; rect: CircleRect; snappedText?: string }
+  | {
+      type: 'circle-selected';
+      rect: CircleRect;
+      snappedText?: string;
+      action?: CircleAction;
+      csvText?: string;
+    }
   | { type: 'circle-cancelled'; reason?: string }
   | { type: 'shortcut-triggered'; action: TriggeredShortcutAction }
   | { type: 'remote-suggestion-key'; action: 'accept' | 'dismiss' }
@@ -269,6 +285,8 @@ export type RuntimeMessage =
       dataUrl: string;
       rect: CircleRect;
       snappedText?: string;
+      action?: CircleAction;
+      csvText?: string;
       snapshot?: DomSnapshot | null;
     }
   | { type: 'ui-poke' };
