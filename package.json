@@ -2,7 +2,7 @@
   "name": "tabwhisker",
   "version": "0.1.0",
   "private": true,
-  "description": "reads the page you're on, answers, fills forms, and handles multi-step tasks for you. asks before anything risky.",
+  "description": "a quiet floating copilot that reads the page, answers, and fills it in.",
   "license": "MIT",
   "type": "module",
   "scripts": {

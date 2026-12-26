@@ -4,7 +4,6 @@ import { buildBody as buildGoogleBody, readChunk as readGoogleChunk, toContents 
 import { buildBody as buildOpenaiBody, readChunk as readOpenaiChunk, toChatMessages } from '~/llm/openai';
 import { createSseParser, describeHttpError } from '~/llm/sse';
 import { AUTOFILL_RESPONSE_SCHEMA } from '~/shared/autofill';
-import { AGENT_TURN_JSON_SCHEMA } from '~/shared/agent-loop-core';
 import { matchesAny, matchKnown } from '~/shared/match';
 import { imagePart, textPart, type Request, type Turn } from '~/shared/types';
 
@@ -381,12 +380,42 @@ describe('anthropic structured output schema normalization', () => {
     expect(schema.properties.items.items.additionalProperties).toBe(false);
   });
 
-  it('produces valid closed schema for AGENT_TURN_JSON_SCHEMA on claude-sonnet-4-6', () => {
+  it('produces a valid closed schema across nested objects on claude-sonnet-4-6', () => {
+    const turnSchema = {
+      name: 'provider_turn_test',
+      schema: {
+        type: 'object',
+        required: ['thought', 'tool', 'meta'],
+        properties: {
+          thought: { type: 'string' },
+          tool: { type: 'string', enum: ['answer', 'fill'] },
+          meta: {
+            type: 'object',
+            required: ['argsJson', 'tags'],
+            properties: {
+              argsJson: { type: 'string' },
+              tags: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  required: ['key', 'value'],
+                  properties: {
+                    key: { type: 'string' },
+                    value: { type: 'string' },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+
     const params = buildParams(
       request({
         model: 'claude-sonnet-4-6',
         effort: 'low',
-        jsonSchema: AGENT_TURN_JSON_SCHEMA,
+        jsonSchema: turnSchema,
       }),
     );
 
@@ -401,6 +430,16 @@ describe('anthropic structured output schema normalization', () => {
 
     expect((format.schema as { additionalProperties?: boolean }).additionalProperties).toBe(false);
     expect(missingAdditionalProps(format.schema)).toBe(false);
+
+    const googleBody = buildGoogleBody(
+      request({
+        provider: 'google',
+        model: 'gemini-4-hydrogen',
+        jsonSchema: turnSchema,
+      }),
+    );
+    const genCfg = googleBody.generationConfig as { responseSchema?: Record<string, unknown> };
+    expect(JSON.stringify(genCfg.responseSchema)).not.toContain('additionalProperties');
   });
 });
 

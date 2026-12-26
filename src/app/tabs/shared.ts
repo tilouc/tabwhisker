@@ -1,10 +1,15 @@
-// Shared helpers used across the Agent and Chat tabs so panel utilities
+// Shared helpers used by the Chat tab and unit tests so panel utilities
 // stay defined once instead of copy-pasted across large components.
 
 import type { Shot } from '~/app/state/shots';
+import { chatPrompt, withAttachedTabs, withFieldSnapshot } from '~/llm/prompts';
 import type { AutofillScope, DomSnapshot } from '~/shared/autofill';
-import type { RuntimeMessage, SnapshotReply } from '~/shared/protocol';
+import { t, type UiLanguage } from '~/shared/i18n';
+import type { RuntimeMessage, SnapshotReply, TabContext } from '~/shared/protocol';
+import { activeProfileText, type Settings } from '~/shared/settings';
+import { evaluatePageSafety } from '~/shared/site-guard';
 import type { PersistedQueuedShot } from '~/shared/tab-session';
+import { textPart, type Part, type Turn } from '~/shared/types';
 
 export function toPersistedShots(items: Shot[]): PersistedQueuedShot[] {
   return items.map((s) => ({
@@ -50,4 +55,190 @@ export function triggerDownload(filename: string, content: string, mimeType: str
   a.download = filename;
   a.click();
   window.setTimeout(() => URL.revokeObjectURL(url), 1200);
+}
+
+export interface ChatFollowUpEntry {
+  role: 'user' | 'assistant';
+  text: string;
+  modelText?: string;
+}
+
+export interface ChatUploadedFile {
+  name: string;
+  content: string;
+}
+
+export interface ChatFollowUpOptions {
+  overrideShots?: Shot[];
+  visibleText?: string;
+  promptText?: string;
+  skipAutofill?: boolean;
+  preserveComposer?: boolean;
+}
+
+export interface PreparedChatFollowUp {
+  visibleUserText: string;
+  system: string;
+  turns: Turn[];
+  activeSnapshot: DomSnapshot | null;
+  includeAutofill: boolean;
+  includeSpatial: boolean;
+  isFullPage: boolean;
+}
+
+/**
+ * Builds the system prompt, turns, and safety-gated page context for a chat
+ * question or follow-up. Always includes visible page text when the page is
+ * allowed — even on plain articles with no form fields and on cloud providers.
+ */
+export async function prepareChatFollowUp(input: {
+  text: string;
+  activeShots: Shot[];
+  activeTabs: TabContext[];
+  activeFiles: ChatUploadedFile[];
+  priorEntries: ChatFollowUpEntry[];
+  shotParts: (shots: Shot[], options?: { useSom?: boolean }) => Part[];
+  mode: 'solve' | 'autofill' | 'debug' | 'extract';
+  activeAutofillScope: AutofillScope;
+  settings: Pick<
+    Settings,
+    | 'autofillDefaultScope'
+    | 'autofillMode'
+    | 'blockedDomains'
+    | 'replyLanguage'
+    | 'codeLanguage'
+    | 'autofillProfile'
+    | 'profiles'
+    | 'activeProfileId'
+  >;
+  latestSnapshot: () => DomSnapshot | null;
+  fetchSnapshot: (scope: AutofillScope) => Promise<DomSnapshot | null>;
+  lang: UiLanguage;
+  options?: ChatFollowUpOptions;
+}): Promise<PreparedChatFollowUp> {
+  const {
+    text,
+    activeShots,
+    activeTabs,
+    activeFiles,
+    priorEntries,
+    shotParts,
+    mode,
+    activeAutofillScope,
+    settings,
+    latestSnapshot,
+    fetchSnapshot,
+    lang,
+    options,
+  } = input;
+
+  const scope: AutofillScope =
+    mode === 'autofill' ? activeAutofillScope : settings.autofillDefaultScope;
+  const isFullPage = scope === 'page';
+
+  let activeSnapshot: DomSnapshot | null = null;
+  if (!options?.skipAutofill) {
+    activeSnapshot = latestSnapshot() ?? (await fetchSnapshot(scope));
+    if (activeSnapshot) {
+      const safety = evaluatePageSafety({
+        url: activeSnapshot.url,
+        title: activeSnapshot.title,
+        pageText: activeSnapshot.pageText,
+        fields: activeSnapshot.fields,
+        hasCaptchaFrame: activeSnapshot.hasCaptchaFrame,
+        hasPasswordOnlyForm: activeSnapshot.hasPasswordOnlyForm,
+        blockedDomains: settings.blockedDomains,
+      });
+      if (!safety.allowed || !safety.allowCapture) {
+        activeSnapshot = null;
+      }
+    }
+  }
+
+  const allowAutofillFields =
+    !options?.skipAutofill && (mode === 'autofill' || settings.autofillMode !== 'off');
+  const includeAutofill = Boolean(activeSnapshot?.fields.length) && allowAutofillFields;
+  const includeSpatial = !options?.skipAutofill && activeShots.some((s) => !s.cropped);
+  const snappedContext = activeShots
+    .map((s) => s.snappedText)
+    .filter((txt): txt is string => Boolean(txt?.trim()))
+    .join('\n');
+
+  const tabSuffix = [
+    ...activeTabs.map((tab) => `@tab ${tab.title}`),
+    ...activeFiles.map((file) => file.name),
+  ].join(' · ');
+  const contextSuffix = tabSuffix ? `\n${tabSuffix}` : '';
+  const visibleUserText =
+    (options?.visibleText ??
+      (text ||
+        (activeFiles.length
+          ? activeFiles.map((file) => file.name).join(', ')
+          : activeTabs.length
+            ? t(lang, 'agent.useAttachedTab')
+            : t(lang, 'agent.lookAtScreenshot')))) + contextSuffix;
+
+  const promptBase =
+    options?.promptText ??
+    (text ||
+      (activeFiles.length
+        ? 'Inspect the attached file(s) and respond.'
+        : activeTabs.length
+          ? 'Use the attached reference tab context.'
+          : 'Inspect this screenshot and respond.'));
+  const promptWithSnap = snappedContext
+    ? `${promptBase}\n\nSelected element text:\n${snappedContext}`
+    : promptBase;
+  const filesBlock = activeFiles
+    .map((file) => `Attached file (${file.name}):\n${file.content}`)
+    .join('\n\n');
+  const promptWithFiles = filesBlock ? `${promptWithSnap}\n\n${filesBlock}` : promptWithSnap;
+  const promptWithTabs = withAttachedTabs(promptWithFiles, activeTabs);
+
+  const profile = includeAutofill ? activeProfileText(settings, activeSnapshot?.url) : '';
+  const snapshotForPrompt = activeSnapshot
+    ? includeAutofill
+      ? activeSnapshot
+      : { ...activeSnapshot, fields: [] }
+    : null;
+  const promptText = withFieldSnapshot(
+    promptWithTabs,
+    !options?.skipAutofill ? snapshotForPrompt : null,
+    {
+      includePageText: !options?.skipAutofill,
+      profile,
+    },
+  );
+
+  const turns: Turn[] = [
+    ...priorEntries.map((entry) => ({
+      role: entry.role,
+      parts: [textPart(entry.modelText ?? entry.text)],
+    })),
+    {
+      role: 'user' as const,
+      parts: [
+        ...shotParts(activeShots, { useSom: includeAutofill && !isFullPage }),
+        textPart(promptText),
+      ],
+    },
+  ];
+
+  const system = chatPrompt({
+    replyLanguage: settings.replyLanguage,
+    codeLanguage: settings.codeLanguage,
+    includeAutofill,
+    includeSpatial,
+    includeNextActions: false,
+  });
+
+  return {
+    visibleUserText,
+    system,
+    turns,
+    activeSnapshot,
+    includeAutofill,
+    includeSpatial,
+    isFullPage,
+  };
 }

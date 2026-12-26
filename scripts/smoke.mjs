@@ -199,13 +199,15 @@ try {
   const tabs = await frame.$$eval('[data-titlebar] [role="tab"]', (nodes) =>
     nodes.map((n) => n.dataset.tab || n.getAttribute('aria-label') || ''),
   );
-  check('two compact tabs in header (agent, settings)', tabs.length === 2 && tabs[0] === 'agent' && tabs[1] === 'settings', JSON.stringify(tabs));
+  check('two compact tabs in header (chat, settings)', tabs.length === 2 && tabs[0] === 'chat' && tabs[1] === 'settings', JSON.stringify(tabs));
 
   const coreActions = await frame.$$eval(
     '[data-action="agent-capture"], [data-action="agent-circle"], [data-action="agent-autofill"]',
     (nodes) => nodes.map((n) => n.dataset.action),
   );
   check('three core actions always visible in composer', coreActions.length === 3, JSON.stringify(coreActions));
+  const hasMic = Boolean(await frame.$('[data-action="agent-mic"]'));
+  check('mic button is removed', !hasMic);
 
   say(`  screenshot (empty dark): ${await shot('01-empty-dark')}`);
 
@@ -219,7 +221,10 @@ try {
   await frame.$eval('[data-action="agent-tools"]', (node) => node.click());
   await pause(250);
   const toolsVisible = Boolean(await frame.$('[data-agent-tools-tray][data-open="true"]'));
-  check('tools popover opens', toolsVisible);
+  const hasWebSearch = Boolean(await frame.$('[data-action="agent-web-search"]'));
+  const hasSummarize = Boolean(await frame.$('[data-action="agent-summarize"]'));
+  const hasRewrite = Boolean(await frame.$('[data-action="agent-rewrite"]'));
+  check('tools popover opens without web search and keeps summarize/rewrite', toolsVisible && !hasWebSearch && hasSummarize && hasRewrite);
   say(`  screenshot (tools dark): ${await shot('03-tools-dark')}`);
   await frame.$eval('[data-action="agent-tools"]', (node) => node.click());
   await pause(200);
@@ -227,7 +232,7 @@ try {
   // ------------------------------------------- seeded conversation (dark & light)
   say('\nseeded conversation & code highlight');
   const seededSession = {
-    tab: 'agent',
+    tab: 'chat',
     solve: {
       entries: [
         { id: 1, role: 'user', text: 'summarize the train schedule in typescript' },
@@ -285,71 +290,8 @@ try {
   // switch back to dark mode
   await frame.$eval('[data-theme-toggle]', (node) => node.click());
   await pause(300);
-
-  // ------------------------------------------- running agent & confirmation card
-  say('\nrunning agent & confirmation card');
-  await page.evaluate(() => {
-    const snap = {
-      runId: 'smoke-run-1',
-      tabId: 1,
-      status: 'running',
-      mode: 'ask',
-      turn: 3,
-      maxTurns: 25,
-      providerLabel: 'chrome ai (gemini nano)',
-      model: 'gemini-nano',
-      activeUrl: location.href,
-      activeTitle: document.title,
-      scopedTabIds: [1],
-      messages: [
-        { id: 'u1', role: 'user', text: 'fill and submit the arrival form', at: Date.now() - 2000 },
-        {
-          id: 'a1',
-          role: 'assistant',
-          text: 'filled `Working` and `Duration unit`. ready to submit.',
-          at: Date.now() - 1000,
-        },
-      ],
-      steps: [],
-      pendingPrompt: {
-        kind: 'write-confirm',
-        id: 'confirm-1',
-        tabId: 1,
-        category: 'form',
-        action: 'click',
-        target: 'submit arrival answer',
-        site: '127.0.0.1',
-        reason: 'submits form values to the page.',
-        canRemember: true,
-      },
-      steeringQueue: [],
-      queuedMessages: [],
-      compactionCount: 0,
-      updatedAt: Date.now(),
-    };
-    return window.__harnessDeliver({ type: 'agent-update', tabId: 1, snapshot: snap });
-  });
-  await pause(250);
-  const hasRunning = Boolean(await frame.$('[data-agent-status="running"]'));
-  const hasConfirm = Boolean(await frame.$('[data-agent-prompt="write-confirm"]'));
-  check('running agent renders inline status and write-confirm card', hasRunning && hasConfirm);
-  await frame.evaluate(() => {
-    const card = document.querySelector('[data-agent-prompt="write-confirm"]');
-    card?.scrollIntoView({ block: 'end' });
-  });
-  await pause(150);
-  say(`  screenshot (running confirm dark): ${await shot('06-running-confirm-dark')}`);
-
-  await frame.$eval('[data-theme-toggle]', (node) => node.click());
-  await pause(300);
-  say(`  screenshot (running confirm light): ${await shot('07-running-confirm-light')}`);
-
-  await frame.$eval('[data-theme-toggle]', (node) => node.click());
-  await pause(250);
-  await page.evaluate(() =>
-    window.__harnessDeliver({ type: 'agent-update', tabId: 1, snapshot: null }),
-  );
-  await pause(150);
+  const hasClearButton = Boolean(await frame.$('[data-agent-clear]'));
+  check('clear (trash) button is kept for chat threads', hasClearButton);
 
   // ------------------------------------------------------------- settings
   say('\nsettings');
@@ -375,6 +317,39 @@ try {
     await pause(200);
   };
 
+  await clickTab('settings');
+  const hasAgentSettings = Boolean(await frame.$('[data-settings-section="agent"]'));
+  check('agent settings section is removed', !hasAgentSettings);
+
+  // right-click quote ("ask tabwhisker about…") switches to chat and populates composer
+  await page.evaluate(
+    (quoteUrl) => {
+      localStorage.setItem(
+        'session:pending-work',
+        JSON.stringify({
+          commands: [],
+          quote: {
+            text: '180 km at an average speed of 72 km/h',
+            pageTitle: 'mock interactive page',
+            pageUrl: quoteUrl,
+          },
+        }),
+      );
+      return window.__harnessDeliver({ type: 'ui-poke' });
+    },
+    `${origin}/quiz`,
+  );
+  await pause(350);
+  const chatSelectedAfterQuote = await frame.$eval(
+    '[data-tab="chat"]',
+    (node) => node.getAttribute('aria-selected') === 'true',
+  );
+  const quotedDraft = await frame.$eval('[data-agent-input]', (node) => node.value);
+  check(
+    'right-click quote opens chat tab with the quoted selection',
+    chatSelectedAfterQuote && quotedDraft.includes('> 180 km at an average speed of 72 km/h'),
+    JSON.stringify({ chatSelectedAfterQuote, quotedDraft }),
+  );
   await clickTab('settings');
   const modelField = '[data-model-input]';
   const defaultModel = await frame.$eval(modelField, (node) => node.value);
@@ -491,7 +466,7 @@ try {
 
   // --------------------------------------------------------------- capture
   say('\nscreenshots');
-  await clickTab('agent');
+  await clickTab('chat');
   await page.setViewport({ width: 1900, height: 1000 });
   await pause(350);
   await frame.$eval('[data-action="agent-capture"]', (node) => node.click());
@@ -756,7 +731,7 @@ try {
   );
 
   // ------------------------------------------------------- composer
-  say('\nagent composer');
+  say('\nchat composer');
   const rendered = await frame.evaluate(async (text) => {
     const area = document.querySelector('[data-agent-input]');
     const setter = Object.getOwnPropertyDescriptor(
@@ -767,7 +742,7 @@ try {
     area.dispatchEvent(new Event('input', { bubbles: true }));
     return area.value.length;
   }, 'what is the arrival time?');
-  check('the agent composer accepts input', rendered > 0);
+  check('the chat composer accepts input', rendered > 0);
 
   // ------------------------------------------------------- move and resize
   say('\nmoving and resizing');
@@ -844,7 +819,7 @@ try {
     node.dispatchEvent(new Event('change', { bubbles: true }));
   });
   await pause(300);
-  await clickTab('agent');
+  await clickTab('chat');
 
   // ----------------------------------------------------------------- hiding
   say('\nhiding and coming back');

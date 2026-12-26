@@ -39,9 +39,9 @@
 
 - Default accent: `#d42675` (user-customizable via `ACCENT_PRESETS` or native picker). Ink (`#ffffff` or `#0b0b0e`) chosen by `readableInk()` to clear `>= 4.5:1`.
 - Appears in **at most 4 places on screen at once**:
-  1. Primary action button fill (`send`, `verify & save`, `apply`, `go ahead`)
+  1. Primary action button fill (`send`, `verify & save`, `apply`)
   2. Keyboard focus ring (`2px` accent ring, `2px` offset in `--tw-surface`)
-  3. Active indicator (selected tab border/dot, page border, field focus outline)
+  3. Active indicator (selected tab border/dot, field focus outline)
   4. Inline hyperlinks
 - **No** accent-tinted panel backgrounds, **no** colored window borders, **no** colored window shadows.
 - Title bar uses `--tw-surface` with a bottom `1px` `--tw-border` hairline. Teal (`#024552`) stays strictly inside `icons/logo-mark.png`.
@@ -68,7 +68,7 @@
   - `--text-sm`: `13px` (`1.55` line-height) — thread messages (user & assistant body copy), wordmark (`font-medium`)
   - `--text-md`: `15px` (`1.4` line-height) — markdown h1
   - `--text-lg`: `18px` (`1.3` line-height) — empty-state title (`what do you need?`)
-- **Numerals:** `font-variant-numeric: tabular-nums` on every dynamic counter (opacity `%`, step progress, token counts, timers).
+- **Numerals:** `font-variant-numeric: tabular-nums` on every dynamic counter (opacity `%`, token counts, timers).
 
 ---
 
@@ -95,16 +95,15 @@
 
 ## 5. Component specs
 
-- **Window chrome (`40px` tall):** draggable surface header (`border-b border-header-border`). Left: open drag area, showing small neutral status chips (blocked site or clear marks) only when active. Right: `agent` / `settings` sliding icon switch (`28px` height), theme toggle (`28px`), close (`28px`).
+- **Window chrome (`40px` tall):** draggable surface header (`border-b border-header-border`). Left: open drag area, showing small neutral status chips (blocked site or clear marks) only when active. Right: `chat` / `settings` sliding icon switch (`28px` height), theme toggle (`28px`), close (`28px`).
 - **Buttons:** 3 variants only (`primary` accent fill, `secondary` elevated + border, `ghost` transparent/muted -> elevated on hover). Heights `28px` (`sm`) and `32px` (`md`); icon buttons square at `28×28` or `32×32`. Focus ring: `2px` accent, `2px` offset in `--tw-surface`.
-- **Composer:** single bordered container (`radius-md`, `10px` padding, focus-within `border-strong` + `ring-2 ring-accent/30`, zero inset shadow). Top: auto-sizing textarea (`13px`). Bottom row: left has `capture`, `select`, `fill` (`28×28` ghost icon buttons with shortcut tooltips) + `+` popover menu; right has `mic` (`28×28` ghost) + `send` (`32×32` primary).
+- **Composer:** single bordered container (`radius-md`, `10px` padding, focus-within `border-strong` + `ring-2 ring-accent/30`, zero inset shadow). Top: auto-sizing textarea (`13px`). Bottom row: left has `capture`, `select`, `fill` (`28×28` ghost icon buttons with shortcut tooltips) + `+` popover menu; right has `send` (`32×32` primary).
 - **Thread & markdown:** user turns right-aligned in `elevated` (`radius-md`, `max-w-[85%]`). Assistant replies sit directly on `--tw-surface` without an outer box or border; `13px/1.55` typography. Reasoning renders as a one-line ghost `<details>` above the answer with a rotating chevron. Ghost copy icon button shows on hover/focus per reply and stays visible on the latest reply. Code blocks use `elevated` surface, hairline border, `radius-md`, and a `28px` header bar with language tag + ghost copy button.
-- **Agent run status:** slim inline bottom row with `<Spinner />` + `step {turn} of {max}` in `11px` mono `tabular-nums` + ghost destructive `stop` button. Zero colored pills.
-- **Prompt cards (`write-confirm`, `handover`, `ask-input`):** neutral `elevated` surface, `1px` border, `2px` left status rule (`warning` for confirmation, `info` for handover), `13px` medium title, `12px` muted body, right-aligned `primary` + `ghost` actions.
+- **Run status:** slim inline bottom row with `<Spinner />` + `working…` in `11px` mono `tabular-nums` + ghost destructive `stop` button. Zero colored pills.
 - **Empty state:** centered slightly above midline (`pb-10`). `56px` cat mark on a white chip, `what do you need?` (`18px` display), and 3 full-width hover suggestion rows (icon, label, right-aligned kbd chip).
-- **Settings:** single scrollable column grouped like Linear / macOS settings with lowercase `12px` medium muted section headers and `divide-y` grouped rows (`12px` label left + `11px` subtle description, compact control right). Sliding segmented controls for `2–4` options (`ask first` / `auto`, `on` / `off`, `full page` / `visible fields`), native selects for provider + connected green dot / effort / language / reply language, inline masked API key row (`input` + `show` + `verify & save`), and a clean shortcuts table with flat `kbd` chips.
+- **Settings:** single scrollable column grouped like Linear / macOS settings with lowercase `12px` medium muted section headers and `divide-y` grouped rows (`12px` label left + `11px` subtle description, compact control right). Sliding segmented controls for `2–4` options (`on` / `off`, `full page` / `visible fields`), native selects for provider + connected green dot / effort / language / reply language, inline masked API key row (`input` + `show` + `verify & save`), and a clean shortcuts table with flat `kbd` chips.
 - **Kbd chips:** `11px` mono, `6px` radius, `elevated` background, `1px` border, zero 3D shadow.
-- **On-page layers (`overlay`, `page-border`, `guidance-layer`, `circle-select`):** theme-matched palette and radii matching the window. Autofill field highlight uses a `1.5px` accent outline + `3px` soft accent ring matching the target element's border radius. Agent page border is a steady `2px` accent line at `70%` opacity with no glow.
+- **On-page layers (`overlay`, `guidance-layer`, `circle-select`):** theme-matched palette and radii matching the window. Autofill field highlight uses a `1.5px` accent outline + `3px` soft accent ring matching the target element's border radius.
 
 ---
 

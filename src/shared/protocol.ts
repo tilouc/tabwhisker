@@ -7,13 +7,6 @@
 //     ui is an extension page, so the page it floats over can read neither.
 
 import type {
-  AgentDomReply,
-  AgentDomRequest,
-  AgentPromptAnswer,
-  AgentRunSnapshot,
-} from './agent-protocol';
-import type { AgentMode } from './agent-safety';
-import type {
   AutofillPlan,
   AutofillResult,
   AutofillScope,
@@ -217,19 +210,6 @@ export type RuntimeMessage =
   | { type: 'capture-tab'; includeSnapshot?: boolean; snapshotScope?: AutofillScope }
   | { type: 'close-window' }
   | { type: 'open-chrome-shortcuts' }
-  | { type: 'open-mic-permission' }
-  | { type: 'voice-start'; sessionId: string; lang: string }
-  | { type: 'voice-stop'; sessionId?: string }
-  | { type: 'offscreen-voice-start'; sessionId: string; lang: string }
-  | { type: 'offscreen-voice-stop'; sessionId?: string }
-  | {
-      type: 'voice-event';
-      sessionId: string;
-      event: 'start' | 'interim' | 'final' | 'error' | 'end';
-      text?: string;
-      errorCode?: string;
-    }
-  | { type: 'mic-permission-granted' }
   | { type: 'set-suggestions'; plan: AutofillPlan; style: SuggestionStyle; focusFirst?: boolean }
   | { type: 'update-suggestion-style'; style: SuggestionStyle }
   | { type: 'clear-suggestions' }
@@ -243,25 +223,12 @@ export type RuntimeMessage =
   | { type: 'read-tab-context'; tabId?: number }
   | { type: 'apply-autofill'; plan: AutofillPlan; useCdpFallback?: boolean }
   | { type: 'undo-autofill'; applyId?: string }
-  // ui -> service worker (autonomous browser agent)
-  | { type: 'agent-start'; prompt: string; mode?: AgentMode; context?: string }
-  | { type: 'agent-stop' }
-  | { type: 'agent-steer'; text: string }
-  | { type: 'agent-queue'; text: string }
-  | { type: 'agent-queue-remove'; id: string }
-  | { type: 'agent-queue-send-now'; id: string }
-  | { type: 'agent-answer'; answer: AgentPromptAnswer }
-  | { type: 'agent-compact' }
-  | { type: 'agent-clear' }
-  | { type: 'agent-state' }
   // service worker -> content script
   | { type: 'show-window' }
   | { type: 'hide-window' }
   | { type: 'toggle-window' }
   | { type: 'conceal-for-capture' }
   | { type: 'reveal-after-capture' }
-  | { type: 'set-page-border'; state: 'on' | 'hidden' | 'off'; label?: string; color?: string }
-  | { type: 'agent-dom'; request: AgentDomRequest }
   | { type: 'snapshot-page'; scope?: AutofillScope }
   | { type: 'read-page-context' }
   | { type: 'set-remote-suggestions'; active: boolean; style?: SuggestionStyle }
@@ -276,10 +243,8 @@ export type RuntimeMessage =
       enabled?: boolean;
     }
   // service worker -> ui
-  | { type: 'agent-update'; tabId: number; snapshot: AgentRunSnapshot }
-  | { type: 'agent-save-file'; tabId: number; filename: string; mimeType: string; content: string }
-  | { type: 'agent-llm-proxy'; tabId: number; request: Omit<Request, 'signal'> }
-  | { type: 'agent-llm-proxy-abort'; tabId: number }
+  | { type: 'chrome-ai-proxy'; tabId: number; request: Omit<Request, 'signal'> }
+  | { type: 'chrome-ai-proxy-abort'; tabId: number }
   | {
       type: 'circle-captured';
       dataUrl: string;
@@ -291,13 +256,9 @@ export type RuntimeMessage =
     }
   | { type: 'ui-poke' };
 
-export type AgentStateReply =
-  | { ok: true; snapshot: AgentRunSnapshot | null }
-  | { ok: false; error: string };
-export type AgentLlmProxyReply =
+export type ChromeAiProxyReply =
   | { ok: true; text: string }
   | { ok: false; error: string };
-export type { AgentDomReply };
 
 export type CaptureReply =
   | { ok: true; dataUrl: string; snapshot?: DomSnapshot | null }
@@ -311,14 +272,7 @@ export type TabContextReply = { ok: true; tab: TabContext } | { ok: false; error
 export type PageContextReply =
   | { ok: true; text: string; title: string; url: string }
   | { ok: false; error: string };
-export type AckReply = { ok: boolean; error?: string; fallbackLocal?: boolean };
-export type VoiceStartReply = {
-  ok: boolean;
-  error?: string;
-  errorCode?: string;
-  permState?: string;
-  fallbackLocal?: boolean;
-};
+export type AckReply = { ok: boolean; error?: string };
 export type { AutofillResult, UndoResult };
 
 export const LAST_AUTOFILL_CONTEXT_KEY = 'last-autofill-context';

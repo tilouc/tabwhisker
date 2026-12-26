@@ -13,7 +13,7 @@ import type { Price } from './pricing';
 import type { TabContext } from './protocol';
 import type { Part, Turn, Usage } from './types';
 
-export type PanelTabId = 'agent' | 'chat' | 'settings';
+export type PanelTabId = 'chat' | 'settings';
 export type SolveMode = 'solve' | 'autofill' | 'debug' | 'extract';
 
 export interface PersistedSolveEntry {
@@ -126,7 +126,7 @@ export function emptyChatSession(): ChatSessionState {
 
 export function emptyTabSession(): TabSessionState {
   return {
-    tab: 'agent',
+    tab: 'chat',
     solve: emptySolveSession(),
     chat: emptyChatSession(),
     updatedAt: 0,
@@ -140,8 +140,8 @@ export function tabSessionStorageKey(tabId: number | null | undefined): string {
   return `${TAB_SESSION_PREFIX}standalone`;
 }
 
-function isPanelTabId(value: unknown): value is PanelTabId {
-  return value === 'agent' || value === 'chat' || value === 'settings';
+function coercePanelTabId(value: unknown): PanelTabId {
+  return value === 'settings' ? 'settings' : 'chat';
 }
 
 function isSolveMode(value: unknown): value is SolveMode {
@@ -384,7 +384,7 @@ export function coerceTabSession(raw: unknown): TabSessionState {
   };
 
   return {
-    tab: isPanelTabId(input.tab) ? input.tab : 'agent',
+    tab: coercePanelTabId(input.tab),
     solve,
     chat,
     updatedAt:

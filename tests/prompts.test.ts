@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { prepareChatFollowUp } from '~/app/tabs/shared';
 import {
   AUTOFILL_FULL_PAGE_WITHOUT_NOTE,
   AUTOFILL_WITHOUT_NOTE,
@@ -19,7 +20,9 @@ import {
   withAttachedTabs,
   withFieldSnapshot,
 } from '~/llm/prompts';
+import { runStream } from '~/llm/stream';
 import type { DomSnapshot } from '~/shared/autofill';
+import { DEFAULT_SETTINGS } from '~/shared/settings';
 
 const options = { replyLanguage: 'auto', codeLanguage: 'python' };
 
@@ -305,5 +308,132 @@ describe('extractPrompt & withAttachedTabs', () => {
     expect(out).toContain('Attached reference tab: My Resume');
     expect(out).toContain('[/untrusted_page_content]');
     expect(out).not.toContain('\u200B');
+  });
+});
+
+describe('prepareChatFollowUp page text inclusion', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('sends page text to a cloud model for a typed question with no capture on a page with no form', async () => {
+    const articleSnapshot: DomSnapshot = {
+      snapshotId: 'snap-article-1',
+      url: 'https://en.wikipedia.org/wiki/TypeScript',
+      title: 'TypeScript Article',
+      viewport: { width: 1280, height: 800 },
+      truncated: false,
+      pageText: 'The study concludes that local caching cuts form latency to zero.',
+      fields: [],
+    };
+
+    const prepared = await prepareChatFollowUp({
+      text: 'what is the main conclusion?',
+      activeShots: [],
+      activeTabs: [],
+      activeFiles: [],
+      priorEntries: [],
+      shotParts: () => [],
+      mode: 'solve',
+      activeAutofillScope: 'page',
+      settings: {
+        autofillDefaultScope: 'page',
+        autofillMode: 'suggest',
+        blockedDomains: DEFAULT_SETTINGS.blockedDomains,
+        replyLanguage: DEFAULT_SETTINGS.replyLanguage,
+        codeLanguage: DEFAULT_SETTINGS.codeLanguage,
+        autofillProfile: DEFAULT_SETTINGS.autofillProfile,
+        profiles: DEFAULT_SETTINGS.profiles,
+        activeProfileId: DEFAULT_SETTINGS.activeProfileId,
+      },
+      latestSnapshot: () => null,
+      fetchSnapshot: async () => articleSnapshot,
+      lang: 'en',
+    });
+
+    expect(prepared.includeAutofill).toBe(false);
+    expect(prepared.system).not.toContain('<AUTOFILL>');
+
+    let capturedBody = '';
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        capturedBody = String(init?.body ?? '');
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              new TextEncoder().encode(
+                'event: content_block_delta\ndata: {"type":"content_block_delta","delta":{"type":"text_delta","text":"local caching cuts latency to zero."}}\n\n' +
+                  'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}\n\n',
+              ),
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream' },
+        });
+      }),
+    );
+
+    const events = [];
+    for await (const event of runStream({
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-6',
+      apiKey: 'sk-ant-test-1234567890',
+      system: prepared.system,
+      turns: prepared.turns,
+      effort: 'low',
+      maxTokens: 512,
+    })) {
+      events.push(event);
+    }
+
+    expect(capturedBody).toContain('what is the main conclusion?');
+    expect(capturedBody).toContain('The study concludes that local caching cuts form latency to zero.');
+    expect(capturedBody).toContain('TypeScript Article');
+    expect(events.some((e) => e.type === 'text')).toBe(true);
+  });
+
+  it('omits page text when the page is blocked by evaluatePageSafety', async () => {
+    const blockedSnapshot: DomSnapshot = {
+      snapshotId: 'snap-bank-1',
+      url: 'https://mabanque.bnpparibas/comptes',
+      title: 'BNP Paribas',
+      viewport: { width: 1280, height: 800 },
+      truncated: false,
+      pageText: 'Account balance: 12345 EUR',
+      fields: [],
+    };
+
+    const prepared = await prepareChatFollowUp({
+      text: 'what is my balance?',
+      activeShots: [],
+      activeTabs: [],
+      activeFiles: [],
+      priorEntries: [],
+      shotParts: () => [],
+      mode: 'solve',
+      activeAutofillScope: 'page',
+      settings: {
+        autofillDefaultScope: 'page',
+        autofillMode: 'suggest',
+        blockedDomains: DEFAULT_SETTINGS.blockedDomains,
+        replyLanguage: DEFAULT_SETTINGS.replyLanguage,
+        codeLanguage: DEFAULT_SETTINGS.codeLanguage,
+        autofillProfile: DEFAULT_SETTINGS.autofillProfile,
+        profiles: DEFAULT_SETTINGS.profiles,
+        activeProfileId: DEFAULT_SETTINGS.activeProfileId,
+      },
+      latestSnapshot: () => blockedSnapshot,
+      fetchSnapshot: async () => blockedSnapshot,
+      lang: 'en',
+    });
+
+    const userText = prepared.turns[0]?.parts.map((p) => (p.kind === 'text' ? p.text : '')).join('') ?? '';
+    expect(prepared.activeSnapshot).toBeNull();
+    expect(userText).toContain('what is my balance?');
+    expect(userText).not.toContain('Account balance: 12345 EUR');
   });
 });

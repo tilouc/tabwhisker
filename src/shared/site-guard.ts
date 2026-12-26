@@ -103,6 +103,110 @@ export function normalizeBlockedDomain(raw: string): string | null {
   return host;
 }
 
+function parseIpv4Part(part: string): number | null {
+  if (!part) return null;
+  if (/^0x[0-9a-f]+$/i.test(part)) return Number.parseInt(part.slice(2), 16);
+  if (/^0[0-7]+$/.test(part) && part.length > 1) return Number.parseInt(part.slice(1), 8);
+  if (/^\d+$/.test(part)) return Number.parseInt(part, 10);
+  return null;
+}
+
+function tryCanonicalizeIpv4(host: string): string | null {
+  const parts = host.split('.');
+  if (parts.length < 1 || parts.length > 4) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    const val = parseIpv4Part(part);
+    if (val === null || !Number.isFinite(val) || val < 0) return null;
+    nums.push(val);
+  }
+  let addr: number;
+  if (nums.length === 1) {
+    if (nums[0]! > 0xffffffff) return null;
+    addr = nums[0]!;
+  } else if (nums.length === 2) {
+    if (nums[0]! > 255 || nums[1]! > 0xffffff) return null;
+    addr = (nums[0]! << 24) | nums[1]!;
+  } else if (nums.length === 3) {
+    if (nums[0]! > 255 || nums[1]! > 255 || nums[2]! > 0xffff) return null;
+    addr = (nums[0]! << 24) | (nums[1]! << 16) | nums[2]!;
+  } else {
+    if (nums.some((n) => n > 255)) return null;
+    addr = (nums[0]! << 24) | (nums[1]! << 16) | (nums[2]! << 8) | nums[3]!;
+  }
+  const u = addr >>> 0;
+  return `${(u >>> 24) & 255}.${(u >>> 16) & 255}.${(u >>> 8) & 255}.${u & 255}`;
+}
+
+/**
+ * Canonicalizes a hostname into browser-equivalent form: unwraps `[...]`, strips
+ * trailing dots, normalizes IDNA punycode, resolves hex/octal/integer IPv4 and
+ * `::ffff:` IPv6-mapped IPv4 literals.
+ */
+export function canonicalizeHost(rawHost: string): string {
+  let h = (rawHost ?? '').trim();
+  if (!h) return '';
+  try {
+    h = decodeURIComponent(h);
+  } catch {
+    // keep original if malformed percent escape
+  }
+  h = h.replace(/^\[|\]$/g, '').toLowerCase().replace(/\.+$/, '');
+  if (!h) return '';
+
+  // Unwrap IPv6-mapped IPv4 (`::ffff:127.0.0.1` or `::ffff:7f00:1`).
+  if (h.startsWith('::ffff:')) {
+    const tail = h.slice(7);
+    const v4 = tryCanonicalizeIpv4(tail);
+    if (v4) return v4;
+    const hexPair = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(tail);
+    if (hexPair) {
+      const hi = Number.parseInt(hexPair[1]!, 16);
+      const lo = Number.parseInt(hexPair[2]!, 16);
+      return `${(hi >>> 8) & 255}.${hi & 255}.${(lo >>> 8) & 255}.${lo & 255}`;
+    }
+  }
+
+  const ipv4 = tryCanonicalizeIpv4(h);
+  if (ipv4) return ipv4;
+
+  // Let WHATWG URL normalize full-width Unicode / IDNA domains into punycode.
+  if (!h.includes(':') && /[^\x20-\x7e]/.test(h)) {
+    try {
+      const normalized = new URL(`https://${h}`).hostname.toLowerCase().replace(/\.+$/, '');
+      if (normalized) return normalized;
+    } catch {
+      // fall through
+    }
+  }
+  return h;
+}
+
+// eslint-disable-next-line no-control-regex
+const URL_PREPROCESS_STRIP_RE = /[\u0000-\u001f\u007f]+/g;
+
+function preprocessRawUrl(rawUrl: string): string {
+  const cleaned = (rawUrl ?? '').trim().replace(URL_PREPROCESS_STRIP_RE, '');
+  if (!cleaned) return '';
+  const schemePrefix = /^([a-z][a-z0-9+.-]*):/i.exec(cleaned)?.[1]?.toLowerCase();
+  if (schemePrefix === 'http' || schemePrefix === 'https') {
+    return cleaned.replace(/\\/g, '/');
+  }
+  return cleaned;
+}
+
+export function siteOfUrl(rawUrl: string | undefined): string {
+  const cleaned = preprocessRawUrl(rawUrl ?? '');
+  if (!cleaned) return '';
+  try {
+    const unwrapped = cleaned.toLowerCase().startsWith('blob:') ? cleaned.slice(5) : cleaned;
+    const parsed = new URL(unwrapped);
+    return canonicalizeHost(parsed.hostname);
+  } catch {
+    return '';
+  }
+}
+
 export function sanitizeBlockedDomains(raw: unknown): string[] {
   if (!Array.isArray(raw)) return [];
   const seen = new Set<string>();

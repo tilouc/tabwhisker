@@ -3,7 +3,7 @@
   "name": "tabwhisker",
   "version": "0.1.6",
   "default_locale": "en",
-  "description": "reads the page you're on, answers, fills forms, and handles multi-step tasks for you. asks before anything risky.",
+  "description": "a quiet floating copilot that reads the page, answers, and fills it in.",
   "minimum_chrome_version": "120",
   "icons": {
     "16": "icons/icon-16.png",
@@ -28,9 +28,7 @@
     "activeTab",
     "scripting",
     "storage",
-    "contextMenus",
-    "tabs",
-    "offscreen"
+    "contextMenus"
   ],
   "host_permissions": [
     "<all_urls>"

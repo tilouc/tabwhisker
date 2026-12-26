@@ -7,13 +7,6 @@
 import { DEFAULT_CUSTOM_BASE_URL, DEFAULT_MODELS, normalizeBaseUrl } from '~/llm/models';
 import { DEFAULT_ACCENT, normalizeHex } from './accent';
 import {
-  coerceSiteRules,
-  isAgentMode,
-  siteOfUrl,
-  type AgentMode,
-  type SiteRuleEntry,
-} from './agent-safety';
-import {
   isAutofillMode,
   isAutofillScope,
   type AutofillMode,
@@ -21,7 +14,7 @@ import {
 } from './autofill';
 import { isUiLanguage, type UiLanguage } from './i18n';
 import { coerceShortcuts, DEFAULT_SHORTCUTS, type ShortcutMap } from './shortcuts';
-import { sanitizeBlockedDomains } from './site-guard';
+import { sanitizeBlockedDomains, siteOfUrl } from './site-guard';
 import { isEffort, isProviderId, PROVIDERS, type Effort, type ProviderId } from './types';
 
 export type ThemeMode = 'dark' | 'light';
@@ -100,24 +93,6 @@ export interface Settings {
   shortcuts: ShortcutMap;
   /** extra user-blocked domains where tabwhisker never reads, captures, or autofills. */
   blockedDomains: string[];
-  /** default permission mode for the autonomous browser agent: `ask` (confirm writes) or `auto`. */
-  agentMode: AgentMode;
-  /** glowing control border around pages while the browser agent is actively working. */
-  agentPageBorder: boolean;
-  /** optional hex color for the control border; empty follows Tabwhisker's accent color. */
-  agentBorderColor: string;
-  /** temporary orange highlight around the element the agent clicks or edits (~1.2s). */
-  agentHighlightActions: boolean;
-  /** block navigating to literal IPs and private/local network hosts unless explicitly allowed. */
-  agentBlockPrivateIps: boolean;
-  /** maximum turns per agent task before stopping with a summary (0 = unlimited, or 5..100). */
-  agentMaxTurns: number;
-  /** whether the first-use Auto mode notice has been dismissed. */
-  agentAutoNoticeShown: boolean;
-  /** optional global custom instructions sent to every agent run (max 1500 chars). */
-  agentCustomInstructions: string;
-  /** per-site allow / ask / block rules for the browser agent. */
-  siteRules: Record<string, SiteRuleEntry>;
 }
 
 export interface Keys {
@@ -166,15 +141,6 @@ export const DEFAULT_SETTINGS: Settings = {
   trustedInputCdp: false,
   shortcuts: { ...DEFAULT_SHORTCUTS },
   blockedDomains: [],
-  agentMode: 'ask',
-  agentPageBorder: true,
-  agentBorderColor: '',
-  agentHighlightActions: true,
-  agentBlockPrivateIps: false,
-  agentMaxTurns: 25,
-  agentAutoNoticeShown: false,
-  agentCustomInstructions: '',
-  siteRules: {},
 };
 
 export const DEFAULT_KEYS: Keys = {
@@ -184,17 +150,6 @@ export const DEFAULT_KEYS: Keys = {
   custom: '',
   'chrome-ai': '',
 };
-
-/** resolves the active control-border color (custom hex override, or Tabwhisker's own accent). */
-export function resolveAgentBorderColor(
-  settings: Pick<Settings, 'accent' | 'agentBorderColor'>,
-): string {
-  return (
-    normalizeHex(settings.agentBorderColor) ??
-    normalizeHex(settings.accent) ??
-    DEFAULT_SETTINGS.accent
-  );
-}
 
 /** returns true when a profile has no domain restriction or matches `pageUrl`'s canonical host. */
 export function profileMatchesUrl(
@@ -333,26 +288,6 @@ export function coerceSettings(raw: unknown): Settings {
     trustedInputCdp: bool(input.trustedInputCdp, DEFAULT_SETTINGS.trustedInputCdp),
     shortcuts: coerceShortcuts(input.shortcuts),
     blockedDomains: sanitizeBlockedDomains(input.blockedDomains),
-    agentMode: isAgentMode(input.agentMode) ? input.agentMode : DEFAULT_SETTINGS.agentMode,
-    agentPageBorder: bool(input.agentPageBorder, DEFAULT_SETTINGS.agentPageBorder),
-    agentBorderColor:
-      typeof input.agentBorderColor === 'string' && input.agentBorderColor.trim()
-        ? (normalizeHex(input.agentBorderColor) ?? '')
-        : '',
-    agentHighlightActions: bool(input.agentHighlightActions, DEFAULT_SETTINGS.agentHighlightActions),
-    agentBlockPrivateIps: bool(input.agentBlockPrivateIps, DEFAULT_SETTINGS.agentBlockPrivateIps),
-    agentMaxTurns:
-      typeof input.agentMaxTurns === 'number' && Number.isFinite(input.agentMaxTurns)
-        ? input.agentMaxTurns === 0
-          ? 0
-          : Math.round(clamp(input.agentMaxTurns, 5, 100))
-        : DEFAULT_SETTINGS.agentMaxTurns,
-    agentAutoNoticeShown: bool(input.agentAutoNoticeShown, DEFAULT_SETTINGS.agentAutoNoticeShown),
-    agentCustomInstructions:
-      typeof input.agentCustomInstructions === 'string'
-        ? input.agentCustomInstructions.slice(0, 1500)
-        : DEFAULT_SETTINGS.agentCustomInstructions,
-    siteRules: coerceSiteRules(input.siteRules),
   };
 }
 
@@ -462,8 +397,6 @@ let keysInFlight: Promise<Keys> | null = null;
 let boundStorageOnChanged: unknown = null;
 
 function cloneSettings(s: Settings): Settings {
-  const siteRules: Record<string, SiteRuleEntry> = {};
-  for (const [k, v] of Object.entries(s.siteRules)) siteRules[k] = { ...v };
   return {
     ...s,
     models: { ...s.models },
@@ -471,7 +404,6 @@ function cloneSettings(s: Settings): Settings {
     profiles: s.profiles.map((p) => ({ ...p })),
     shortcuts: { ...s.shortcuts },
     blockedDomains: [...s.blockedDomains],
-    siteRules,
   };
 }
 

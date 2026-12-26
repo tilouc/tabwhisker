@@ -53,10 +53,10 @@ const SettingsTab = lazy(() =>
   import('~/app/tabs/settings').then((mod) => ({ default: mod.SettingsTab })),
 );
 
-type TabId = 'agent' | 'settings';
+type TabId = 'chat' | 'settings';
 
 const TABS: { id: TabId; labelKey: I18nKey }[] = [
-  { id: 'agent', labelKey: 'tab.agent' },
+  { id: 'chat', labelKey: 'tab.chat' },
   { id: 'settings', labelKey: 'tab.settings' },
 ];
 
@@ -100,51 +100,6 @@ function startGesture(event: ReactPointerEvent<HTMLElement>, mode: GestureMode):
   handle.addEventListener('pointermove', onMove);
   handle.addEventListener('pointerup', onDone);
   handle.addEventListener('pointercancel', onDone);
-}
-
-function MicPermissionHelper(): JSX.Element {
-  const [lang, setLang] = useState<UiLanguage>('en');
-  const [status, setStatus] = useState<'idle' | 'granted' | 'denied'>('idle');
-  const [detail, setDetail] = useState('');
-
-  useEffect(() => {
-    void loadSettings()
-      .then((loaded) => setLang(loaded.uiLanguage))
-      .catch(() => {});
-  }, []);
-
-  const request = useCallback(async () => {
-    setDetail('');
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      stream.getTracks().forEach((track) => track.stop());
-      setStatus('granted');
-      chrome.runtime.sendMessage({ type: 'mic-permission-granted' } satisfies RuntimeMessage).catch(() => {});
-      setTimeout(() => window.close(), 700);
-    } catch (err) {
-      setStatus('denied');
-      setDetail(err instanceof Error ? err.message : t(lang, 'header.micBlocked'));
-    }
-  }, [lang]);
-
-  useEffect(() => {
-    void request();
-  }, [request]);
-
-  return (
-    <div className="flex h-screen flex-col items-center justify-center gap-3 bg-surface p-6 text-center text-foreground">
-      <p className="tw-display m-0 text-md font-semibold">{t(lang, 'header.micTitle')}</p>
-      <p className="m-0 max-w-xs text-xs text-muted">
-        {status === 'granted' ? t(lang, 'header.micGranted') : t(lang, 'header.micPrompt')}
-      </p>
-      {detail ? <Note tone="bad">{detail}</Note> : null}
-      {status !== 'granted' ? (
-        <Button tone="accent" onClick={() => void request()}>
-          {t(lang, 'header.micButton')}
-        </Button>
-      ) : null}
-    </div>
-  );
 }
 
 function clampOpacity(value: number): number {
@@ -294,14 +249,9 @@ function authenticateFramedMount(): Promise<FrameAuthResult> {
 // module evaluation time (before React finishes mounting) so both complete in
 // parallel with zero waterfall and zero skeleton flash.
 if (typeof window !== 'undefined') {
-  const params = new URLSearchParams(window.location.search);
-  const isMicQuery = params.get('mic') === '1';
-  const isOffscreenMic = params.get('offscreen') === 'mic';
-  if (!isMicQuery && !isOffscreenMic) {
-    preloadSettingsAndKeys();
-    if (isFramedWindow()) {
-      void authenticateFramedMount();
-    }
+  preloadSettingsAndKeys();
+  if (isFramedWindow()) {
+    void authenticateFramedMount();
   }
 }
 
@@ -342,15 +292,12 @@ function UnauthorizedFrameNotice(): JSX.Element {
 
 export function App(): JSX.Element {
   const isFramed = isFramedWindow();
-  const isMicHelper =
-    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('mic') === '1';
 
   const [auth, setAuth] = useState<FrameAuthResult | { status: 'pending' }>(() => ({
     status: 'pending',
   }));
 
   useEffect(() => {
-    if (isMicHelper) return;
     let alive = true;
     if (isFramed) {
       void authenticateFramedMount().then((result) => {
@@ -372,12 +319,7 @@ export function App(): JSX.Element {
     return () => {
       alive = false;
     };
-  }, [isFramed, isMicHelper]);
-
-  if (isMicHelper) {
-    if (isFramed) return <UnauthorizedFrameNotice />;
-    return <MicPermissionHelper />;
-  }
+  }, [isFramed]);
 
   if (auth.status === 'pending') {
     return <div className="h-full bg-surface" aria-busy="true" />;
@@ -414,7 +356,7 @@ function TabwhiskerShell({
 }): JSX.Element {
   const { settings, keys, loaded, setTheme } = useSettings();
   const [tab, setTab] = useState<TabId>(() =>
-    initialSession.tab === 'settings' ? 'settings' : 'agent',
+    initialSession.tab === 'settings' ? 'settings' : 'chat',
   );
   const [opacity, setOpacity] = useState(initialOpacity);
   const [guidanceCount, setGuidanceCount] = useState(0);
@@ -423,7 +365,7 @@ function TabwhiskerShell({
   const solveRef = useRef<SolveHandle | null>(null);
   const consumedInitialRef = useRef(false);
   const tabRefs = useRef<Record<TabId, HTMLButtonElement | null>>({
-    agent: null,
+    chat: null,
     settings: null,
   });
 
@@ -461,7 +403,7 @@ function TabwhiskerShell({
 
       if (pending.quote) {
         const { text, pageTitle, pageUrl } = pending.quote;
-        selectTab('agent');
+        selectTab('chat');
         setAgentSeed((current) => ({
           nonce: current.nonce + 1,
           prompt: quoteSelection(text, pageTitle, pageUrl),
@@ -474,7 +416,7 @@ function TabwhiskerShell({
           command === 'autofill' ||
           command === 'autofill-page'
         ) {
-          selectTab('agent');
+          selectTab('chat');
         }
         setTimeout(() => solveRef.current?.run(command), 0);
       }
@@ -683,7 +625,7 @@ function TabwhiskerShell({
                   onClick={() => selectTab(entry.id)}
                   onKeyDown={(event) => onTabKeyDown(event, index)}
                 >
-                  {entry.id === 'agent' ? <IconChat size={14} /> : <IconSettings size={14} />}
+                  {entry.id === 'chat' ? <IconChat size={14} /> : <IconSettings size={14} />}
                   {entry.id === 'settings' && needsKey ? (
                     <>
                       <span
@@ -764,16 +706,16 @@ function TabwhiskerShell({
               </div>
             ) : null}
 
-            {/* agent stays mounted so switching to settings never drops runs, screenshots, or messages. */}
+            {/* chat stays mounted so switching to settings never drops runs, screenshots, or messages. */}
             <div
-              id="panel-agent"
+              id="panel-chat"
               role="tabpanel"
-              aria-labelledby="tab-agent"
-              hidden={tab !== 'agent'}
-              className={tab === 'agent' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
+              aria-labelledby="tab-chat"
+              hidden={tab !== 'chat'}
+              className={tab === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
             >
               <AgentTab
-                active={tab === 'agent'}
+                active={tab === 'chat'}
                 tabId={tabId}
                 seed={agentSeed}
                 initialState={initialSession.solve}

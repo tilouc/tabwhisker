@@ -1,11 +1,10 @@
 # tabwhisker
 
-reads the page you're on, answers, fills forms, and handles multi-step tasks for you. asks before anything risky.
+a quiet floating copilot that reads the page, answers, and fills it in.
 
 ## what it does
 
-- **agent**: give tabwhisker a multi-step task across clicks, typing, and opening sites. choose **ask before acting** or **act without asking** in settings, with payments, passwords, access grants, and captchas always waiting for you, up to your chosen max steps per task.
-- **answers**: capture the active tab (`alt+shift+s`), select part of the page (`alt+shift+c`), add other open tabs (`@tab`), upload images or text files, speak with voice input, or search the web.
+- **chat**: capture the active tab (`alt+shift+s`), select part of the page (`alt+shift+c`), add other open tabs (`@tab`), upload images or text files, or ask directly about the page you're on.
 - **fill**: fill the whole page (`alt+shift+g`) or only this screen (`alt+shift+f`), press `tab` to fill suggested fields one by one, `esc` to clear suggestions, or undo directly on the page (`alt+shift+z`).
 - **privacy**: tabwhisker has no server. api keys, chats, and local profiles stay in your browser and go only to the model provider you pick. banking, crypto, checkout, login, password vault, gov/health, cloud console, captcha, adult, and weapon sites are always blocked.
 - **languages**: runs in 9 interface languages (`en`, `fr`, `es`, `de`, `it`, `pt`, `ja`, `ko`, `zh`), plus configurable reply language.

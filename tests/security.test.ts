@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { safeMarkdownHref } from '~/app/components/markdown';
+import { linkHost, safeMarkdownHref, textNamesHost, toCsv } from '~/app/components/markdown';
 import { isLocalBaseUrl, normalizeBaseUrl } from '~/llm/models';
 import { createSseParser, describeHttpError, redactSecrets } from '~/llm/sse';
 import { isSensitiveField, type DomSnapshot } from '~/shared/autofill';
@@ -76,6 +76,20 @@ describe('security: markdown link sanitization', () => {
     expect(safeMarkdownHref('chrome-extension://abcdef/panel.html')).toBeNull();
     expect(safeMarkdownHref('file:///etc/passwd')).toBeNull();
     expect(safeMarkdownHref('/relative-path')).toBeNull();
+  });
+
+  it('hardens remote host matching and CSV formula-injection escaping', () => {
+    expect(linkHost('https://evil.example/login')).toBe('evil.example');
+    expect(textNamesHost('paypal.com', 'evil.example')).toBe(false);
+    expect(textNamesHost('github.com/nanobrowser', 'www.github.com')).toBe(true);
+
+    const csv = toCsv([
+      ['Name', 'Price', 'Formula'],
+      ['Shoes, Black', '-12.5', '=HYPERLINK("https://evil.example")'],
+    ]);
+    expect(csv).toContain('"Shoes, Black"');
+    expect(csv).toContain(',-12.5,');
+    expect(csv).toContain(`"'=HYPERLINK(""https://evil.example"")"`);
   });
 });
 

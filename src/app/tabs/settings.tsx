@@ -19,7 +19,6 @@ import {
 } from '~/llm/models';
 import { t, type I18nKey } from '~/shared/i18n';
 import { EFFORTS, PROVIDERS, type Effort, type ProviderId } from '~/shared/types';
-import { AgentSettingsSection } from './settings/agent-section';
 import { AutofillSettingsSection } from './settings/autofill-section';
 import { GeneralSettingsSection } from './settings/general-section';
 import { SettingsRow, SettingsSection } from './settings/layout';
@@ -444,8 +443,6 @@ export function SettingsTab({
           />
         ) : null}
       </SettingsSection>
-
-      <AgentSettingsSection settings={settings} lang={lang} update={update} />
 
       <AutofillSettingsSection settings={settings} lang={lang} update={update} />
 

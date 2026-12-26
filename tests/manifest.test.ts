@@ -53,12 +53,17 @@ describe('manifest', () => {
     expect(csp).not.toContain('unsafe-eval');
   });
 
-  it('keeps default manifest chrome-web-store safe (no debugger permission)', () => {
-    for (const permission of ['activeTab', 'scripting', 'storage', 'contextMenus']) {
-      expect(manifest.permissions).toContain(permission);
-    }
-    expect(manifest.permissions).not.toContain('debugger');
+  it('keeps default manifest chrome-web-store safe with minimal permissions', () => {
+    expect([...manifest.permissions].sort()).toEqual([
+      'activeTab',
+      'contextMenus',
+      'scripting',
+      'storage',
+    ]);
     expect(manifest.optional_permissions ?? []).not.toContain('debugger');
+    expect(manifest.description).toBe(
+      'a quiet floating copilot that reads the page, answers, and fills it in.',
+    );
   });
 
   it('declares default_locale and localized context menu messages for all 9 locales', () => {

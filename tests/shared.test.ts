@@ -6,7 +6,6 @@ import {
   base64Bytes,
   fitWithin,
   MAX_EDGE,
-  normalizeAgentScreenshot,
   parseDataUrl,
   toDataUrl,
 } from '~/shared/image';
@@ -100,31 +99,6 @@ describe('base64Bytes', () => {
     expect(base64Bytes('AAAAAAAA')).toBe(6);
     expect(base64Bytes('AA==')).toBe(1);
     expect(base64Bytes('')).toBe(0);
-  });
-});
-
-describe('normalizeAgentScreenshot', () => {
-  it('rejects non-image, malformed, or oversized screenshot payloads and accepts compact JPEGs', async () => {
-    const badUrl = await normalizeAgentScreenshot('https://example.com/pic.png');
-    expect(badUrl.ok).toBe(false);
-
-    const nonImage = await normalizeAgentScreenshot('data:text/plain;base64,SGVsbG8=');
-    expect(nonImage.ok).toBe(false);
-
-    const emptyPayload = await normalizeAgentScreenshot('data:image/jpeg;base64,');
-    expect(emptyPayload.ok).toBe(false);
-
-    const oversized = await normalizeAgentScreenshot(`data:image/jpeg;base64,${'A'.repeat(200)}`, {
-      maxBytes: 32,
-    });
-    expect(oversized.ok).toBe(false);
-
-    const valid = await normalizeAgentScreenshot('data:image/jpeg;base64,/9j/4AAQSkZJRg==');
-    expect(valid.ok).toBe(true);
-    if (valid.ok) {
-      expect(valid.mediaType).toBe('image/jpeg');
-      expect(valid.bytes).toBeGreaterThan(0);
-    }
   });
 });
 
@@ -328,6 +302,66 @@ describe('coerceSettings', () => {
     expect(clamped.trustedInputCdp).toBe(false);
 
     expect(coerceSettings({ autofillOverlayOpacity: -2 }).autofillOverlayOpacity).toBe(0);
+  });
+
+  it('loads settings saved by the old version without crashing and ignores removed agent keys', async () => {
+    const legacy = {
+      provider: 'anthropic',
+      models: { anthropic: 'claude-sonnet-4-6' },
+      theme: 'light',
+      accent: '#2563eb',
+      autofillMode: 'suggest',
+      blockedDomains: ['secret.example.com'],
+      agentMode: 'auto',
+      agentPageBorder: true,
+      agentBorderColor: '#8b5cf6',
+      agentHighlightActions: true,
+      agentBlockPrivateIps: true,
+      agentMaxTurns: 50,
+      agentAutoNoticeShown: true,
+      agentCustomInstructions: 'be brief',
+      siteRules: { 'example.com': { rule: 'allow', setAt: '2026-01-01T00:00:00Z' } },
+    };
+
+    const coerced = coerceSettings(legacy) as unknown as Record<string, unknown>;
+    expect(coerced.provider).toBe('anthropic');
+    expect(coerced.theme).toBe('light');
+    expect(coerced.accent).toBe('#2563eb');
+    expect(coerced.blockedDomains).toEqual(['secret.example.com']);
+    for (const removedKey of [
+      'agentMode',
+      'agentPageBorder',
+      'agentBorderColor',
+      'agentHighlightActions',
+      'agentBlockPrivateIps',
+      'agentMaxTurns',
+      'agentAutoNoticeShown',
+      'agentCustomInstructions',
+      'siteRules',
+    ]) {
+      expect(Object.prototype.hasOwnProperty.call(coerced, removedKey), removedKey).toBe(false);
+    }
+
+    expect(coerceSettings({ theme: 'neon' }).theme).toBe('dark');
+
+    const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+    (globalThis as { chrome?: unknown }).chrome = {
+      storage: {
+        local: {
+          get: vi.fn(async () => ({ [SETTINGS_KEY]: legacy })),
+          set: vi.fn(async () => {}),
+        },
+        onChanged: { addListener: vi.fn() },
+      },
+    };
+    try {
+      const loaded = await loadSettings();
+      expect(loaded.provider).toBe('anthropic');
+      expect(loaded.theme).toBe('light');
+      expect('siteRules' in loaded).toBe(false);
+    } finally {
+      (globalThis as { chrome?: unknown }).chrome = originalChrome;
+    }
   });
 });
 
@@ -618,9 +652,10 @@ describe('ui i18n catalog (9 humanized languages)', () => {
 
   it('interpolates variables and falls back to english for unknown locales', () => {
     expect(t('fr', 'bar.apply', { count: 4 })).toBe('remplir 4');
-    expect(t('ja', 'agent.turnProgress', { turn: 2, max: 5 })).toBe('ステップ 2 / 5');
+    expect(t('ja', 'bar.apply', { count: 2 })).toBe('2件を入力');
     expect(t('ko', 'tab.settings')).toBe('설정');
-    expect(t('zh', 'tab.agent')).toBe('智能体');
+    expect(t('zh', 'tab.chat')).toBe('聊天');
+    expect(t('en', 'tab.chat')).toBe('chat');
     expect(t('unknown-locale', 'agent.run')).toBe('ask');
     expect(isUiLanguage('xx')).toBe(false);
     const key: I18nKey = 'settings.uiLanguage';
@@ -631,8 +666,9 @@ describe('ui i18n catalog (9 humanized languages)', () => {
 describe('per-tab session persistence', () => {
   it('coerces malformed payloads safely and bounds image payloads without dropping text', () => {
     expect(coerceTabSession(null)).toEqual(emptyTabSession());
-    expect(coerceTabSession({ tab: 'bogus', solve: { mode: 'invalid' } }).tab).toBe('agent');
-    expect(coerceTabSession({ tab: 'solve' }).tab).toBe('agent');
+    expect(coerceTabSession({ tab: 'bogus', solve: { mode: 'invalid' } }).tab).toBe('chat');
+    expect(coerceTabSession({ tab: 'solve' }).tab).toBe('chat');
+    expect(coerceTabSession({ tab: 'agent' }).tab).toBe('chat');
     expect(tabSessionStorageKey(42)).toBe('tab-session:42');
     expect(tabSessionStorageKey(null)).toBe('tab-session:standalone');
 
@@ -751,7 +787,7 @@ describe('per-tab session persistence', () => {
 
       await clearTabSession(101);
       const afterClear = await loadTabSession(101);
-      expect(afterClear.tab).toBe('agent');
+      expect(afterClear.tab).toBe('chat');
       expect(afterClear.solve.entries).toEqual([]);
       expect(afterClear.chat.entries).toEqual([]);
       // Tab 202 unaffected by clearing Tab 101
@@ -851,7 +887,7 @@ describe('tab session write serialization & clear safety', () => {
       await Promise.all([p1, p2, clr]);
 
       const reloaded = await loadTabSession(555);
-      expect(reloaded.tab).toBe('agent');
+      expect(reloaded.tab).toBe('chat');
       expect(reloaded.solve.note).toBe('');
       expect(backing.has(tabSessionStorageKey(555))).toBe(false);
     } finally {

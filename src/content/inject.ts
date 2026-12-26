@@ -38,12 +38,10 @@ import {
   matchesShortcut,
   type ShortcutMap,
 } from '~/shared/shortcuts';
-import { handleAgentDomRequest } from './agent-dom';
 import { executeAutofillActions, undoAutofill } from './autofill-exec';
 import { createCircleSelect } from './circle-select';
 import { createGuidanceLayer } from './guidance-layer';
 import { createAutofillOverlay, type AutofillOverlayController } from './overlay';
-import { createPageBorder } from './page-border';
 import {
   captureDomSnapshot,
   extractSafetyMeta,
@@ -530,7 +528,7 @@ function setupTopFrame(): void {
     const node = document.createElement('iframe');
     node.src = panelUrl;
     node.title = 'tabwhisker';
-    node.allow = 'clipboard-write; microphone *';
+    node.allow = 'clipboard-write';
     frame.append(node);
     iframe = node;
     return node;
@@ -627,7 +625,6 @@ function setupTopFrame(): void {
   `;
 
   shadow.append(style, sheet, frame);
-  const pageBorder = createPageBorder(shadow);
   const autofillOverlay = createAutofillOverlay(shadow);
   const guidanceLayer = createGuidanceLayer(shadow, HOST_ID);
   let cropRevealTimer: number | undefined;
@@ -640,7 +637,6 @@ function setupTopFrame(): void {
   const setLayersConcealed = (concealed: boolean): void => {
     if (concealed) frame.dataset.concealed = 'true';
     else delete frame.dataset.concealed;
-    pageBorder.setConcealed(concealed);
     autofillOverlay.setConcealed(concealed);
     guidanceLayer.setConcealed(concealed);
   };
@@ -704,7 +700,6 @@ function setupTopFrame(): void {
     frame.style.setProperty('--tw-win-bg', palette.surface);
     frame.style.setProperty('--tw-win-border', palette.windowBorder);
     frame.style.setProperty('--tw-win-shadow', palette.windowShadow);
-    pageBorder.setTheme(theme, accent);
     autofillOverlay.setTheme(theme, accent);
     guidanceLayer.setTheme(theme, accent);
     circleSelect.setTheme(theme, accent);
@@ -1122,21 +1117,6 @@ function setupTopFrame(): void {
         sendResponse({ ok: true } satisfies AckReply);
         return false;
 
-      case 'set-page-border':
-        if (message.state === 'on') promoteHostToTopLayer();
-        void pageBorder.setState(message.state, message.label, message.color).then(() => {
-          sendResponse({ ok: true } satisfies AckReply);
-        });
-        return true;
-
-      case 'agent-dom':
-        void handleAgentDomRequest(HOST_ID, message.request, {
-          onHighlightAction: (rect, label) => pageBorder.flashAction(rect, label),
-        }).then((reply) => {
-          sendResponse(reply);
-        });
-        return true;
-
       case 'snapshot-page': {
         try {
           const snapshot = captureDomSnapshot(HOST_ID, message.scope ?? 'viewport');
@@ -1285,7 +1265,6 @@ function setupTopFrame(): void {
   // is not lost in the process.
   window.addEventListener('pagehide', () => {
     clearCropRevealTimer();
-    pageBorder.destroy();
     autofillOverlay.clear();
     guidanceLayer.clear();
     circleSelect.cancel(false);

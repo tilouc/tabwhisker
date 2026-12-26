@@ -156,7 +156,6 @@
         window.__harnessLastShortcut = message.action;
         return { ok: true };
       case 'open-chrome-shortcuts':
-      case 'open-mic-permission':
         return { ok: true };
       case 'circle-selected': {
         let snapshot = null;

@@ -81,9 +81,11 @@ keys stay in the browser and are sent only to the chosen provider. there is no s
 
 ## "chat" tab
 
-- free conversation on any subject, with optional screenshots of the current tab
-  attached and a `fill page` action that captures and suggests autofill directly.
+- free conversation on any subject, reading the allowed page text automatically,
+  with optional screenshots of the current tab attached and a `fill` action that
+  captures and suggests autofill directly.
 - a context menu entry on selected text ("ask tabwhisker about …") quotes that text into chat.
+- no autonomous agent, multi-step task runner, or voice input.
 
 ## settings
 

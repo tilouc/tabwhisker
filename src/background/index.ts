@@ -34,7 +34,6 @@ import {
   queuePending,
   type AckReply,
   type ActiveFieldReply,
-  type AgentStateReply,
   type AutofillResult,
   type CaptureReply,
   type ContentReadyReply,
@@ -51,15 +50,12 @@ import {
   type TriggeredShortcutAction,
   type UiCommand,
   type UndoResult,
-  type VoiceStartReply,
 } from '~/shared/protocol';
-import { activeProfileText, coerceSettings, loadSettings, resolveAgentBorderColor, saveSettings, SETTINGS_KEY } from '~/shared/settings';
-import { isAgentMode } from '~/shared/agent-safety';
+import { activeProfileText, coerceSettings, loadSettings, saveSettings, SETTINGS_KEY } from '~/shared/settings';
 import { recordSitePlaybookLearning } from '~/shared/site-cache';
 import { evaluatePageSafety } from '~/shared/site-guard';
 import { clearTabSession, tabSessionStorageKey } from '~/shared/tab-session';
 import { BUILD_ID } from '~/shared/build-id';
-import { AgentRunManager, isValidAgentPromptAnswer } from './agent-runner';
 import { runCdpTrustedInput } from './cdp';
 import { proxyChromeAiViaPanel } from './chrome-ai-proxy';
 import { runHeadlessAutofill } from './headless-autofill';
@@ -1154,88 +1150,6 @@ async function dispatchShortcutAction(
 
 // ------------------------------------------------------------------- wiring up
 
-const agentManager = new AgentRunManager({
-  ensureTopFrameInjected,
-  tellTopFrame: (tabId, message, timeoutMs) => tellFrame(tabId, 0, message, timeoutMs),
-  captureTab: (tab) => captureTab(tab, false, 'viewport'),
-  openWindow: async (tab) => {
-    await openWindow(tab);
-  },
-  grantCdpLease: (tabId) => {
-    const state = getTabFrameState(tabId);
-    state.cdpActiveApplyFrames.add(0);
-    return () => {
-      state.cdpActiveApplyFrames.delete(0);
-    };
-  },
-});
-
-if (typeof chrome.storage?.onChanged?.addListener === 'function') {
-  chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== 'local' || !(SETTINGS_KEY in changes)) return;
-    const next = coerceSettings(changes[SETTINGS_KEY]?.newValue);
-    void agentManager.onBorderSettingChanged(next.agentPageBorder, resolveAgentBorderColor(next));
-  });
-}
-
-const OFFSCREEN_MIC_PATH = 'panel.html?offscreen=mic';
-let offscreenCreateInFlight: Promise<boolean> | null = null;
-let offscreenCloseTimer: ReturnType<typeof setTimeout> | null = null;
-
-function cancelOffscreenClose(): void {
-  if (offscreenCloseTimer !== null) {
-    clearTimeout(offscreenCloseTimer);
-    offscreenCloseTimer = null;
-  }
-}
-
-function scheduleOffscreenClose(): void {
-  cancelOffscreenClose();
-  if (typeof chrome.offscreen?.closeDocument !== 'function') return;
-  offscreenCloseTimer = setTimeout(() => {
-    offscreenCloseTimer = null;
-    void chrome.offscreen.closeDocument().catch(() => {});
-  }, 25_000);
-}
-
-async function ensureVoiceOffscreen(): Promise<boolean> {
-  if (typeof chrome.offscreen?.createDocument !== 'function') return false;
-  cancelOffscreenClose();
-  const offscreenUrl = chrome.runtime.getURL(OFFSCREEN_MIC_PATH);
-  try {
-    if (typeof chrome.runtime.getContexts === 'function') {
-      const contexts = await chrome.runtime.getContexts({
-        contextTypes: ['OFFSCREEN_DOCUMENT' as chrome.runtime.ContextType],
-        documentUrls: [offscreenUrl],
-      });
-      if (contexts.length > 0) return true;
-    }
-  } catch {
-    // fall through to createDocument
-  }
-  if (offscreenCreateInFlight) return offscreenCreateInFlight;
-  const task = (async (): Promise<boolean> => {
-    try {
-      await chrome.offscreen.createDocument({
-        url: OFFSCREEN_MIC_PATH,
-        reasons: ['USER_MEDIA' as chrome.offscreen.Reason],
-        justification: 'Run Chrome Web Speech dictation for Tabwhisker microphone input.',
-      });
-      return true;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (/single offscreen document|already/i.test(msg)) return true;
-      return false;
-    }
-  })();
-  offscreenCreateInFlight = task;
-  try {
-    return await task;
-  } finally {
-    if (offscreenCreateInFlight === task) offscreenCreateInFlight = null;
-  }
-}
-
 const CHROME_AI_DEFAULT_MIGRATION_KEY = 'migrated-chrome-ai-default-v1';
 
 /**
@@ -1641,86 +1555,6 @@ chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse)
       return true;
     }
 
-    case 'open-mic-permission': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender))) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
-          return;
-        }
-        const micUrl = chrome.runtime.getURL('panel.html?mic=1');
-        const existing = await chrome.tabs.query({ url: micUrl }).catch(() => []);
-        if (existing[0]?.id !== undefined) {
-          void chrome.tabs.update(existing[0].id, { active: true }).catch(() => {});
-          if (existing[0].windowId !== undefined) {
-            void chrome.windows?.update?.(existing[0].windowId, { focused: true }).catch(() => {});
-          }
-        } else {
-          void chrome.tabs.create({ url: micUrl }).catch(() => {});
-        }
-        sendResponse({ ok: true } satisfies AckReply);
-      })();
-      return true;
-    }
-
-    case 'voice-start': {
-      void (async () => {
-        if (
-          !(await isAuthorizedPanelSender(sender)) ||
-          typeof message.sessionId !== 'string' ||
-          !message.sessionId
-        ) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
-          return;
-        }
-        const ready = await ensureVoiceOffscreen();
-        if (!ready) {
-          sendResponse({ ok: false, fallbackLocal: true } satisfies VoiceStartReply);
-          return;
-        }
-        const lang = typeof message.lang === 'string' ? message.lang.slice(0, 32) : 'en-US';
-        for (let attempt = 0; attempt < 10; attempt += 1) {
-          const reply = (await chrome.runtime
-            .sendMessage({
-              type: 'offscreen-voice-start',
-              sessionId: message.sessionId,
-              lang,
-            } satisfies RuntimeMessage)
-            .catch(() => null)) as VoiceStartReply | null;
-          if (reply) {
-            sendResponse(reply);
-            return;
-          }
-          await delay(60);
-        }
-        sendResponse({ ok: false, fallbackLocal: true } satisfies VoiceStartReply);
-      })();
-      return true;
-    }
-
-    case 'voice-stop': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender))) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
-          return;
-        }
-        await chrome.runtime
-          .sendMessage({
-            type: 'offscreen-voice-stop',
-            ...(typeof message.sessionId === 'string' ? { sessionId: message.sessionId } : {}),
-          } satisfies RuntimeMessage)
-          .catch(() => {});
-        sendResponse({ ok: true } satisfies AckReply);
-      })();
-      return true;
-    }
-
-    case 'voice-event': {
-      if (isTopLevelExtensionPage(sender) && message.event === 'end') {
-        scheduleOffscreenClose();
-      }
-      return false;
-    }
-
     case 'frame-alive': {
       const tabId = sender.tab?.id;
       if (tabId !== undefined && typeof sender.frameId === 'number' && sender.frameId >= 0) {
@@ -2070,169 +1904,6 @@ chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse)
       return true;
     }
 
-    case 'agent-state': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender))) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AgentStateReply);
-          return;
-        }
-        const tab = await resolveTargetTab(sender);
-        if (!tab?.id) {
-          sendResponse({ ok: true, snapshot: null } satisfies AgentStateReply);
-          return;
-        }
-        const snapshot = await agentManager.getSnapshot(tab.id);
-        sendResponse({ ok: true, snapshot } satisfies AgentStateReply);
-      })();
-      return true;
-    }
-
-    case 'agent-start': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender))) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AgentStateReply);
-          return;
-        }
-        if (typeof message.prompt !== 'string' || !message.prompt.trim() || message.prompt.length > 8_000) {
-          sendResponse({ ok: false, error: 'enter a task for the agent first.' } satisfies AgentStateReply);
-          return;
-        }
-        const tab = await resolveTargetTab(sender);
-        if (!tab?.id) {
-          sendResponse({ ok: false, error: 'no active tab.' } satisfies AgentStateReply);
-          return;
-        }
-        const mode = isAgentMode(message.mode) ? message.mode : undefined;
-        const context =
-          typeof message.context === 'string' && message.context.trim()
-            ? message.context.trim().slice(0, 2_000)
-            : undefined;
-        const result = await agentManager.startRun(tab, message.prompt, mode, context);
-        sendResponse(result satisfies AgentStateReply);
-      })();
-      return true;
-    }
-
-    case 'agent-stop': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender))) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
-          return;
-        }
-        const tab = await resolveTargetTab(sender);
-        if (tab?.id !== undefined) await agentManager.stopRun(tab.id);
-        sendResponse({ ok: true } satisfies AckReply);
-      })();
-      return true;
-    }
-
-    case 'agent-steer': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender))) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
-          return;
-        }
-        if (typeof message.text !== 'string' || !message.text.trim() || message.text.length > 4_000) {
-          sendResponse({ ok: false, error: 'empty steering message.' } satisfies AckReply);
-          return;
-        }
-        const tab = await resolveTargetTab(sender);
-        const ok = tab?.id !== undefined ? agentManager.steerRun(tab.id, message.text) : false;
-        sendResponse({ ok } satisfies AckReply);
-      })();
-      return true;
-    }
-
-    case 'agent-queue': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender))) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
-          return;
-        }
-        if (typeof message.text !== 'string' || !message.text.trim() || message.text.length > 4_000) {
-          sendResponse({ ok: false, error: 'empty queued message.' } satisfies AckReply);
-          return;
-        }
-        const tab = await resolveTargetTab(sender);
-        const ok = tab?.id !== undefined ? agentManager.queueRun(tab.id, message.text) : false;
-        sendResponse({ ok } satisfies AckReply);
-      })();
-      return true;
-    }
-
-    case 'agent-queue-remove': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender))) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
-          return;
-        }
-        if (typeof message.id !== 'string' || !message.id.trim() || message.id.length > 64) {
-          sendResponse({ ok: false, error: 'invalid queued item id.' } satisfies AckReply);
-          return;
-        }
-        const tab = await resolveTargetTab(sender);
-        const ok = tab?.id !== undefined ? agentManager.removeQueued(tab.id, message.id) : false;
-        sendResponse({ ok } satisfies AckReply);
-      })();
-      return true;
-    }
-
-    case 'agent-queue-send-now': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender))) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
-          return;
-        }
-        if (typeof message.id !== 'string' || !message.id.trim() || message.id.length > 64) {
-          sendResponse({ ok: false, error: 'invalid queued item id.' } satisfies AckReply);
-          return;
-        }
-        const tab = await resolveTargetTab(sender);
-        const ok = tab?.id !== undefined ? await agentManager.promoteQueued(tab.id, message.id) : false;
-        sendResponse({ ok } satisfies AckReply);
-      })();
-      return true;
-    }
-
-    case 'agent-answer': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender)) || !isValidAgentPromptAnswer(message.answer)) {
-          sendResponse({ ok: false, error: 'invalid prompt answer.' } satisfies AckReply);
-          return;
-        }
-        const tab = await resolveTargetTab(sender);
-        const ok = tab?.id !== undefined ? agentManager.answerPrompt(tab.id, message.answer) : false;
-        sendResponse({ ok } satisfies AckReply);
-      })();
-      return true;
-    }
-
-    case 'agent-compact': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender))) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
-          return;
-        }
-        const tab = await resolveTargetTab(sender);
-        const ok = tab?.id !== undefined ? agentManager.requestCompaction(tab.id) : false;
-        sendResponse({ ok } satisfies AckReply);
-      })();
-      return true;
-    }
-
-    case 'agent-clear': {
-      void (async () => {
-        if (!(await isAuthorizedPanelSender(sender))) {
-          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
-          return;
-        }
-        const tab = await resolveTargetTab(sender);
-        if (tab?.id !== undefined) await agentManager.clearRun(tab.id);
-        sendResponse({ ok: true } satisfies AckReply);
-      })();
-      return true;
-    }
-
     case 'window-state': {
       if (!isTopFrameContentSender(sender) || typeof message.open !== 'boolean') {
         sendResponse({ ok: false, error: 'unauthorized window state.' } satisfies AckReply);
@@ -2270,7 +1941,6 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   }
   if (info.status !== 'complete') return;
   void (async () => {
-    void agentManager.onTabLoaded(tabId);
     if (!(await isOpenForTab(tabId))) return;
     await showIn(tab);
   })();
@@ -2286,7 +1956,6 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   tabFrames.delete(tabId);
-  void agentManager.onTabRemoved(tabId);
   void clearPanelAuthForTab(tabId);
   void setOpenForTab(tabId, false);
   void clearTabSession(tabId);

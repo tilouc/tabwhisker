@@ -1,15 +1,25 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runHeadlessAutofill } from '~/background/headless-autofill';
 import type { DomSnapshot } from '~/shared/autofill';
-import { DEFAULT_KEYS, DEFAULT_SETTINGS, KEYS_KEY, SETTINGS_KEY, coerceSettings } from '~/shared/settings';
+import {
+  activeProfileText,
+  DEFAULT_KEYS,
+  DEFAULT_SETTINGS,
+  KEYS_KEY,
+  SETTINGS_KEY,
+  coerceSettings,
+  profileMatchesUrl,
+} from '~/shared/settings';
 import { learnPlaybookActions, coerceSiteCache } from '~/shared/site-cache';
 import {
+  canonicalizeHost,
   classifyPageCategory,
   detectAbusiveUserPrompt,
   detectProfileSecretLeak,
   evaluatePageSafety,
   normalizeBlockedDomain,
   sanitizeBlockedDomains,
+  siteOfUrl,
 } from '~/shared/site-guard';
 
 describe('evaluatePageSafety (site-level security guard)', () => {
@@ -288,5 +298,42 @@ describe('runHeadlessAutofill enforces site guard before injecting or calling LL
 
     expect(captureTab).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('canonicalizeHost, siteOfUrl, and domain-scoped profiles', () => {
+  it('canonicalizes IPv4/IPv6 variants, trailing dots, and blob URLs cleanly', () => {
+    expect(canonicalizeHost('0x7f.1')).toBe('127.0.0.1');
+    expect(canonicalizeHost('0177.0.0.1')).toBe('127.0.0.1');
+    expect(canonicalizeHost('2130706433')).toBe('127.0.0.1');
+    expect(canonicalizeHost('[::ffff:127.0.0.1]')).toBe('127.0.0.1');
+    expect(canonicalizeHost('[::ffff:7f00:0001]')).toBe('127.0.0.1');
+    expect(canonicalizeHost('Example.COM.')).toBe('example.com');
+    expect(siteOfUrl('https://App.Corp.Example/form')).toBe('app.corp.example');
+    expect(siteOfUrl('blob:https://docs.example.com/1234')).toBe('docs.example.com');
+    expect(siteOfUrl('not-a-url')).toBe('');
+  });
+
+  it('restricts domain-scoped profiles to matching hosts only', () => {
+    const scopedSettings = coerceSettings({
+      profiles: [
+        {
+          id: 'work',
+          name: 'work',
+          content: 'Name: Alice Work',
+          allowedDomains: ['corp.example.com'],
+        },
+        {
+          id: 'open',
+          name: 'open',
+          content: 'Name: Alice Open',
+        },
+      ],
+      activeProfileId: 'work',
+    });
+    expect(profileMatchesUrl(scopedSettings.profiles[0]!, 'https://hr.corp.example.com/form')).toBe(true);
+    expect(profileMatchesUrl(scopedSettings.profiles[0]!, 'https://evil.example/form')).toBe(false);
+    expect(activeProfileText(scopedSettings, 'https://hr.corp.example.com/form')).toBe('Name: Alice Work');
+    expect(activeProfileText(scopedSettings, 'https://other.example/form')).toBe('');
   });
 });

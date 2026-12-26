@@ -225,7 +225,7 @@ export function chatPrompt(options: PromptOptions): string {
   ].join('\n');
 }
 
-/** system prompt for hands-free in-place text field refinement (voice or text). */
+/** system prompt for in-place text field refinement. */
 export function refineFieldPrompt(options: Pick<PromptOptions, 'replyLanguage'>): string {
   return [
     'You are refining text currently inside a focused form field, email, or document on the user’s screen.',

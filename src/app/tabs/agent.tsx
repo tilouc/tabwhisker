@@ -1,8 +1,6 @@
-// the unified agent tab: combines autonomous multi-step browser control (blue
-// screen borders, 17 browser tools, ask/auto safety cards, live steering,
-// /slash shortcuts) with all direct page tools (solve, debug, full-page &
-// viewport autofill, screenshot, circle-to-select, @tab picker, extract,
-// in-place refine, and click/hold voice dictation) — powered by chrome's free
+// the unified chat tab: combines direct page tools (solve, full-page &
+// viewport autofill, screenshot, circle-to-select, @tab picker, file uploads,
+// summarize page, polish draft, csv, and translate) — powered by chrome's free
 // built-in gemini nano by default or any configured byok provider.
 
 import {
@@ -26,7 +24,6 @@ import {
   UsageLine,
 } from '~/app/components/bits';
 import {
-  IconBolt,
   IconBulb,
   IconCamera,
   IconCheck,
@@ -34,26 +31,19 @@ import {
   IconCopy,
   IconCrop,
   IconEdit,
-  IconGlobe,
   IconList,
-  IconMic,
   IconPlus,
-  IconQueue,
   IconSend,
   IconTrash,
   IconUpload,
   IconWand,
 } from '~/app/components/icons';
 import Markdown, { preloadMarkdown } from '~/app/components/lazy-markdown';
-import {
-  AgentMessageList,
-  AgentQueuedList,
-  PendingPromptCard,
-} from '~/app/components/agent-widgets';
 import { ShotStrip } from '~/app/components/shots';
 import { AttachedTabStrip, TabPickerMenuItem } from '~/app/components/tab-picker';
 import {
   fetchLiveSnapshot,
+  prepareChatFollowUp,
   samePageUrl,
   toPersistedShots,
   triggerDownload,
@@ -62,14 +52,12 @@ import { useAutofill } from '~/app/state/autofill';
 import { useRun } from '~/app/state/run';
 import { useSettings } from '~/app/state/settings';
 import { useShots, type Shot } from '~/app/state/shots';
-import { useVoiceInput } from '~/app/state/voice';
 import { tryChromeRewriter, tryChromeSummarizer } from '~/llm/chrome-ai';
 import { fastModelFor, modelFor, supportsEffort } from '~/llm/models';
 import {
   AUTOFILL_FULL_PAGE_WITHOUT_NOTE,
   AUTOFILL_WITHOUT_NOTE,
   autofillPrompt,
-  chatPrompt,
   SOLVE_WITHOUT_NOTE,
   solvePrompt,
   solveWithNote,
@@ -77,11 +65,6 @@ import {
   withFieldSnapshot,
 } from '~/llm/prompts';
 import { runStream } from '~/llm/stream';
-import type {
-  AgentPromptAnswer,
-  AgentRunSnapshot,
-} from '~/shared/agent-protocol';
-import type { AgentMode } from '~/shared/agent-safety';
 import {
   extractAutofillPlan,
   extractPartialAutofillPlan,
@@ -94,16 +77,13 @@ import { extractGuidance, extractGuidanceMarks } from '~/shared/guidance';
 import { t, UI_LANGUAGES } from '~/shared/i18n';
 import {
   LAST_AUTOFILL_CONTEXT_KEY,
-  type AckReply,
-  type AgentLlmProxyReply,
-  type AgentStateReply,
+  type ChromeAiProxyReply,
   type LastAutofillContext,
   type RuntimeMessage,
   type TabContext,
   type UiCommand,
 } from '~/shared/protocol';
 import { activeProfileText } from '~/shared/settings';
-import { findPrice } from '~/shared/pricing';
 import { formatShortcutDisplay } from '~/shared/shortcuts';
 import { detectAbusiveUserPrompt } from '~/shared/site-guard';
 import {
@@ -173,11 +153,8 @@ export function AgentTab({
   const { settings, keys, update } = useSettings();
   const lang = settings.uiLanguage;
 
-  // Autonomous browser-agent state
-  const [snapshot, setSnapshot] = useState<AgentRunSnapshot | null>(null);
   const [draft, setDraft] = useState(() => initialState?.note ?? '');
-  const [agentError, setAgentError] = useState<string | null>(null);
-  const [busyStart, setBusyStart] = useState(false);
+  const [chatError, setChatError] = useState<string | null>(null);
 
   // Integrated Solve / Autofill / Screenshot / Circle state
   const shots = useShots(lang, initialState?.shots);
@@ -202,7 +179,6 @@ export function AgentTab({
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [circling, setCircling] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [webSearch, setWebSearch] = useState(false);
   const [summarizing, setSummarizing] = useState(false);
   const [rewriting, setRewriting] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
@@ -214,7 +190,6 @@ export function AgentTab({
   const initialSolveIdsRef = useRef<Set<number>>(
     new Set((initialState?.entries ?? []).map((entry) => entry.id)),
   );
-  const initialAgentIdsRef = useRef<Set<string> | null>(null);
   const lastSeedNonceRef = useRef(0);
   const entriesRef = useRef<SolveEntry[]>(entries);
   entriesRef.current = entries;
@@ -245,21 +220,11 @@ export function AgentTab({
 
   useEffect(() => () => abortActiveProxies(), [abortActiveProxies]);
 
-  const agentMode: AgentMode = settings.agentMode;
   const model = modelFor(settings.models, settings.provider);
-  const isAgentRunning = snapshot?.status === 'running';
-  const isAwaitingUser = snapshot?.status === 'awaiting_user';
-  const isAgentActive = Boolean(isAgentRunning || isAwaitingUser);
   const isSolveRunning = run.status === 'running';
-  const isAnyRunning = isAgentActive || isSolveRunning;
   const liveSolveText = isSolveRunning ? run.text : '';
   const hasSolveThread = entries.length > 0;
-  const hasSolveAnswer = Boolean(answer || liveSolveText || hasSolveThread);
-  const queuedMessages = snapshot?.queuedMessages ?? [];
-  const hasAgentHistory = Boolean(
-    snapshot && (snapshot.messages.length > 0 || queuedMessages.length > 0),
-  );
-  const hasAnyContent = Boolean(hasAgentHistory || isAgentRunning || hasSolveAnswer);
+  const hasAnyContent = Boolean(answer || liveSolveText || hasSolveThread);
   const hasClearable = Boolean(
     hasAnyContent ||
       draft.trim() ||
@@ -279,8 +244,7 @@ export function AgentTab({
   const deepThinking =
     canAdjustEffort &&
     (settings.effort === 'high' || settings.effort === 'xhigh' || settings.effort === 'max');
-  const toolBadgeCount =
-    attachedTabs.length + uploadedFiles.length + (webSearch ? 1 : 0);
+  const toolBadgeCount = attachedTabs.length + uploadedFiles.length;
 
   useEffect(() => {
     if (!toolsOpen) return;
@@ -302,11 +266,9 @@ export function AgentTab({
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [toolsOpen]);
-  const effectiveUsage = snapshot?.usage ?? run.usage;
-  const effectiveModel = snapshot?.usage ? snapshot.model : (run.model ?? model);
-  const effectivePrice = snapshot?.usage
-    ? findPrice(snapshot.provider ?? settings.provider, snapshot.model)
-    : run.price;
+  const effectiveUsage = run.usage;
+  const effectiveModel = run.model ?? model;
+  const effectivePrice = run.price;
 
   const { start: startRun, reset: resetRun, stop: stopRun, clearLive } = run;
   const {
@@ -322,7 +284,7 @@ export function AgentTab({
   const ingestFiles = useCallback(
     async (files: File[]) => {
       if (!files.length) return;
-      setAgentError(null);
+      setChatError(null);
       let nextTextCount = uploadedFiles.length;
       const addedText: UploadedFile[] = [];
 
@@ -333,11 +295,11 @@ export function AgentTab({
         }
         if (isTextUploadFile(file)) {
           if (nextTextCount >= MAX_UPLOADED_FILES) {
-            setAgentError(t(lang, 'shots.limit', { max: MAX_UPLOADED_FILES }));
+            setChatError(t(lang, 'shots.limit', { max: MAX_UPLOADED_FILES }));
             break;
           }
           if (file.size > MAX_TEXT_FILE_BYTES) {
-            setAgentError(t(lang, 'solve.uploadTooLarge'));
+            setChatError(t(lang, 'solve.uploadTooLarge'));
             continue;
           }
           const content = (await file.text().catch(() => '')).trim().slice(0, MAX_TEXT_FILE_CHARS);
@@ -350,7 +312,7 @@ export function AgentTab({
           });
           continue;
         }
-        setAgentError(t(lang, 'solve.uploadUnsupported'));
+        setChatError(t(lang, 'solve.uploadUnsupported'));
       }
 
       if (addedText.length > 0) {
@@ -408,24 +370,12 @@ export function AgentTab({
     },
     [ingestFiles],
   );
-  const activeProfile = activeProfileText(
-    settings,
-    snapshot?.activeUrl || latestSnapshot()?.url || undefined,
-  );
   const {
     presentPlan,
     previewPlan,
     apply: applyAutofill,
     reset: resetAutofill,
   } = autofill;
-
-  const voice = useVoiceInput({
-    onTranscript: (text) => setDraft(text),
-    onFinal: (text) => setDraft(text),
-    getCurrentText: () => draft,
-    lang: settings.replyLanguage,
-    uiLanguage: lang,
-  });
 
   const appendEntries = useCallback((...items: Omit<SolveEntry, 'id'>[]): SolveEntry[] => {
     const created = items.map((item) => ({ ...item, id: (nextSolveEntryId += 1) }));
@@ -493,34 +443,7 @@ export function AgentTab({
     return () => window.removeEventListener('pagehide', flush);
   }, [tabId]);
 
-  // Hydrate live autonomous agent run state from the service worker.
-  useEffect(() => {
-    let alive = true;
-    void chrome.runtime
-      .sendMessage({ type: 'agent-state' } satisfies RuntimeMessage)
-      .then((reply) => {
-        if (!alive) return;
-        const parsed = reply as AgentStateReply | undefined;
-        if (parsed?.ok && parsed.snapshot) {
-          if (initialAgentIdsRef.current === null) {
-            initialAgentIdsRef.current = new Set(parsed.snapshot.messages.map((m) => m.id));
-          }
-          setSnapshot(parsed.snapshot);
-        } else if (initialAgentIdsRef.current === null) {
-          initialAgentIdsRef.current = new Set();
-        }
-      })
-      .catch(() => {
-        if (initialAgentIdsRef.current === null) {
-          initialAgentIdsRef.current = new Set();
-        }
-      });
-    return () => {
-      alive = false;
-    };
-  }, [tabId]);
-
-  // Listen to worker broadcasts: live agent updates, file downloads, Chrome AI proxy, circle-to-select.
+  // Listen to worker broadcasts: Chrome AI proxy and circle-to-select.
   useEffect(() => {
     const onMessage = (
       rawMessage: unknown,
@@ -558,7 +481,7 @@ export function AgentTab({
           snapshot: message.snapshot ?? null,
           ...(message.snappedText ? { snappedText: message.snappedText } : {}),
         }).then((added) => {
-          if (!added || isAnyRunning) return;
+          if (!added || isSolveRunning) return;
           if (message.action === 'csv') {
             void sendSolveFollowUpRef.current(undefined, {
               overrideShots: [added],
@@ -583,29 +506,14 @@ export function AgentTab({
         return undefined;
       }
 
-      if (message.type === 'agent-update') {
-        if (tabId === null || message.tabId === tabId) {
-          setSnapshot(message.snapshot);
-          setAgentError(null);
-        }
-        return undefined;
-      }
-
-      if (message.type === 'agent-save-file') {
-        if (tabId === null || message.tabId === tabId) {
-          triggerDownload(message.filename, message.content, message.mimeType);
-        }
-        return undefined;
-      }
-
-      if (message.type === 'agent-llm-proxy-abort') {
+      if (message.type === 'chrome-ai-proxy-abort') {
         if (tabId === null || message.tabId === tabId) {
           abortActiveProxies();
         }
         return undefined;
       }
 
-      if (message.type === 'agent-llm-proxy') {
+      if (message.type === 'chrome-ai-proxy') {
         if (tabId !== null && message.tabId !== tabId) return undefined;
         const controller = new AbortController();
         proxyControllersRef.current.add(controller);
@@ -618,14 +526,14 @@ export function AgentTab({
             })) {
               if (event.type === 'text') text += event.text;
               else if (event.type === 'error') {
-                sendResponse({ ok: false, error: event.message } satisfies AgentLlmProxyReply);
+                sendResponse({ ok: false, error: event.message } satisfies ChromeAiProxyReply);
                 return;
               }
             }
-            sendResponse({ ok: true, text } satisfies AgentLlmProxyReply);
+            sendResponse({ ok: true, text } satisfies ChromeAiProxyReply);
           } catch (err) {
             const msg = err instanceof Error ? err.message : 'chrome built-in ai request failed.';
-            sendResponse({ ok: false, error: msg } satisfies AgentLlmProxyReply);
+            sendResponse({ ok: false, error: msg } satisfies ChromeAiProxyReply);
           } finally {
             proxyControllersRef.current.delete(controller);
           }
@@ -638,7 +546,7 @@ export function AgentTab({
 
     chrome.runtime.onMessage.addListener(onMessage);
     return () => chrome.runtime.onMessage.removeListener(onMessage);
-  }, [abortActiveProxies, active, addCroppedShot, appendEntries, isAnyRunning, lang, settings.replyLanguage, tabId]);
+  }, [abortActiveProxies, active, addCroppedShot, appendEntries, isSolveRunning, lang, settings.replyLanguage, tabId]);
 
   // Hydrate recent headless autofill (Alt+Shift+F / Alt+Shift+G / right-click) so user can follow up cleanly.
   useEffect(() => {
@@ -685,19 +593,12 @@ export function AgentTab({
     };
   }, [active, isSolveRunning, appendEntries]);
 
-  // Auto-scroll timeline as steps & replies arrive.
+  // Auto-scroll timeline as replies arrive.
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
-  }, [
-    entries.length,
-    run.text,
-    isAgentRunning,
-    queuedMessages.length,
-    snapshot?.messages.length,
-    snapshot?.pendingPrompt?.id,
-  ]);
+  }, [entries.length, run.text, isSolveRunning]);
 
   // Spatial guidance marks helper
   const pushMarksIfChanged = useCallback(
@@ -739,7 +640,7 @@ export function AgentTab({
 
   const runSolveTask = useCallback(
     async (trigger: 'solve' | 'autofill' = 'solve', scopeOverride?: AutofillScope) => {
-      if (isAnyRunning || shots.busy) return;
+      if (isSolveRunning || shots.busy) return;
       const isAutofill = trigger === 'autofill';
       const scope: AutofillScope =
         scopeOverride ?? (isAutofill ? settings.autofillDefaultScope : 'viewport');
@@ -749,7 +650,7 @@ export function AgentTab({
       const typedNote = draft.trim();
       const abuseBlock = detectAbusiveUserPrompt(typedNote);
       if (abuseBlock) {
-        setAgentError(abuseBlock);
+        setChatError(abuseBlock);
         return;
       }
 
@@ -781,7 +682,7 @@ export function AgentTab({
 
       setMode(trigger);
       if (isAutofill) setActiveAutofillScope(scope);
-      setAgentError(null);
+      setChatError(null);
       resetAutofill();
       lastMarksSig.current = '';
       chrome.runtime.sendMessage({ type: 'clear-guidance' } satisfies RuntimeMessage).catch(() => {});
@@ -789,6 +690,7 @@ export function AgentTab({
       const includeAutofill = Boolean(activeSnapshot?.fields.length) && wantSnapshot;
       const hasFullViewportShot = activeShots.some((s) => !s.cropped);
       const includeSpatial = !isAutofill && hasFullViewportShot;
+      const profile = includeAutofill ? activeProfileText(settings, activeSnapshot?.url) : '';
 
       const snappedContext = activeShots
         .map((s) => s.snappedText)
@@ -811,7 +713,7 @@ export function AgentTab({
         includeAutofill || needPageTextForChromeAi ? activeSnapshot : null,
         {
           includePageText: domOnlyFast || isFullPage || needPageTextForChromeAi,
-          profile: includeAutofill ? activeProfile : '',
+          profile,
         },
       );
 
@@ -931,7 +833,7 @@ export function AgentTab({
       });
     },
     [
-      isAnyRunning,
+      isSolveRunning,
       shots.busy,
       shots.shots,
       settings,
@@ -941,7 +843,6 @@ export function AgentTab({
       captureShot,
       resetAutofill,
       attachedTabs,
-      activeProfile,
       appendEntries,
       patchEntryModelText,
       shotParts,
@@ -951,6 +852,7 @@ export function AgentTab({
       presentPlan,
       clearLive,
       clearShots,
+      lang,
     ],
   );
 
@@ -966,11 +868,11 @@ export function AgentTab({
       },
     ) => {
       const hasOverrideShots = Boolean(options?.overrideShots?.length);
-      if (isAnyRunning || (!hasOverrideShots && !options?.preserveComposer && shots.busy)) return;
+      if (isSolveRunning || (!hasOverrideShots && !options?.preserveComposer && shots.busy)) return;
       const text = (overrideText ?? draft).trim();
       const abuseBlock = detectAbusiveUserPrompt(text);
       if (abuseBlock) {
-        setAgentError(abuseBlock);
+        setChatError(abuseBlock);
         return;
       }
       const activeShots: Shot[] = hasOverrideShots
@@ -991,80 +893,27 @@ export function AgentTab({
         return;
       }
 
-      const scope: AutofillScope =
-        mode === 'autofill' ? activeAutofillScope : settings.autofillDefaultScope;
-      const isFullPage = scope === 'page';
-      const wantSnapshot =
-        !options?.skipAutofill &&
-        (mode === 'autofill' || settings.autofillMode !== 'off' || settings.provider === 'chrome-ai');
-      let activeSnapshot: DomSnapshot | null = wantSnapshot ? latestSnapshot() : null;
-      if (wantSnapshot && !activeSnapshot) {
-        activeSnapshot = await fetchLiveSnapshot(scope);
-      }
+      const prepared = await prepareChatFollowUp({
+        text,
+        activeShots,
+        activeTabs,
+        activeFiles,
+        priorEntries: entriesRef.current,
+        shotParts,
+        mode,
+        activeAutofillScope,
+        settings,
+        latestSnapshot,
+        fetchSnapshot: fetchLiveSnapshot,
+        lang,
+        options,
+      });
 
-      const includeAutofill =
-        Boolean(activeSnapshot?.fields.length) && wantSnapshot && !options?.skipAutofill;
-      const includeSpatial = !options?.skipAutofill && activeShots.some((s) => !s.cropped);
-      const snappedContext = activeShots
-        .map((s) => s.snappedText)
-        .filter((txt): txt is string => Boolean(txt?.trim()))
-        .join('\n');
-
-      const tabSuffix = [
-        ...activeTabs.map((tab) => `@tab ${tab.title}`),
-        ...activeFiles.map((file) => file.name),
-      ].join(' · ');
-      const contextSuffix = tabSuffix ? `\n${tabSuffix}` : '';
-      const visibleUserText =
-        (options?.visibleText ??
-          (text ||
-            (activeFiles.length
-              ? activeFiles.map((file) => file.name).join(', ')
-              : activeTabs.length
-                ? t(lang, 'agent.useAttachedTab')
-                : t(lang, 'agent.lookAtScreenshot')))) + contextSuffix;
-
-      const promptBase =
-        options?.promptText ??
-        (text ||
-          (activeFiles.length
-            ? 'Inspect the attached file(s) and respond.'
-            : activeTabs.length
-              ? 'Use the attached reference tab context.'
-              : 'Inspect this screenshot and respond.'));
-      const promptWithSnap = snappedContext
-        ? `${promptBase}\n\nSelected element text:\n${snappedContext}`
-        : promptBase;
-      const filesBlock = activeFiles
-        .map((file) => `Attached file (${file.name}):\n${file.content}`)
-        .join('\n\n');
-      const promptWithFiles = filesBlock ? `${promptWithSnap}\n\n${filesBlock}` : promptWithSnap;
-      const promptWithTabs = withAttachedTabs(promptWithFiles, activeTabs);
-      const needPageTextForChromeAi = settings.provider === 'chrome-ai' && !options?.skipAutofill;
-      const promptText = withFieldSnapshot(
-        promptWithTabs,
-        includeAutofill || needPageTextForChromeAi ? activeSnapshot : null,
-        {
-          includePageText: Boolean(activeSnapshot?.fields.length) || needPageTextForChromeAi,
-          profile: includeAutofill ? activeProfile : '',
-        },
-      );
-
-      const history: Turn[] = [
-        ...entriesRef.current.map((entry) => ({
-          role: entry.role,
-          parts: [textPart(entry.modelText ?? entry.text)],
-        })),
-        {
-          role: 'user' as const,
-          parts: [
-            ...shotParts(activeShots, { useSom: includeAutofill && !isFullPage }),
-            textPart(promptText),
-          ],
-        },
-      ];
-
-      appendEntries({ role: 'user', text: visibleUserText, modelText: visibleUserText });
+      appendEntries({
+        role: 'user',
+        text: prepared.visibleUserText,
+        modelText: prepared.visibleUserText,
+      });
       if (useComposerExtras) {
         setDraft('');
         setAttachedTabs([]);
@@ -1073,30 +922,24 @@ export function AgentTab({
       } else if (options?.overrideShots) {
         for (const shotItem of options.overrideShots) removeShot(shotItem.id);
       }
-      setAgentError(null);
+      setChatError(null);
       lastMarksSig.current = '';
 
       preloadMarkdown();
       await startRun({
-        system: chatPrompt({
-          replyLanguage: settings.replyLanguage,
-          codeLanguage: settings.codeLanguage,
-          includeAutofill,
-          includeSpatial,
-          includeNextActions: false,
-        }),
-        turns: history,
+        system: prepared.system,
+        turns: prepared.turns,
         settings,
         keys,
         onRawText(rawText) {
-          pushMarksIfChanged(rawText, includeSpatial);
-          if (!includeAutofill) return;
-          const partial = extractPartialAutofillPlan(rawText, activeSnapshot);
+          pushMarksIfChanged(rawText, prepared.includeSpatial);
+          if (!prepared.includeAutofill) return;
+          const partial = extractPartialAutofillPlan(rawText, prepared.activeSnapshot);
           if (partial) previewPlan(partial, { force: mode === 'autofill' });
         },
         onFinish(result) {
           const guidance = extractGuidance(result.rawText);
-          const extracted = extractAutofillPlan(result.rawText, activeSnapshot);
+          const extracted = extractAutofillPlan(result.rawText, prepared.activeSnapshot);
           const planContext = formatAutofillPlanContext(extracted.plan);
           const displayText =
             guidance.displayText ||
@@ -1117,7 +960,7 @@ export function AgentTab({
           setAnswer(displayText);
           clearLive();
 
-          if (includeSpatial && guidance.marks.length > 0) {
+          if (prepared.includeSpatial && guidance.marks.length > 0) {
             chrome.runtime
               .sendMessage({
                 type: 'set-guidance',
@@ -1130,7 +973,7 @@ export function AgentTab({
             void presentPlan(extracted.plan, {
               force: mode === 'autofill' || settings.autofillMode !== 'off',
               focusFirst:
-                isFullPage && extracted.plan.actions.length > 1
+                prepared.isFullPage && extracted.plan.actions.length > 1
                   ? false
                   : settings.autofillTabToAccept,
             }).then((appliedResult) => {
@@ -1146,7 +989,7 @@ export function AgentTab({
       });
     },
     [
-      isAnyRunning,
+      isSolveRunning,
       shots.busy,
       shots.shots,
       draft,
@@ -1157,7 +1000,6 @@ export function AgentTab({
       settings,
       keys,
       latestSnapshot,
-      activeProfile,
       shotParts,
       appendEntries,
       patchEntryModelText,
@@ -1186,14 +1028,14 @@ export function AgentTab({
 
   const handleSummarizePage = useCallback(async () => {
     setToolsOpen(false);
-    if (isAnyRunning || summarizing) return;
-    setAgentError(null);
+    if (isSolveRunning || summarizing) return;
+    setChatError(null);
     setSummarizing(true);
     try {
       const snap = await fetchLiveSnapshot('page');
       const pageText = snap?.pageText?.trim() ?? '';
       if (!pageText) {
-        setAgentError(t(lang, 'agent.summarizeEmpty'));
+        setChatError(t(lang, 'agent.summarizeEmpty'));
         return;
       }
       const onDevice = await tryChromeSummarizer(pageText, {
@@ -1224,13 +1066,13 @@ export function AgentTab({
     } finally {
       setSummarizing(false);
     }
-  }, [appendEntries, isAnyRunning, lang, settings.replyLanguage, summarizing]);
+  }, [appendEntries, isSolveRunning, lang, settings.replyLanguage, summarizing]);
 
   const handleRewriteDraft = useCallback(async () => {
     setToolsOpen(false);
     const raw = draft.trim();
-    if (!raw || isAnyRunning || rewriting) return;
-    setAgentError(null);
+    if (!raw || isSolveRunning || rewriting) return;
+    setChatError(null);
     setRewriting(true);
     const controller = new AbortController();
     proxyControllersRef.current.add(controller);
@@ -1264,113 +1106,23 @@ export function AgentTab({
       const cleaned = out.trim();
       if (controller.signal.aborted) return;
       if (cleaned) setDraft(cleaned);
-      else setAgentError(errMsg || t(lang, 'agent.rewriteFailed'));
+      else setChatError(errMsg || t(lang, 'agent.rewriteFailed'));
     } catch {
-      if (!controller.signal.aborted) setAgentError(t(lang, 'agent.rewriteFailed'));
+      if (!controller.signal.aborted) setChatError(t(lang, 'agent.rewriteFailed'));
     } finally {
       proxyControllersRef.current.delete(controller);
       if (!controller.signal.aborted) setRewriting(false);
     }
-  }, [draft, isAnyRunning, keys, lang, rewriting, settings]);
+  }, [draft, isSolveRunning, keys, lang, rewriting, settings]);
 
   // -------------------------------------------------------------------------
-  // Autonomous Browser Agent actions
+  // Unified chat submit
 
-  const handleCompact = useCallback(async () => {
-    await chrome.runtime
-      .sendMessage({ type: 'agent-compact' } satisfies RuntimeMessage)
-      .catch(() => {});
-  }, []);
-
-  const submitAgentPrompt = useCallback(
-    async (
-      overridePrompt?: string,
-      context?: string,
-      activeDelivery: 'queue' | 'now' = 'queue',
-    ) => {
-      const prompt = (overridePrompt ?? draft).trim();
-      if (!prompt || busyStart) return;
-      if (/^\/compact$/i.test(prompt)) {
-        setDraft('');
-        await handleCompact();
-        return;
-      }
-
-      setAgentError(null);
-      setDraft('');
-
-      if (isAgentActive) {
-        const reply = (await chrome.runtime
-          .sendMessage(
-            activeDelivery === 'now'
-              ? ({ type: 'agent-steer', text: prompt } satisfies RuntimeMessage)
-              : ({ type: 'agent-queue', text: prompt } satisfies RuntimeMessage),
-          )
-          .catch(() => null)) as AckReply | null;
-        if (!reply?.ok) {
-          setDraft(prompt);
-          setAgentError(reply?.error ?? t(lang, 'agent.steerFailed'));
-        }
-        return;
-      }
-
-      setBusyStart(true);
-      try {
-        const reply = (await chrome.runtime
-          .sendMessage({
-            type: 'agent-start',
-            prompt,
-            mode: agentMode,
-            ...(context?.trim() ? { context: context.trim().slice(0, 1_400) } : {}),
-          } satisfies RuntimeMessage)
-          .catch(() => null)) as AgentStateReply | null;
-        if (!reply?.ok) {
-          setAgentError(reply?.error ?? t(lang, 'agent.startFailed'));
-          setDraft(prompt);
-        } else if (reply.snapshot) {
-          setSnapshot(reply.snapshot);
-        }
-      } finally {
-        setBusyStart(false);
-      }
-    },
-    [busyStart, draft, handleCompact, isAgentActive, lang, agentMode],
-  );
-
-  // Unified composer submit: steers active agent, sends attached shots/tabs to Solve, or starts Agent!
   const handleComposerSubmit = useCallback(() => {
-    if (isAgentActive) {
-      void submitAgentPrompt();
-      return;
-    }
-    if (shots.shots.length > 0 || attachedTabs.length > 0 || uploadedFiles.length > 0) {
-      void sendSolveFollowUp();
-      return;
-    }
-    const trimmed = draft.trim();
-    if (!trimmed) return;
-    const latestSolveContext =
-      [...entriesRef.current].reverse().find((e) => e.role === 'assistant')?.text ?? answer;
-    const webSearchDirective = webSearch
-      ? 'Web search mode is ON: search the live web in the browser (e.g. Google or DuckDuckGo) to verify current facts, read the top relevant source(s), and cite URLs in your answer.'
-      : '';
-    const combinedContext = [webSearchDirective, latestSolveContext]
-      .filter((part) => Boolean(part?.trim()))
-      .join('\n\n');
-    void submitAgentPrompt(trimmed, combinedContext || undefined);
-  }, [
-    isAgentActive,
-    shots.shots.length,
-    attachedTabs.length,
-    uploadedFiles.length,
-    draft,
-    answer,
-    webSearch,
-    submitAgentPrompt,
-    sendSolveFollowUp,
-  ]);
+    void sendSolveFollowUp();
+  }, [sendSolveFollowUp]);
 
-  // Launch or seed tasks passed into AgentTab (e.g. context-menu quote or shortcut).
+  // Launch or seed questions passed into chat (e.g. context-menu quote or shortcut).
   useEffect(() => {
     if (!seed || seed.nonce === 0 || seed.nonce === lastSeedNonceRef.current) return;
     if (!seed.prompt.trim()) return;
@@ -1380,25 +1132,15 @@ export function AgentTab({
       inputRef.current?.focus();
       return;
     }
-    void submitAgentPrompt(seed.prompt, seed.context);
-  }, [seed, submitAgentPrompt]);
+    void sendSolveFollowUpRef.current(seed.prompt);
+  }, [seed]);
 
-  const handleStopAll = useCallback(async () => {
+  const handleStopAll = useCallback(() => {
     abortActiveProxies();
     if (isSolveRunning) stopRun();
-    if (isAgentActive) {
-      await chrome.runtime
-        .sendMessage({ type: 'agent-stop' } satisfies RuntimeMessage)
-        .catch(() => {});
-    }
-  }, [abortActiveProxies, isAgentActive, isSolveRunning, stopRun]);
+  }, [abortActiveProxies, isSolveRunning, stopRun]);
 
-  const isModelThinking = Boolean(
-    active &&
-      (busyStart ||
-        (isSolveRunning && !run.text) ||
-        (isAgentRunning && !snapshot?.pendingPrompt)),
-  );
+  const isModelThinking = Boolean(active && isSolveRunning && !run.text);
 
   useEffect(() => {
     onThinkingChange?.(isModelThinking);
@@ -1406,56 +1148,33 @@ export function AgentTab({
 
   useEffect(() => () => onThinkingChange?.(false), [onThinkingChange]);
 
-  const handleClearAll = useCallback(async () => {
+  const handleClearAll = useCallback(() => {
     abortActiveProxies();
     resetRun();
     clearShots();
     resetAutofill();
     entriesRef.current = [];
     initialSolveIdsRef.current = new Set();
-    initialAgentIdsRef.current = new Set();
     hydratedContextAt.current = 0;
     setEntries([]);
     setAttachedTabs([]);
     setUploadedFiles([]);
     setAnswer('');
     setDraft('');
-    setAgentError(null);
+    setChatError(null);
     setCopiedId(null);
     setMode('solve');
     lastMarksSig.current = '';
     void patchTabSession(tabId, { solve: emptySolveSession() });
     chrome.runtime.sendMessage({ type: 'clear-guidance' } satisfies RuntimeMessage).catch(() => {});
     chrome.storage?.session?.remove?.(LAST_AUTOFILL_CONTEXT_KEY)?.catch?.(() => {});
-    await chrome.runtime
-      .sendMessage({ type: 'agent-clear' } satisfies RuntimeMessage)
-      .catch(() => {});
-    setSnapshot(null);
   }, [abortActiveProxies, tabId, resetRun, clearShots, resetAutofill]);
-
-  const handleAnswerPrompt = useCallback(async (promptAnswer: AgentPromptAnswer) => {
-    await chrome.runtime
-      .sendMessage({ type: 'agent-answer', answer: promptAnswer } satisfies RuntimeMessage)
-      .catch(() => {});
-  }, []);
-
-  const handlePromoteQueued = useCallback(async (id: string) => {
-    await chrome.runtime
-      .sendMessage({ type: 'agent-queue-send-now', id } satisfies RuntimeMessage)
-      .catch(() => {});
-  }, []);
-
-  const handleRemoveQueued = useCallback(async (id: string) => {
-    await chrome.runtime
-      .sendMessage({ type: 'agent-queue-remove', id } satisfies RuntimeMessage)
-      .catch(() => {});
-  }, []);
 
   // Cmd/Ctrl+Enter applies active autofill suggestions quickly.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-        if (autofill.plan && !autofill.busy && !isAnyRunning) {
+        if (autofill.plan && !autofill.busy && !isSolveRunning) {
           event.preventDefault();
           void applyAutofill();
         }
@@ -1463,7 +1182,7 @@ export function AgentTab({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [autofill.plan, autofill.busy, isAnyRunning, applyAutofill]);
+  }, [autofill.plan, autofill.busy, isSolveRunning, applyAutofill]);
 
   // Register keyboard / manifest command handle (`capture`, `circle`, `autofill`, `autofill-page`).
   useEffect(() => {
@@ -1494,14 +1213,10 @@ export function AgentTab({
     (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
-        if (isAgentActive) {
-          void submitAgentPrompt(undefined, undefined, event.altKey ? 'now' : 'queue');
-        } else {
-          handleComposerSubmit();
-        }
+        handleComposerSubmit();
       }
     },
-    [handleComposerSubmit, isAgentActive, submitAgentPrompt],
+    [handleComposerSubmit],
   );
 
   const copySolveEntry = useCallback((id: number, text: string) => {
@@ -1523,8 +1238,6 @@ export function AgentTab({
     return null;
   })();
 
-  const effectiveAgentMaxTurns = snapshot?.maxTurns ?? settings.agentMaxTurns;
-
   return (
     <div
       data-agent-tab
@@ -1535,7 +1248,7 @@ export function AgentTab({
         draggingFiles ? 'ring-2 ring-inset ring-accent' : ''
       }`}
     >
-      {/* Main unified conversation + solve answers + live browser action timeline */}
+      {/* Main conversation + solve answers timeline */}
       <div
         ref={bodyRef}
         className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden px-3 py-3"
@@ -1588,7 +1301,7 @@ export function AgentTab({
                   key={item.id}
                   type="button"
                   data-empty-suggestion={item.id}
-                  disabled={isAnyRunning || shots.busy || autofill.busy}
+                  disabled={isSolveRunning || shots.busy || autofill.busy}
                   onClick={item.onClick}
                   className="flex w-full cursor-pointer items-center gap-2.5 rounded-md border-0 bg-transparent px-2.5 py-2 text-left text-xs text-foreground transition-colors duration-[120ms] hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-45"
                 >
@@ -1601,7 +1314,7 @@ export function AgentTab({
           </div>
         ) : (
           <>
-            {hasClearable && !isAnyRunning ? (
+            {hasClearable && !isSolveRunning ? (
               <div className="flex shrink-0 items-center justify-end">
                 <Button
                   tone="quiet"
@@ -1610,14 +1323,14 @@ export function AgentTab({
                   aria-label={t(lang, 'agent.clear')}
                   title={t(lang, 'agent.clear')}
                   className="w-7 !px-0"
-                  onClick={() => void handleClearAll()}
+                  onClick={handleClearAll}
                 >
                   <IconTrash size={14} />
                 </Button>
               </div>
             ) : null}
 
-            {/* Solve / Autofill entries */}
+            {/* Conversation / Solve / Autofill entries */}
             {entries.map((entry) => {
               const enterClass = !initialSolveIdsRef.current.has(entry.id) ? ' tw-msg-enter' : '';
               if (entry.role === 'user') {
@@ -1630,7 +1343,7 @@ export function AgentTab({
                   </div>
                 );
               }
-              const isLastSolve = !hasAgentHistory && !isSolveRunning && entry.id === lastSolveAssistantId;
+              const isLastSolve = !isSolveRunning && entry.id === lastSolveAssistantId;
               const isCopied = copiedId === entry.id;
               return (
                 <div
@@ -1698,60 +1411,24 @@ export function AgentTab({
               </div>
             ) : null}
 
-            {/* Autonomous Browser Agent messages */}
-            {snapshot?.messages.length ? (
-              <AgentMessageList
-                messages={snapshot.messages}
-                uiLanguage={lang}
-                skipEnterIds={initialAgentIdsRef.current ?? undefined}
-                alwaysShowLastCopy={!isSolveRunning && !isAgentRunning}
-              />
-            ) : null}
-
-            {snapshot?.pendingPrompt ? (
-              <PendingPromptCard
-                prompt={snapshot.pendingPrompt}
-                lang={lang}
-                onAnswer={(ans) => void handleAnswerPrompt(ans)}
-              />
-            ) : null}
-
-            <AgentQueuedList
-              items={queuedMessages}
-              lang={lang}
-              onSendNow={(id) => void handlePromoteQueued(id)}
-              onRemove={(id) => void handleRemoveQueued(id)}
-            />
-
-            {isAnyRunning || isAwaitingUser ? (
+            {isSolveRunning ? (
               <div
                 role="status"
                 aria-live="polite"
-                data-agent-status={isAgentRunning ? 'running' : isAwaitingUser ? 'awaiting_user' : 'running'}
+                data-agent-status="running"
                 className="flex items-center gap-2 pt-1 font-mono text-2xs tabular-nums text-muted"
               >
-                {isAnyRunning ? <Spinner /> : null}
-                <span data-agent-running={isAgentRunning ? 'true' : undefined}>
-                  {isAgentRunning
-                    ? t(lang, 'agent.turnProgress', {
-                        turn: Math.max(1, snapshot?.turn ?? 1),
-                        max: effectiveAgentMaxTurns > 0 ? effectiveAgentMaxTurns : '∞',
-                      })
-                    : isAwaitingUser
-                      ? t(lang, 'agent.awaitingUser')
-                      : t(lang, 'agent.running')}
-                </span>
-                {isAnyRunning ? (
-                  <Button
-                    tone="quiet"
-                    size="sm"
-                    data-agent-stop
-                    className="ml-auto text-destructive-foreground hover:bg-destructive-soft"
-                    onClick={() => void handleStopAll()}
-                  >
-                    {t(lang, 'agent.stop')}
-                  </Button>
-                ) : null}
+                <Spinner />
+                <span>{t(lang, 'agent.running')}</span>
+                <Button
+                  tone="quiet"
+                  size="sm"
+                  data-agent-stop
+                  className="ml-auto text-destructive-foreground hover:bg-destructive-soft"
+                  onClick={handleStopAll}
+                >
+                  {t(lang, 'agent.stop')}
+                </Button>
               </div>
             ) : null}
           </>
@@ -1759,23 +1436,9 @@ export function AgentTab({
       </div>
 
       {/* Notices, AutofillBar, Attached Tabs, and Queued Screenshots */}
-      {agentError || voice.error || shots.error || run.error ? (
+      {chatError || shots.error || run.error ? (
         <div className="flex shrink-0 flex-col gap-1.5 px-3 pb-1.5">
-          {agentError ? <Note tone="bad">{agentError}</Note> : null}
-          {voice.error ? (
-            <Note tone="bad">
-              {voice.error}{' '}
-              {voice.needsMicPermission ? (
-                <button
-                  type="button"
-                  onClick={voice.requestMicAccess}
-                  className="cursor-pointer border-0 bg-transparent p-0 font-medium text-accent underline underline-offset-2"
-                >
-                  {t(lang, 'solve.allowMic')}
-                </button>
-              ) : null}
-            </Note>
-          ) : null}
+          {chatError ? <Note tone="bad">{chatError}</Note> : null}
           {shots.error ? <Note tone="bad">{shots.error}</Note> : null}
           {run.error ? <Note tone="bad">{run.error}</Note> : null}
         </div>
@@ -1857,13 +1520,7 @@ export function AgentTab({
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={onComposerKeyDown}
             onPaste={handleComposerPaste}
-            placeholder={
-              voice.listening
-                ? t(lang, 'solve.placeholderListening')
-                : isAgentActive || busyStart || hasAnyContent
-                  ? t(lang, 'agent.placeholderSteer')
-                  : t(lang, 'agent.placeholder')
-            }
+            placeholder={t(lang, hasAnyContent ? 'agent.placeholderSteer' : 'agent.placeholder')}
             className="max-h-28 min-h-[40px] w-full resize-none border-0 bg-transparent p-0 text-sm leading-[1.55] text-foreground outline-none placeholder:text-subtle"
           />
 
@@ -1872,7 +1529,7 @@ export function AgentTab({
               type="button"
               data-action="agent-capture"
               aria-label={t(lang, 'solve.screenshot')}
-              disabled={isAnyRunning || shots.busy}
+              disabled={isSolveRunning || shots.busy}
               onClick={() =>
                 void captureShot({ includeSnapshot: settings.autofillMode !== 'off' })
               }
@@ -1889,7 +1546,7 @@ export function AgentTab({
               data-action="agent-circle"
               aria-label={t(lang, circling ? 'solve.cancelCircle' : 'solve.circle')}
               aria-pressed={circling}
-              disabled={isAnyRunning || shots.busy}
+              disabled={isSolveRunning || shots.busy}
               onClick={() => void toggleCircleSelect()}
               title={t(lang, 'solve.circleTitle', {
                 key: formatShortcutDisplay(settings.shortcuts.circleSelect),
@@ -1907,7 +1564,7 @@ export function AgentTab({
               type="button"
               data-action="agent-autofill"
               aria-label={t(lang, 'solve.autofill')}
-              disabled={isAnyRunning || shots.busy || autofill.busy}
+              disabled={isSolveRunning || shots.busy || autofill.busy}
               onClick={() => {
                 setToolsOpen(false);
                 handleAutofillAction(settings.autofillDefaultScope);
@@ -1971,7 +1628,7 @@ export function AgentTab({
                   data-action="agent-upload"
                   aria-label={t(lang, 'solve.upload')}
                   title={t(lang, 'solve.uploadTitle')}
-                  disabled={isAnyRunning || shots.busy}
+                  disabled={isSolveRunning || shots.busy}
                   onClick={() => {
                     fileInputRef.current?.click();
                     setToolsOpen(false);
@@ -1988,7 +1645,7 @@ export function AgentTab({
                   attached={attachedTabs}
                   onAttach={(tab) => setAttachedTabs((curr) => [...curr, tab])}
                   onClosePopover={() => setToolsOpen(false)}
-                  disabled={isAnyRunning}
+                  disabled={isSolveRunning}
                   uiLanguage={lang}
                 />
 
@@ -1998,7 +1655,7 @@ export function AgentTab({
                   data-action="agent-summarize"
                   aria-label={t(lang, 'solve.summarize')}
                   title={t(lang, 'solve.summarizeTitle')}
-                  disabled={isAnyRunning || summarizing}
+                  disabled={isSolveRunning || summarizing}
                   onClick={() => void handleSummarizePage()}
                   className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent px-2 text-left text-xs text-foreground transition-colors duration-[120ms] hover:bg-elevated-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-45"
                 >
@@ -2014,7 +1671,7 @@ export function AgentTab({
                   data-action="agent-rewrite"
                   aria-label={t(lang, 'solve.rewriteDraft')}
                   title={t(lang, 'solve.rewriteDraftTitle')}
-                  disabled={isAnyRunning || rewriting || !draft.trim()}
+                  disabled={isSolveRunning || rewriting || !draft.trim()}
                   onClick={() => void handleRewriteDraft()}
                   className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent px-2 text-left text-xs text-foreground transition-colors duration-[120ms] hover:bg-elevated-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-45"
                 >
@@ -2022,28 +1679,6 @@ export function AgentTab({
                     {rewriting ? <Spinner /> : <IconEdit size={14} />}
                   </span>
                   <span className="min-w-0 flex-1 truncate">{t(lang, 'solve.rewriteDraft')}</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitemcheckbox"
-                  aria-checked={webSearch}
-                  data-action="agent-web-search"
-                  aria-label={t(lang, 'solve.webSearch')}
-                  title={t(lang, 'solve.webSearchTitle')}
-                  disabled={isAnyRunning}
-                  onClick={() => setWebSearch((on) => !on)}
-                  className={`flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm border-0 px-2 text-left text-xs transition-colors duration-[120ms] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-45 ${
-                    webSearch
-                      ? 'bg-elevated-hover font-medium text-foreground'
-                      : 'bg-transparent text-foreground hover:bg-elevated-hover'
-                  }`}
-                >
-                  <span className="inline-flex shrink-0 text-muted">
-                    <IconGlobe size={14} />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{t(lang, 'solve.webSearch')}</span>
-                  {webSearch ? <IconCheck size={14} className="shrink-0 text-accent" /> : null}
                 </button>
 
                 {canAdjustEffort ? (
@@ -2054,7 +1689,7 @@ export function AgentTab({
                     data-action="agent-deep-thinking"
                     aria-label={t(lang, 'solve.deepThinking')}
                     title={t(lang, 'solve.deepThinkingTitle')}
-                    disabled={isAnyRunning}
+                    disabled={isSolveRunning}
                     onClick={() =>
                       void update({ effort: deepThinking ? 'low' : lastHighEffortRef.current })
                     }
@@ -2075,52 +1710,14 @@ export function AgentTab({
             </div>
 
             <div className="ml-auto flex items-center gap-1">
-              {voice.supported ? (
-                <button
-                  type="button"
-                  data-action="agent-mic"
-                  aria-pressed={voice.listening}
-                  aria-label={t(lang, voice.listening ? 'solve.rec' : 'solve.mic')}
-                  {...voice.buttonHandlers}
-                  title={t(lang, 'solve.micTitle')}
-                  className={`relative inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border-0 p-0 transition-[color,background-color,transform] duration-100 ease-out active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
-                    voice.listening
-                      ? 'bg-destructive-soft text-destructive-foreground'
-                      : 'bg-transparent text-muted hover:bg-elevated hover:text-foreground'
-                  }`}
-                >
-                  <IconMic size={14} />
-                  {voice.listening ? (
-                    <span
-                      className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-destructive"
-                      aria-hidden="true"
-                    />
-                  ) : null}
-                </button>
-              ) : null}
-              {isAgentActive ? (
-                <Button
-                  tone="quiet"
-                  size="sm"
-                  data-agent-send-now
-                  aria-label={t(lang, 'agent.sendNow')}
-                  title={`${t(lang, 'agent.sendNow')} (Alt+Enter)`}
-                  className="w-7 !px-0"
-                  disabled={busyStart || !draft.trim()}
-                  onClick={() => void submitAgentPrompt(undefined, undefined, 'now')}
-                >
-                  <IconBolt size={14} />
-                </Button>
-              ) : null}
               <Button
                 tone="accent"
                 size="md"
                 data-agent-send
-                aria-label={t(lang, isAgentActive ? 'agent.queue' : 'agent.run')}
-                title={isAgentActive ? `${t(lang, 'agent.queue')} (Enter)` : t(lang, 'agent.run')}
+                aria-label={t(lang, 'agent.run')}
+                title={t(lang, 'agent.run')}
                 className="w-8 !px-0"
                 disabled={
-                  busyStart ||
                   isSolveRunning ||
                   (!draft.trim() && !shots.shots.length && !attachedTabs.length && !uploadedFiles.length)
                 }
@@ -2129,14 +1726,14 @@ export function AgentTab({
                 <span className="relative flex h-4 w-4 items-center justify-center">
                   <span
                     className={`absolute inset-0 flex items-center justify-center transition-opacity duration-[120ms] motion-reduce:transition-none ${
-                      busyStart || isSolveRunning ? 'opacity-0' : 'opacity-100'
+                      isSolveRunning ? 'opacity-0' : 'opacity-100'
                     }`}
                   >
-                    {isAgentActive ? <IconQueue size={14} /> : <IconSend size={14} />}
+                    <IconSend size={14} />
                   </span>
                   <span
                     className={`absolute inset-0 flex items-center justify-center transition-opacity duration-[120ms] motion-reduce:transition-none ${
-                      busyStart || isSolveRunning ? 'opacity-100' : 'opacity-0'
+                      isSolveRunning ? 'opacity-100' : 'opacity-0'
                     }`}
                   >
                     <Spinner />
@@ -2146,10 +1743,6 @@ export function AgentTab({
             </div>
           </div>
         </div>
-
-        {isAgentActive ? (
-          <p className="m-0 pt-1.5 text-2xs text-subtle">{t(lang, 'agent.steeringHint')}</p>
-        ) : null}
 
         <UsageLine usage={effectiveUsage} price={effectivePrice} model={effectiveModel} uiLanguage={lang} />
       </div>

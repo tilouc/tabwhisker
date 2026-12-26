@@ -37,36 +37,6 @@ export function IconSend({ size = 14, className }: IconProps): JSX.Element {
   );
 }
 
-export function IconQueue({ size = 14, className }: IconProps): JSX.Element {
-  return (
-    <Svg size={size} className={className}>
-      <path d="M11 12H3" />
-      <path d="M16 6H3" />
-      <path d="M16 18H3" />
-      <path d="M18 9v6" />
-      <path d="M21 12h-6" />
-    </Svg>
-  );
-}
-
-export function IconBolt({ size = 14, className }: IconProps): JSX.Element {
-  return (
-    <Svg size={size} className={className}>
-      <path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z" />
-    </Svg>
-  );
-}
-
-export function IconMic({ size = 14, className }: IconProps): JSX.Element {
-  return (
-    <Svg size={size} className={className}>
-      <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
-      <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
-      <line x1="12" x2="12" y1="19" y2="22" />
-    </Svg>
-  );
-}
-
 export function IconCamera({ size = 14, className }: IconProps): JSX.Element {
   return (
     <Svg size={size} className={className}>
@@ -107,16 +77,6 @@ export function IconWand({ size = 14, className }: IconProps): JSX.Element {
       <path d="M17.8 6.2 19 5" />
       <path d="m3 21 9-9" />
       <path d="M12.2 6.2 11 5" />
-    </Svg>
-  );
-}
-
-export function IconGlobe({ size = 14, className }: IconProps): JSX.Element {
-  return (
-    <Svg size={size} className={className}>
-      <circle cx="12" cy="12" r="10" />
-      <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
-      <path d="M2 12h20" />
     </Svg>
   );
 }
