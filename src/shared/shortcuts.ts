@@ -3,7 +3,6 @@
 // dependencies so every rule is unit-tested directly under vitest.
 
 export const SHORTCUT_IDS = [
-  'autofill',
   'autofillPage',
   'circleSelect',
   'toggleWindow',
@@ -30,16 +29,9 @@ export interface ShortcutMeta {
 export const SHORTCUT_META: readonly ShortcutMeta[] = [
   {
     id: 'autofillPage',
-    label: 'autofill full page',
-    hint: 'fills all visible fields/questions across the entire scrollable page.',
+    label: 'fill whole page',
+    hint: 'every field on the page, including below the fold.',
     chromeCommand: 'autofill-page',
-    allowBareKey: false,
-  },
-  {
-    id: 'autofill',
-    label: 'autofill visible area',
-    hint: 'fills only the fields/questions currently visible in your viewport.',
-    chromeCommand: 'autofill',
     allowBareKey: false,
   },
   {
@@ -83,8 +75,7 @@ export const SHORTCUT_META: readonly ShortcutMeta[] = [
 ] as const;
 
 export const DEFAULT_SHORTCUTS: ShortcutMap = {
-  autofill: 'Alt+Shift+F',
-  autofillPage: 'Alt+Shift+G',
+  autofillPage: 'Alt+Shift+F',
   circleSelect: 'Alt+Shift+C',
   toggleWindow: 'Alt+Shift+W',
   capture: 'Alt+Shift+S',
@@ -156,6 +147,8 @@ export function normalizeShortcut(raw: unknown): string {
   return [...orderedMods, mainKey].join('+');
 }
 
+const OLD_AUTOFILL_PAGE_DEFAULT = 'Alt+Shift+G';
+
 export function coerceShortcuts(raw: unknown): ShortcutMap {
   const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<ShortcutId, unknown>>;
   const out = { ...DEFAULT_SHORTCUTS };
@@ -165,7 +158,12 @@ export function coerceShortcuts(raw: unknown): ShortcutMap {
       out[id] = '';
     } else if (typeof candidate === 'string') {
       const normalized = normalizeShortcut(candidate);
-      if (normalized) out[id] = normalized;
+      if (normalized) {
+        out[id] =
+          id === 'autofillPage' && normalized === OLD_AUTOFILL_PAGE_DEFAULT
+            ? DEFAULT_SHORTCUTS.autofillPage
+            : normalized;
+      }
     }
   }
   return out;

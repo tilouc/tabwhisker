@@ -12,7 +12,6 @@ import {
 import {
   describePage,
   EMPTY_PENDING,
-  isCircleAction,
   isFrameMessage,
   isInjectable,
   queuePending,
@@ -29,8 +28,8 @@ import {
   KEYS_KEY,
   loadKeys,
   loadSettings,
+  MAX_PROFILE_CHARS,
   MAX_SIZE,
-  MIN_OPACITY,
   MIN_SIZE,
   resizeGeometry,
   saveSettings,
@@ -131,17 +130,6 @@ describe('isInjectable', () => {
   });
 });
 
-describe('isCircleAction', () => {
-  it('accepts only supported post-crop actions', () => {
-    expect(isCircleAction('ask')).toBe(true);
-    expect(isCircleAction('csv')).toBe(true);
-    expect(isCircleAction('translate')).toBe(true);
-    expect(isCircleAction('delete')).toBe(false);
-    expect(isCircleAction(undefined)).toBe(false);
-    expect(isCircleAction(null)).toBe(false);
-  });
-});
-
 describe('isFrameMessage', () => {
   it('accepts only messages on our channel', () => {
     expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'ready' })).toBe(true);
@@ -178,14 +166,12 @@ describe('coerceSettings', () => {
       provider: 'google',
       models: { google: 'gemini-4-neon' },
       effort: 'low',
-      codeLanguage: 'rust',
       replyLanguage: 'french',
       accent: '#1c9c9c',
     });
     expect(settings.provider).toBe('google');
     expect(settings.models.google).toBe('gemini-4-neon');
     expect(settings.effort).toBe('low');
-    expect(settings.codeLanguage).toBe('rust');
     expect(settings.replyLanguage).toBe('french');
     expect(settings.accent).toBe('#1c9c9c');
   });
@@ -195,12 +181,10 @@ describe('coerceSettings', () => {
       provider: 'mistral',
       effort: 'ludicrous',
       models: { anthropic: 42 },
-      codeLanguage: '',
     });
     expect(settings.provider).toBe(DEFAULT_SETTINGS.provider);
     expect(settings.effort).toBe(DEFAULT_SETTINGS.effort);
     expect(settings.models.anthropic).toBe(DEFAULT_MODELS.anthropic);
-    expect(settings.codeLanguage).toBe(DEFAULT_SETTINGS.codeLanguage);
   });
 
   it('fills in a model for every provider even when one is stored', () => {
@@ -214,24 +198,29 @@ describe('coerceSettings', () => {
     });
   });
 
-  it('migrates legacy autofillProfile into profiles and coerces multiple personas & siteCacheEnabled', () => {
-    const migrated = coerceSettings({ autofillProfile: 'Name: Alice' });
-    expect(migrated.profiles).toEqual([{ id: 'default', name: 'default', content: 'Name: Alice' }]);
-    expect(migrated.activeProfileId).toBe('default');
-    expect(migrated.autofillProfile).toBe('Name: Alice');
-    expect(migrated.siteCacheEnabled).toBe(true);
+  it('merges legacy multi-profile settings into one text with active profile first and nothing dropped', () => {
+    const legacySingle = coerceSettings({ autofillProfile: 'Name: Alice' });
+    expect(legacySingle.autofillProfile).toBe('Name: Alice');
+    expect('profiles' in legacySingle).toBe(false);
+    expect('activeProfileId' in legacySingle).toBe(false);
+    expect(legacySingle.siteCacheEnabled).toBe(true);
 
     const multi = coerceSettings({
       siteCacheEnabled: false,
       profiles: [
         { id: 'personal', name: 'personal', content: 'Email: p@home.org' },
         { id: 'work', name: 'work', content: 'Email: w@acme.io' },
+        { id: 'dup', name: 'dup', content: 'Email: p@home.org' },
+        { id: 'notes', name: 'notes', content: 'Tone: brief and polite' },
       ],
       activeProfileId: 'work',
     });
     expect(multi.siteCacheEnabled).toBe(false);
-    expect(multi.activeProfileId).toBe('work');
-    expect(multi.autofillProfile).toBe('Email: w@acme.io');
+    expect(multi.autofillProfile).toBe(
+      'Email: w@acme.io\n\nEmail: p@home.org\n\nTone: brief and polite',
+    );
+    expect('profiles' in multi).toBe(false);
+    expect('activeProfileId' in multi).toBe(false);
   });
 
   it('coerces fastModels and customBaseUrl safely', () => {
@@ -258,50 +247,24 @@ describe('coerceSettings', () => {
     expect(coerceSettings({ uiLanguage: 42 }).uiLanguage).toBe('en');
   });
 
-  it('coerces autofill settings and allows exact 0% transparent border opacity', () => {
-    const transparent = coerceSettings({
+  it('coerces autofill settings cleanly and caps single profile length', () => {
+    const configured = coerceSettings({
       autofillMode: 'auto',
-      autofillDefaultScope: 'viewport',
-      autofillOverlayOpacity: 0,
-      autofillTabToAccept: false,
-      autofillStatusAlerts: false,
-      autoCapture: false,
-      autofillFastMode: false,
       autofillProfile: 'Alice — engineer',
       trustedInputCdp: true,
     });
-    expect(transparent.autofillMode).toBe('auto');
-    expect(transparent.autofillDefaultScope).toBe('viewport');
-    expect(transparent.autofillOverlayOpacity).toBe(0);
-    expect(transparent.autofillTabToAccept).toBe(false);
-    expect(transparent.autofillStatusAlerts).toBe(false);
-    expect(transparent.autoCapture).toBe(false);
-    expect(transparent.autofillFastMode).toBe(false);
-    expect(transparent.autofillProfile).toBe('Alice — engineer');
-    expect(transparent.trustedInputCdp).toBe(true);
+    expect(configured.autofillMode).toBe('auto');
+    expect(configured.autofillProfile).toBe('Alice — engineer');
+    expect(configured.trustedInputCdp).toBe(true);
 
     const clamped = coerceSettings({
       autofillMode: 'bogus',
-      autofillDefaultScope: 'everywhere',
-      autofillOverlayOpacity: 4.5,
-      autofillTabToAccept: 'yes',
-      autofillStatusAlerts: 'off',
-      autoCapture: 1,
-      autofillFastMode: 'fast',
-      autofillProfile: 'x'.repeat(2500),
+      autofillProfile: 'x'.repeat(MAX_PROFILE_CHARS + 500),
       trustedInputCdp: 'true',
     });
     expect(clamped.autofillMode).toBe(DEFAULT_SETTINGS.autofillMode);
-    expect(clamped.autofillDefaultScope).toBe('page');
-    expect(clamped.autofillOverlayOpacity).toBe(1);
-    expect(clamped.autofillTabToAccept).toBe(DEFAULT_SETTINGS.autofillTabToAccept);
-    expect(clamped.autofillStatusAlerts).toBe(DEFAULT_SETTINGS.autofillStatusAlerts);
-    expect(clamped.autoCapture).toBe(DEFAULT_SETTINGS.autoCapture);
-    expect(clamped.autofillFastMode).toBe(DEFAULT_SETTINGS.autofillFastMode);
-    expect(clamped.autofillProfile).toHaveLength(2000);
+    expect(clamped.autofillProfile).toHaveLength(MAX_PROFILE_CHARS);
     expect(clamped.trustedInputCdp).toBe(false);
-
-    expect(coerceSettings({ autofillOverlayOpacity: -2 }).autofillOverlayOpacity).toBe(0);
   });
 
   it('loads settings saved by the old version without crashing and ignores removed agent keys', async () => {
@@ -399,10 +362,11 @@ describe('coerceGeometry', () => {
     expect(tooLarge.height).toBe(MAX_SIZE.height);
   });
 
-  it('clamps opacity into the visible range', () => {
-    expect(coerceGeometry({ opacity: 0 }).opacity).toBe(MIN_OPACITY);
+  it('always restores old saved window opacity back to 1', () => {
+    expect(coerceGeometry({ opacity: 0 }).opacity).toBe(1);
+    expect(coerceGeometry({ opacity: 0.2 }).opacity).toBe(1);
+    expect(coerceGeometry({ opacity: 0.35 }).opacity).toBe(1);
     expect(coerceGeometry({ opacity: 4 }).opacity).toBe(1);
-    expect(coerceGeometry({ opacity: 0.35 }).opacity).toBe(0.35);
   });
 
   it('ignores values that are not finite numbers', () => {
@@ -425,27 +389,27 @@ describe('queuePending', () => {
 
   it('preserves the order of different commands', () => {
     let pending = queuePending(EMPTY_PENDING, { commands: ['capture'] });
-    pending = queuePending(pending, { commands: ['autofill'] });
-    expect(pending.commands).toEqual(['capture', 'autofill']);
+    pending = queuePending(pending, { commands: ['autofill-page'] });
+    expect(pending.commands).toEqual(['capture', 'autofill-page']);
   });
 
   it('collapses a shortcut pressed twice in a row into one action', () => {
-    let pending = queuePending(EMPTY_PENDING, { commands: ['autofill'] });
-    pending = queuePending(pending, { commands: ['autofill'] });
-    expect(pending.commands).toEqual(['autofill']);
+    let pending = queuePending(EMPTY_PENDING, { commands: ['autofill-page'] });
+    pending = queuePending(pending, { commands: ['autofill-page'] });
+    expect(pending.commands).toEqual(['autofill-page']);
   });
 
   it('allows the same command again once something else came between', () => {
     let pending = queuePending(EMPTY_PENDING, { commands: ['capture'] });
-    pending = queuePending(pending, { commands: ['autofill'] });
+    pending = queuePending(pending, { commands: ['autofill-page'] });
     pending = queuePending(pending, { commands: ['capture'] });
-    expect(pending.commands).toEqual(['capture', 'autofill', 'capture']);
+    expect(pending.commands).toEqual(['capture', 'autofill-page', 'capture']);
   });
 
   it('does not grow without bound', () => {
     let pending = EMPTY_PENDING;
     for (let i = 0; i < 20; i += 1) {
-      pending = queuePending(pending, { commands: [i % 2 ? 'autofill' : 'capture'] });
+      pending = queuePending(pending, { commands: [i % 2 ? 'autofill-page' : 'capture'] });
     }
     expect(pending.commands).toHaveLength(4);
   });
@@ -466,12 +430,12 @@ describe('queuePending', () => {
     const withQuote = queuePending(EMPTY_PENDING, {
       quote: { text: 'one', pageTitle: 'a', pageUrl: 'https://a' },
     });
-    expect(queuePending(withQuote, { commands: ['autofill'] }).quote?.text).toBe('one');
+    expect(queuePending(withQuote, { commands: ['autofill-page'] }).quote?.text).toBe('one');
   });
 
   it('never mutates what it was given', () => {
     const before = queuePending(EMPTY_PENDING, { commands: ['capture'] });
-    queuePending(before, { commands: ['autofill'] });
+    queuePending(before, { commands: ['autofill-page'] });
     expect(before.commands).toEqual(['capture']);
     expect(EMPTY_PENDING.commands).toEqual([]);
   });
@@ -656,7 +620,7 @@ describe('ui i18n catalog (9 humanized languages)', () => {
     expect(t('ko', 'tab.settings')).toBe('설정');
     expect(t('zh', 'tab.chat')).toBe('聊天');
     expect(t('en', 'tab.chat')).toBe('chat');
-    expect(t('unknown-locale', 'agent.run')).toBe('ask');
+    expect(t('unknown-locale', 'chat.run')).toBe('ask');
     expect(isUiLanguage('xx')).toBe(false);
     const key: I18nKey = 'settings.uiLanguage';
     expect(t('es', key)).toBe('idioma de la interfaz');
@@ -687,7 +651,6 @@ describe('per-tab session persistence', () => {
         note: 'draft note',
         mode: 'autofill',
         activeAutofillScope: 'page',
-        extractFormat: 'json',
         nextActions: ['fix field 2'],
         hydratedAutofillAt: 12345,
       },

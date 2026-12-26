@@ -2,9 +2,9 @@ import { useCallback, useId, useState } from 'react';
 import { Button, INPUT_CLASSES, Note } from '~/app/components/bits';
 import { IconChevronRight, IconClose } from '~/app/components/icons';
 import { REPLY_LANGUAGES } from '~/llm/prompts';
-import { ACCENT_PRESETS, DEFAULT_ACCENT, normalizeHex } from '~/shared/accent';
+import { ACCENT_PRESETS, normalizeHex } from '~/shared/accent';
 import { t, UI_LANGUAGES, type UiLanguage } from '~/shared/i18n';
-import { MIN_OPACITY, type Settings } from '~/shared/settings';
+import type { Settings } from '~/shared/settings';
 import { MAX_BLOCKED_DOMAINS, normalizeBlockedDomain } from '~/shared/site-guard';
 import { SettingsRow, SettingsSection } from './layout';
 
@@ -12,21 +12,15 @@ export function GeneralSettingsSection({
   settings,
   lang,
   update,
-  opacity,
-  onChangeOpacity,
 }: {
   settings: Settings;
   lang: UiLanguage;
   update: (patch: Partial<Settings>) => void;
-  opacity: number;
-  onChangeOpacity(value: number): void;
 }): JSX.Element {
   const [draftBlockedDomain, setDraftBlockedDomain] = useState('');
   const [blockedDomainError, setBlockedDomainError] = useState<string | null>(null);
   const uiLangId = useId();
   const replyLangId = useId();
-  const opacityId = useId();
-  const opacityPct = Math.round(opacity * 100);
 
   const handleAddBlockedDomain = useCallback(() => {
     const normalized = normalizeBlockedDomain(draftBlockedDomain);
@@ -123,39 +117,7 @@ export function GeneralSettingsSection({
                   />
                 );
               })}
-              <input
-                className="h-5 w-7 cursor-pointer rounded-sm border border-border bg-surface p-0.5 transition-colors duration-[120ms] hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                type="color"
-                value={normalizeHex(settings.accent) ?? DEFAULT_ACCENT}
-                onChange={(event) => update({ accent: event.target.value })}
-                aria-label={t(lang, 'settings.customAccent')}
-                title={t(lang, 'settings.customAccent')}
-              />
             </div>
-          }
-        />
-
-        <SettingsRow
-          label={t(lang, 'header.windowOpacityAria')}
-          htmlFor={opacityId}
-          control={
-            <label data-opacity-control className="flex items-center gap-2">
-              <input
-                id={opacityId}
-                type="range"
-                min={MIN_OPACITY}
-                max={1}
-                step={0.05}
-                value={opacity}
-                onChange={(event) => onChangeOpacity(Number(event.target.value))}
-                aria-label={t(lang, 'header.windowOpacityAria')}
-                aria-valuetext={`${opacityPct}%`}
-                className="tw-fader w-20"
-              />
-              <span className="min-w-[36px] text-right font-mono text-2xs tabular-nums text-muted">
-                {opacityPct}%
-              </span>
-            </label>
           }
         />
 

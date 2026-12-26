@@ -17,7 +17,6 @@ import { AutofillBar } from '~/app/components/autofill-bar';
 import {
   AnswerSkeleton,
   Button,
-  Kbd,
   Note,
   Spinner,
   ThinkingDisclosure,
@@ -30,8 +29,6 @@ import {
   IconClose,
   IconCopy,
   IconCrop,
-  IconEdit,
-  IconList,
   IconPlus,
   IconSend,
   IconTrash,
@@ -46,13 +43,11 @@ import {
   prepareChatFollowUp,
   samePageUrl,
   toPersistedShots,
-  triggerDownload,
 } from '~/app/tabs/shared';
 import { useAutofill } from '~/app/state/autofill';
 import { useRun } from '~/app/state/run';
 import { useSettings } from '~/app/state/settings';
 import { useShots, type Shot } from '~/app/state/shots';
-import { tryChromeRewriter, tryChromeSummarizer } from '~/llm/chrome-ai';
 import { fastModelFor, modelFor, supportsEffort } from '~/llm/models';
 import {
   AUTOFILL_FULL_PAGE_WITHOUT_NOTE,
@@ -74,7 +69,7 @@ import {
   type DomSnapshot,
 } from '~/shared/autofill';
 import { extractGuidance, extractGuidanceMarks } from '~/shared/guidance';
-import { t, UI_LANGUAGES } from '~/shared/i18n';
+import { t } from '~/shared/i18n';
 import {
   LAST_AUTOFILL_CONTEXT_KEY,
   type ChromeAiProxyReply,
@@ -97,7 +92,7 @@ export interface SolveHandle {
   run(command: UiCommand): void;
 }
 
-export interface AgentSeed {
+export interface ChatSeed {
   prompt: string;
   context?: string;
   autoSubmit?: boolean;
@@ -135,7 +130,7 @@ function isTextUploadFile(file: File): boolean {
 
 let nextSolveEntryId = 0;
 
-export function AgentTab({
+export function ChatTab({
   active = true,
   tabId = null,
   seed,
@@ -145,7 +140,7 @@ export function AgentTab({
 }: {
   active?: boolean;
   tabId?: number | null;
-  seed?: AgentSeed;
+  seed?: ChatSeed;
   initialState?: SolveSessionState;
   onThinkingChange?: (thinking: boolean) => void;
   register?(handle: SolveHandle | null): void;
@@ -159,7 +154,7 @@ export function AgentTab({
   // Integrated Solve / Autofill / Screenshot / Circle state
   const shots = useShots(lang, initialState?.shots);
   const run = useRun();
-  const autofill = useAutofill(settings, update);
+  const autofill = useAutofill(settings);
   const [answer, setAnswer] = useState(() => initialState?.answer ?? '');
   const [entries, setEntries] = useState<SolveEntry[]>(() => {
     const initial = initialState?.entries ?? [];
@@ -170,17 +165,12 @@ export function AgentTab({
     () => initialState?.attachedTabs ?? [],
   );
   const [uploadedFiles, setUploadedFiles] = useState<UploadedFile[]>([]);
-  const [mode, setMode] = useState<'solve' | 'autofill' | 'debug' | 'extract'>(
+  const [mode, setMode] = useState<'solve' | 'autofill'>(
     () => initialState?.mode ?? 'solve',
-  );
-  const [activeAutofillScope, setActiveAutofillScope] = useState<AutofillScope>(
-    () => initialState?.activeAutofillScope ?? settings.autofillDefaultScope,
   );
   const [copiedId, setCopiedId] = useState<number | null>(null);
   const [circling, setCircling] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [summarizing, setSummarizing] = useState(false);
-  const [rewriting, setRewriting] = useState(false);
   const [draggingFiles, setDraggingFiles] = useState(false);
 
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -407,8 +397,7 @@ export function AgentTab({
     answer: isSolveRunning && run.text.trim() ? run.text : answer,
     note: draft,
     mode,
-    activeAutofillScope,
-    extractFormat: 'markdown',
+    activeAutofillScope: 'page',
     nextActions: [],
     attachedTabs,
     shots: toPersistedShots(shots.shots),
@@ -422,7 +411,7 @@ export function AgentTab({
     }
     void patchTabSession(tabId, { solve: latestSessionRef.current() });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabId, entries, answer, mode, activeAutofillScope, attachedTabs, shots.shots]);
+  }, [tabId, entries, answer, mode, attachedTabs, shots.shots]);
 
   useEffect(() => {
     if (!didMountDraftRef.current) {
@@ -460,48 +449,9 @@ export function AgentTab({
 
       if (message.type === 'circle-captured' && active) {
         setCircling(false);
-        if (message.action === 'csv' && message.csvText) {
-          const csv = message.csvText;
-          const userLabel = t(lang, 'agent.cropCsvAction');
-          const assistantReply = `\`\`\`csv\n${csv}\n\`\`\`\n\n${t(lang, 'agent.cropCsvDownloaded')}`;
-          appendEntries(
-            { role: 'user', text: userLabel, modelText: userLabel },
-            { role: 'assistant', text: assistantReply, modelText: assistantReply },
-          );
-          setAnswer(assistantReply);
-          void navigator.clipboard?.writeText?.(csv).catch(() => {});
-          triggerDownload(
-            `tabwhisker-table-${Date.now().toString(36)}.csv`,
-            csv,
-            'text/csv;charset=utf-8',
-          );
-          return undefined;
-        }
         void addCroppedShot(message.dataUrl, message.rect, {
           snapshot: message.snapshot ?? null,
           ...(message.snappedText ? { snappedText: message.snappedText } : {}),
-        }).then((added) => {
-          if (!added || isSolveRunning) return;
-          if (message.action === 'csv') {
-            void sendSolveFollowUpRef.current(undefined, {
-              overrideShots: [added],
-              skipAutofill: true,
-              visibleText: t(lang, 'agent.cropCsvAction'),
-              promptText:
-                'Extract the data or table shown in this selection as RFC-4180 CSV. Output a single ```csv code block with headers on the first row and no extra prose. If there is no tabular data, briefly say so.',
-            });
-          } else if (message.action === 'translate') {
-            const targetLanguage =
-              settings.replyLanguage !== 'auto'
-                ? settings.replyLanguage
-                : (UI_LANGUAGES.find((entry) => entry.id === lang)?.label ?? lang);
-            void sendSolveFollowUpRef.current(undefined, {
-              overrideShots: [added],
-              skipAutofill: true,
-              visibleText: t(lang, 'agent.cropTranslateAction'),
-              promptText: `Translate all visible text in this selection into ${targetLanguage}. Preserve formatting and line breaks. Output only the translation.`,
-            });
-          }
         });
         return undefined;
       }
@@ -546,7 +496,7 @@ export function AgentTab({
 
     chrome.runtime.onMessage.addListener(onMessage);
     return () => chrome.runtime.onMessage.removeListener(onMessage);
-  }, [abortActiveProxies, active, addCroppedShot, appendEntries, isSolveRunning, lang, settings.replyLanguage, tabId]);
+  }, [abortActiveProxies, active, addCroppedShot, tabId]);
 
   // Hydrate recent headless autofill (Alt+Shift+F / Alt+Shift+G / right-click) so user can follow up cleanly.
   useEffect(() => {
@@ -563,17 +513,16 @@ export function AgentTab({
         if (!samePageUrl(liveSnap.url, ctx.url)) return;
         hydratedContextAt.current = ctx.at;
         setMode('autofill');
-        setActiveAutofillScope(ctx.scope);
         const summaryLine =
           ctx.status ||
           (ctx.summary
-            ? t(lang, 'agent.autofillLine', { summary: ctx.summary })
-            : t(lang, 'agent.autofillCompleted'));
+            ? t(lang, 'chat.autofillLine', { summary: ctx.summary })
+            : t(lang, 'chat.autofillCompleted'));
         setAnswer(summaryLine);
         appendEntries(
           {
             role: 'user',
-            text: t(lang, ctx.scope === 'page' ? 'agent.autofillFullPage' : 'agent.autofillVisibleArea'),
+            text: t(lang, 'chat.autofillFullPage'),
           },
           {
             role: 'assistant',
@@ -639,12 +588,11 @@ export function AgentTab({
   }, [circling, settings.accent]);
 
   const runSolveTask = useCallback(
-    async (trigger: 'solve' | 'autofill' = 'solve', scopeOverride?: AutofillScope) => {
+    async (trigger: 'solve' | 'autofill' = 'solve') => {
       if (isSolveRunning || shots.busy) return;
       const isAutofill = trigger === 'autofill';
-      const scope: AutofillScope =
-        scopeOverride ?? (isAutofill ? settings.autofillDefaultScope : 'viewport');
-      const isFullPage = isAutofill && scope === 'page';
+      const scope: AutofillScope = isAutofill ? 'page' : 'viewport';
+      const isFullPage = isAutofill;
       const wantSnapshot =
         isAutofill || settings.autofillMode !== 'off' || settings.provider === 'chrome-ai';
       const typedNote = draft.trim();
@@ -659,7 +607,7 @@ export function AgentTab({
       let domOnlyFast = false;
 
       if (!activeShots.length) {
-        if (isAutofill && (settings.autofillFastMode || isFullPage)) {
+        if (isAutofill) {
           const liveSnap = await fetchLiveSnapshot(scope);
           if (liveSnap && liveSnap.fields.length > 0 && (liveSnap.pageText?.length ?? 0) >= 40) {
             activeSnapshot = liveSnap;
@@ -667,7 +615,6 @@ export function AgentTab({
           }
         }
         if (!domOnlyFast) {
-          if (!settings.autoCapture && !isAutofill) return;
           const captured = await captureShot({
             includeSnapshot: wantSnapshot,
             snapshotScope: scope,
@@ -681,7 +628,6 @@ export function AgentTab({
       }
 
       setMode(trigger);
-      if (isAutofill) setActiveAutofillScope(scope);
       setChatError(null);
       resetAutofill();
       lastMarksSig.current = '';
@@ -690,7 +636,7 @@ export function AgentTab({
       const includeAutofill = Boolean(activeSnapshot?.fields.length) && wantSnapshot;
       const hasFullViewportShot = activeShots.some((s) => !s.cropped);
       const includeSpatial = !isAutofill && hasFullViewportShot;
-      const profile = includeAutofill ? activeProfileText(settings, activeSnapshot?.url) : '';
+      const profile = includeAutofill ? activeProfileText(settings) : '';
 
       const snappedContext = activeShots
         .map((s) => s.snappedText)
@@ -722,14 +668,7 @@ export function AgentTab({
         : '';
       const visibleUserText =
         (typedNote ||
-          t(
-            lang,
-            isAutofill
-              ? isFullPage
-                ? 'agent.autofillFullPage'
-                : 'agent.autofillVisibleArea'
-              : 'agent.solvePage',
-          )) + tabSuffix;
+          t(lang, isAutofill ? 'chat.autofillFullPage' : 'chat.solvePage')) + tabSuffix;
 
       const priorHistory: Turn[] = entriesRef.current.map((entry) => ({
         role: entry.role,
@@ -752,15 +691,13 @@ export function AgentTab({
       ];
 
       const system =
-        isAutofill && includeAutofill && settings.autofillFastMode
+        isAutofill && includeAutofill
           ? autofillPrompt({
               replyLanguage: settings.replyLanguage,
-              codeLanguage: settings.codeLanguage,
               includeAutofill: true,
             })
           : solvePrompt({
               replyLanguage: settings.replyLanguage,
-              codeLanguage: settings.codeLanguage,
               includeAutofill,
               includeSpatial,
               includeNextActions: false,
@@ -775,7 +712,7 @@ export function AgentTab({
         ...(isAutofill
           ? { modelOverride: fastModelFor(settings.models, settings.fastModels, settings.provider) }
           : {}),
-        ...(isAutofill && settings.autofillFastMode ? { effortOverride: 'low' as const } : {}),
+        ...(isAutofill ? { effortOverride: 'low' as const } : {}),
         onRawText(rawText) {
           pushMarksIfChanged(rawText, includeSpatial);
           if (!includeAutofill) return;
@@ -790,7 +727,7 @@ export function AgentTab({
             guidance.displayText ||
             extracted.displayText ||
             result.text ||
-            (planContext ? t(lang, 'agent.autofillReady', { summary: planContext }) : '');
+            (planContext ? t(lang, 'chat.autofillReady', { summary: planContext }) : '');
           const modelText = planContext
             ? `${displayText}\n[Autofill actions proposed: ${planContext}]`
             : displayText;
@@ -817,10 +754,7 @@ export function AgentTab({
           }
           void presentPlan(extracted.plan, {
             force: isAutofill,
-            focusFirst:
-              isFullPage && (extracted.plan?.actions.length ?? 0) > 1
-                ? false
-                : isAutofill && settings.autofillTabToAccept,
+            focusFirst: isFullPage && (extracted.plan?.actions.length ?? 0) > 1 ? false : isAutofill,
           }).then((appliedResult) => {
             if (appliedResult && assistantEntry) {
               patchEntryModelText(
@@ -901,7 +835,7 @@ export function AgentTab({
         priorEntries: entriesRef.current,
         shotParts,
         mode,
-        activeAutofillScope,
+        activeAutofillScope: 'page',
         settings,
         latestSnapshot,
         fetchSnapshot: fetchLiveSnapshot,
@@ -945,7 +879,7 @@ export function AgentTab({
             guidance.displayText ||
             extracted.displayText ||
             result.text ||
-            (planContext ? t(lang, 'agent.autofillUpdated', { summary: planContext }) : '');
+            (planContext ? t(lang, 'chat.autofillUpdated', { summary: planContext }) : '');
           const modelText = planContext
             ? `${displayText}\n[Autofill actions proposed: ${planContext}]`
             : displayText;
@@ -972,10 +906,7 @@ export function AgentTab({
           if (extracted.plan && extracted.plan.actions.length > 0) {
             void presentPlan(extracted.plan, {
               force: mode === 'autofill' || settings.autofillMode !== 'off',
-              focusFirst:
-                prepared.isFullPage && extracted.plan.actions.length > 1
-                  ? false
-                  : settings.autofillTabToAccept,
+              focusFirst: prepared.isFullPage && extracted.plan.actions.length > 1 ? false : true,
             }).then((appliedResult) => {
               if (appliedResult && assistantEntry) {
                 patchEntryModelText(
@@ -996,7 +927,6 @@ export function AgentTab({
       attachedTabs,
       uploadedFiles,
       mode,
-      activeAutofillScope,
       settings,
       keys,
       latestSnapshot,
@@ -1015,105 +945,13 @@ export function AgentTab({
   );
   sendSolveFollowUpRef.current = sendSolveFollowUp;
 
-  const handleAutofillAction = useCallback(
-    (scope: AutofillScope) => {
-      if (scope === activeAutofillScope && autofill.plan && !autofill.busy) {
-        void applyAutofill();
-        return;
-      }
-      void runSolveTask('autofill', scope);
-    },
-    [activeAutofillScope, autofill.plan, autofill.busy, applyAutofill, runSolveTask],
-  );
-
-  const handleSummarizePage = useCallback(async () => {
-    setToolsOpen(false);
-    if (isSolveRunning || summarizing) return;
-    setChatError(null);
-    setSummarizing(true);
-    try {
-      const snap = await fetchLiveSnapshot('page');
-      const pageText = snap?.pageText?.trim() ?? '';
-      if (!pageText) {
-        setChatError(t(lang, 'agent.summarizeEmpty'));
-        return;
-      }
-      const onDevice = await tryChromeSummarizer(pageText, {
-        type: 'key-points',
-        format: 'markdown',
-        length: 'medium',
-        context: snap?.title ? `Page: ${snap.title}` : undefined,
-      });
-      if (onDevice) {
-        const userLabel = t(lang, 'agent.summarizeAction');
-        appendEntries(
-          { role: 'user', text: userLabel, modelText: userLabel },
-          { role: 'assistant', text: onDevice, modelText: onDevice },
-        );
-        setAnswer(onDevice);
-        return;
-      }
-      const targetLanguage =
-        settings.replyLanguage !== 'auto'
-          ? settings.replyLanguage
-          : (UI_LANGUAGES.find((entry) => entry.id === lang)?.label ?? lang);
-      await sendSolveFollowUpRef.current(undefined, {
-        skipAutofill: true,
-        preserveComposer: true,
-        visibleText: t(lang, 'agent.summarizeAction'),
-        promptText: `Summarize this page into concise key points in ${targetLanguage}. Stick strictly to facts present in the text.\n\nTitle: ${snap?.title ?? ''}\nURL: ${snap?.url ?? ''}\n\n${pageText.slice(0, 14_000)}`,
-      });
-    } finally {
-      setSummarizing(false);
+  const handleAutofillAction = useCallback(() => {
+    if (autofill.plan && !autofill.busy) {
+      void applyAutofill();
+      return;
     }
-  }, [appendEntries, isSolveRunning, lang, settings.replyLanguage, summarizing]);
-
-  const handleRewriteDraft = useCallback(async () => {
-    setToolsOpen(false);
-    const raw = draft.trim();
-    if (!raw || isSolveRunning || rewriting) return;
-    setChatError(null);
-    setRewriting(true);
-    const controller = new AbortController();
-    proxyControllersRef.current.add(controller);
-    try {
-      const onDevice = await tryChromeRewriter(
-        raw,
-        'Improve clarity, grammar, and conciseness while keeping the same meaning and language.',
-        controller.signal,
-      );
-      if (onDevice && !controller.signal.aborted) {
-        setDraft(onDevice);
-        return;
-      }
-      let out = '';
-      let errMsg = '';
-      for await (const event of runStream({
-        provider: settings.provider,
-        model: fastModelFor(settings.models, settings.fastModels, settings.provider),
-        apiKey: keys[settings.provider],
-        baseUrl: settings.provider === 'custom' ? settings.customBaseUrl : undefined,
-        system:
-          'Rewrite the user text for clarity, grammar, and conciseness. Keep the same language and meaning. Return only the rewritten text with no quotes or extra commentary.',
-        turns: [{ role: 'user', parts: [textPart(raw)] }],
-        effort: 'low',
-        maxTokens: 1024,
-        signal: controller.signal,
-      })) {
-        if (event.type === 'text') out += event.text;
-        else if (event.type === 'error') errMsg = event.message;
-      }
-      const cleaned = out.trim();
-      if (controller.signal.aborted) return;
-      if (cleaned) setDraft(cleaned);
-      else setChatError(errMsg || t(lang, 'agent.rewriteFailed'));
-    } catch {
-      if (!controller.signal.aborted) setChatError(t(lang, 'agent.rewriteFailed'));
-    } finally {
-      proxyControllersRef.current.delete(controller);
-      if (!controller.signal.aborted) setRewriting(false);
-    }
-  }, [draft, isSolveRunning, keys, lang, rewriting, settings]);
+    void runSolveTask('autofill');
+  }, [autofill.plan, autofill.busy, applyAutofill, runSolveTask]);
 
   // -------------------------------------------------------------------------
   // Unified chat submit
@@ -1184,7 +1022,7 @@ export function AgentTab({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [autofill.plan, autofill.busy, isSolveRunning, applyAutofill]);
 
-  // Register keyboard / manifest command handle (`capture`, `circle`, `autofill`, `autofill-page`).
+  // Register keyboard / manifest command handle (`capture`, `circle`, `autofill-page`).
   useEffect(() => {
     if (!register) return;
     register({
@@ -1193,10 +1031,8 @@ export function AgentTab({
           void captureShot({ includeSnapshot: settings.autofillMode !== 'off' });
         } else if (command === 'circle') {
           void toggleCircleSelect();
-        } else if (command === 'autofill') {
-          handleAutofillAction('viewport');
         } else if (command === 'autofill-page') {
-          handleAutofillAction('page');
+          handleAutofillAction();
         }
       },
     });
@@ -1240,7 +1076,7 @@ export function AgentTab({
 
   return (
     <div
-      data-agent-tab
+      data-chat-tab
       onDragOver={handlePanelDragOver}
       onDragLeave={handlePanelDragLeave}
       onDrop={handlePanelDrop}
@@ -1263,53 +1099,11 @@ export function AgentTab({
             </div>
             <div className="flex flex-col items-center gap-1">
               <p className="tw-display m-0 text-lg font-semibold text-foreground">
-                {t(lang, 'agent.emptyTitle')}
+                {t(lang, 'chat.emptyTitle')}
               </p>
               <p className="m-0 max-w-[300px] text-xs leading-snug text-muted">
-                {t(lang, 'agent.emptyBody')}
+                {t(lang, 'chat.emptyBody')}
               </p>
-            </div>
-            <div className="flex w-full max-w-[320px] flex-col gap-0.5">
-              {[
-                {
-                  id: 'solve',
-                  label: t(lang, 'agent.suggestSolve'),
-                  shortcut: formatShortcutDisplay(settings.shortcuts.capture),
-                  icon: <IconCamera size={14} />,
-                  onClick: () => void runSolveTask('solve'),
-                },
-                {
-                  id: 'autofill',
-                  label: t(lang, 'agent.suggestAutofill'),
-                  shortcut: formatShortcutDisplay(
-                    settings.autofillDefaultScope === 'page'
-                      ? settings.shortcuts.autofillPage
-                      : settings.shortcuts.autofill,
-                  ),
-                  icon: <IconWand size={14} />,
-                  onClick: () => handleAutofillAction(settings.autofillDefaultScope),
-                },
-                {
-                  id: 'select',
-                  label: t(lang, 'agent.suggestSelect'),
-                  shortcut: formatShortcutDisplay(settings.shortcuts.circleSelect),
-                  icon: <IconCrop size={14} />,
-                  onClick: () => void toggleCircleSelect(),
-                },
-              ].map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  data-empty-suggestion={item.id}
-                  disabled={isSolveRunning || shots.busy || autofill.busy}
-                  onClick={item.onClick}
-                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-md border-0 bg-transparent px-2.5 py-2 text-left text-xs text-foreground transition-colors duration-[120ms] hover:bg-elevated focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-45"
-                >
-                  <span className="inline-flex shrink-0 text-muted">{item.icon}</span>
-                  <span className="min-w-0 flex-1 truncate font-medium">{item.label}</span>
-                  {item.shortcut !== 'not set' ? <Kbd>{item.shortcut}</Kbd> : null}
-                </button>
-              ))}
             </div>
           </div>
         ) : (
@@ -1319,9 +1113,9 @@ export function AgentTab({
                 <Button
                   tone="quiet"
                   size="sm"
-                  data-agent-clear
-                  aria-label={t(lang, 'agent.clear')}
-                  title={t(lang, 'agent.clear')}
+                  data-chat-clear
+                  aria-label={t(lang, 'chat.clear')}
+                  title={t(lang, 'chat.clear')}
                   className="w-7 !px-0"
                   onClick={handleClearAll}
                 >
@@ -1356,7 +1150,7 @@ export function AgentTab({
                   {entry.text ? <Markdown uiLanguage={lang}>{entry.text}</Markdown> : null}
                   {entry.autofillSummary && !entry.text.includes(entry.autofillSummary) ? (
                     <p className="m-0 truncate font-mono text-2xs text-subtle">
-                      {t(lang, 'agent.autofillLine', { summary: entry.autofillSummary })}
+                      {t(lang, 'chat.autofillLine', { summary: entry.autofillSummary })}
                     </p>
                   ) : null}
                   {entry.text ? (
@@ -1398,13 +1192,9 @@ export function AgentTab({
                 {isSolveRunning && !run.text ? (
                   <AnswerSkeleton
                     label={
-                      mode === 'debug'
-                        ? t(lang, 'solve.skeletonDebug')
-                        : mode === 'autofill'
-                          ? activeAutofillScope === 'page'
-                            ? t(lang, 'solve.skeletonAutofillPage')
-                            : t(lang, 'solve.skeletonAutofillView')
-                          : t(lang, 'solve.skeletonSolve')
+                      mode === 'autofill'
+                        ? t(lang, 'solve.skeletonAutofillPage')
+                        : t(lang, 'solve.skeletonSolve')
                     }
                   />
                 ) : null}
@@ -1415,19 +1205,19 @@ export function AgentTab({
               <div
                 role="status"
                 aria-live="polite"
-                data-agent-status="running"
+                data-chat-status="running"
                 className="flex items-center gap-2 pt-1 font-mono text-2xs tabular-nums text-muted"
               >
                 <Spinner />
-                <span>{t(lang, 'agent.running')}</span>
+                <span>{t(lang, 'chat.running')}</span>
                 <Button
                   tone="quiet"
                   size="sm"
-                  data-agent-stop
+                  data-chat-stop
                   className="ml-auto text-destructive-foreground hover:bg-destructive-soft"
                   onClick={handleStopAll}
                 >
-                  {t(lang, 'agent.stop')}
+                  {t(lang, 'chat.stop')}
                 </Button>
               </div>
             ) : null}
@@ -1448,8 +1238,6 @@ export function AgentTab({
         <div className="shrink-0 px-3 pb-1.5">
           <AutofillBar
             autofill={autofill}
-            tabToAccept={settings.autofillTabToAccept}
-            overlayOpacity={settings.autofillOverlayOpacity}
             acceptShortcut={settings.shortcuts.acceptSuggestion}
             uiLanguage={lang}
           />
@@ -1514,20 +1302,20 @@ export function AgentTab({
         <div className="relative rounded-md border border-border bg-surface p-2.5 transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong focus-within:ring-2 focus-within:ring-accent/30">
           <textarea
             ref={inputRef}
-            data-agent-input
+            data-chat-input
             rows={2}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={onComposerKeyDown}
             onPaste={handleComposerPaste}
-            placeholder={t(lang, hasAnyContent ? 'agent.placeholderSteer' : 'agent.placeholder')}
+            placeholder={t(lang, hasAnyContent ? 'chat.placeholderSteer' : 'chat.placeholder')}
             className="max-h-28 min-h-[40px] w-full resize-none border-0 bg-transparent p-0 text-sm leading-[1.55] text-foreground outline-none placeholder:text-subtle"
           />
 
           <div className="mt-2 flex items-center gap-1">
             <button
               type="button"
-              data-action="agent-capture"
+              data-action="chat-capture"
               aria-label={t(lang, 'solve.screenshot')}
               disabled={isSolveRunning || shots.busy}
               onClick={() =>
@@ -1543,7 +1331,7 @@ export function AgentTab({
 
             <button
               type="button"
-              data-action="agent-circle"
+              data-action="chat-circle"
               aria-label={t(lang, circling ? 'solve.cancelCircle' : 'solve.circle')}
               aria-pressed={circling}
               disabled={isSolveRunning || shots.busy}
@@ -1562,26 +1350,16 @@ export function AgentTab({
 
             <button
               type="button"
-              data-action="agent-autofill"
+              data-action="chat-autofill"
               aria-label={t(lang, 'solve.autofill')}
               disabled={isSolveRunning || shots.busy || autofill.busy}
               onClick={() => {
                 setToolsOpen(false);
-                handleAutofillAction(settings.autofillDefaultScope);
+                handleAutofillAction();
               }}
-              title={t(
-                lang,
-                settings.autofillDefaultScope === 'page'
-                  ? 'solve.scopePageTitle'
-                  : 'solve.scopeViewTitle',
-                {
-                  key: formatShortcutDisplay(
-                    settings.autofillDefaultScope === 'page'
-                      ? settings.shortcuts.autofillPage
-                      : settings.shortcuts.autofill,
-                  ),
-                },
-              )}
+              title={t(lang, 'solve.scopePageTitle', {
+                key: formatShortcutDisplay(settings.shortcuts.autofillPage),
+              })}
               className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted transition-[color,background-color,transform] duration-100 ease-out hover:bg-elevated hover:text-foreground active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-45"
             >
               {autofill.busy || (isSolveRunning && mode === 'autofill') ? (
@@ -1595,7 +1373,7 @@ export function AgentTab({
               <Button
                 tone={toolsOpen ? 'plain' : 'quiet'}
                 size="sm"
-                data-action="agent-tools"
+                data-action="chat-tools"
                 aria-expanded={toolsOpen}
                 aria-haspopup="menu"
                 aria-label={t(lang, 'solve.tools')}
@@ -1616,7 +1394,7 @@ export function AgentTab({
                   if (node) node.inert = !toolsOpen;
                 }}
                 role="menu"
-                data-agent-tools-tray
+                data-chat-tools-tray
                 data-open={toolsOpen ? 'true' : 'false'}
                 aria-hidden={!toolsOpen}
                 aria-label={t(lang, 'solve.tools')}
@@ -1625,7 +1403,7 @@ export function AgentTab({
                 <button
                   type="button"
                   role="menuitem"
-                  data-action="agent-upload"
+                  data-action="chat-upload"
                   aria-label={t(lang, 'solve.upload')}
                   title={t(lang, 'solve.uploadTitle')}
                   disabled={isSolveRunning || shots.busy}
@@ -1649,44 +1427,12 @@ export function AgentTab({
                   uiLanguage={lang}
                 />
 
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-action="agent-summarize"
-                  aria-label={t(lang, 'solve.summarize')}
-                  title={t(lang, 'solve.summarizeTitle')}
-                  disabled={isSolveRunning || summarizing}
-                  onClick={() => void handleSummarizePage()}
-                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent px-2 text-left text-xs text-foreground transition-colors duration-[120ms] hover:bg-elevated-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-45"
-                >
-                  <span className="inline-flex shrink-0 text-muted">
-                    {summarizing ? <Spinner /> : <IconList size={14} />}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{t(lang, 'solve.summarize')}</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-action="agent-rewrite"
-                  aria-label={t(lang, 'solve.rewriteDraft')}
-                  title={t(lang, 'solve.rewriteDraftTitle')}
-                  disabled={isSolveRunning || rewriting || !draft.trim()}
-                  onClick={() => void handleRewriteDraft()}
-                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent px-2 text-left text-xs text-foreground transition-colors duration-[120ms] hover:bg-elevated-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-45"
-                >
-                  <span className="inline-flex shrink-0 text-muted">
-                    {rewriting ? <Spinner /> : <IconEdit size={14} />}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{t(lang, 'solve.rewriteDraft')}</span>
-                </button>
-
                 {canAdjustEffort ? (
                   <button
                     type="button"
                     role="menuitemcheckbox"
                     aria-checked={deepThinking}
-                    data-action="agent-deep-thinking"
+                    data-action="chat-deep-thinking"
                     aria-label={t(lang, 'solve.deepThinking')}
                     title={t(lang, 'solve.deepThinkingTitle')}
                     disabled={isSolveRunning}
@@ -1713,9 +1459,9 @@ export function AgentTab({
               <Button
                 tone="accent"
                 size="md"
-                data-agent-send
-                aria-label={t(lang, 'agent.run')}
-                title={t(lang, 'agent.run')}
+                data-chat-send
+                aria-label={t(lang, 'chat.run')}
+                title={t(lang, 'chat.run')}
                 className="w-8 !px-0"
                 disabled={
                   isSolveRunning ||

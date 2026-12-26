@@ -26,17 +26,30 @@ describe('normalizeShortcut', () => {
 describe('coerceShortcuts', () => {
   it('preserves explicit empty strings (unbound) and replaces junk with defaults', () => {
     const out = coerceShortcuts({
-      autofill: 'ctrl+alt+k',
       autofillPage: 'alt+shift+p',
       capture: '',
       circleSelect: 'Shift',
     });
-    expect(out.autofill).toBe('Ctrl+Alt+K');
     expect(out.autofillPage).toBe('Alt+Shift+P');
     expect(out.capture).toBe('');
     expect(out.circleSelect).toBe(DEFAULT_SHORTCUTS.circleSelect);
     expect(out.acceptSuggestion).toBe('Tab');
-    expect(DEFAULT_SHORTCUTS.autofillPage).toBe('Alt+Shift+G');
+    expect(DEFAULT_SHORTCUTS.autofillPage).toBe('Alt+Shift+F');
+  });
+
+  it('migrates old default fill shortcut (Alt+Shift+G) to new default (Alt+Shift+F)', () => {
+    const migrated = coerceShortcuts({
+      autofill: 'Alt+Shift+F',
+      autofillPage: 'Alt+Shift+G',
+    });
+    expect(migrated.autofillPage).toBe('Alt+Shift+F');
+    expect('autofill' in migrated).toBe(false);
+  });
+
+  it('keeps a custom user-chosen fill shortcut instead of overwriting it', () => {
+    const custom = coerceShortcuts({ autofillPage: 'Ctrl+Alt+K' });
+    expect(custom.autofillPage).toBe('Ctrl+Alt+K');
+    expect(coerceShortcuts({ autofillPage: '' }).autofillPage).toBe('');
   });
 });
 

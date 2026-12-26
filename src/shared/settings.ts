@@ -6,15 +6,10 @@
 
 import { DEFAULT_CUSTOM_BASE_URL, DEFAULT_MODELS, normalizeBaseUrl } from '~/llm/models';
 import { DEFAULT_ACCENT, normalizeHex } from './accent';
-import {
-  isAutofillMode,
-  isAutofillScope,
-  type AutofillMode,
-  type AutofillScope,
-} from './autofill';
+import { isAutofillMode, type AutofillMode } from './autofill';
 import { isUiLanguage, type UiLanguage } from './i18n';
 import { coerceShortcuts, DEFAULT_SHORTCUTS, type ShortcutMap } from './shortcuts';
-import { sanitizeBlockedDomains, siteOfUrl } from './site-guard';
+import { sanitizeBlockedDomains } from './site-guard';
 import { isEffort, isProviderId, PROVIDERS, type Effort, type ProviderId } from './types';
 
 export type ThemeMode = 'dark' | 'light';
@@ -23,29 +18,8 @@ export function isThemeMode(value: unknown): value is ThemeMode {
   return value === 'dark' || value === 'light';
 }
 
-export interface AutofillProfile {
-  id: string;
-  name: string;
-  content: string;
-  /** optional allowed hostnames; empty/omitted means available on all sites. */
-  allowedDomains?: string[];
-}
-
-export const PROFILE_TEMPLATES: readonly { name: string; content: string }[] = [
-  {
-    name: 'personal',
-    content: 'Name: \nEmail: \nPhone: \nCity: \nTone: friendly and concise',
-  },
-  {
-    name: 'work',
-    content: 'Name: \nRole: \nCompany: \nEmail: \nLinkedIn: \nTone: professional and direct',
-  },
-  {
-    name: 'qa test',
-    content:
-      'Name: Camille Laurent\nEmail: camille.qa@example.com\nPhone: 5550192834\nCity: Paris\nAddress: 42 Rue de Rivoli, 75004 Paris',
-  },
-];
+export const DEFAULT_OVERLAY_OPACITY = 0.85;
+export const MAX_PROFILE_CHARS = 8000;
 
 export interface Settings {
   provider: ProviderId;
@@ -56,8 +30,6 @@ export interface Settings {
   /** base URL for OpenAI-compatible `custom` provider (Ollama, LM Studio, OpenRouter, Groq…). */
   customBaseUrl: string;
   effort: Effort;
-  /** preferred language when writing code, e.g. `python`. */
-  codeLanguage: string;
   /** `auto` matches the language of the page or question. */
   replyLanguage: string;
   /** localized interface chrome language across 9 built-in locales. */
@@ -67,26 +39,10 @@ export interface Settings {
   accent: string;
   /** `suggest` shows borders + Tab/button accept; `auto` fills immediately; `off` disables DOM snapshots. */
   autofillMode: AutofillMode;
-  /** default scope for the UI autofill button: `viewport` (visible area) or `page` (entire scrollable page). */
-  autofillDefaultScope: AutofillScope;
-  /** suggestion border opacity on the page: 0 (fully transparent) to 1. */
-  autofillOverlayOpacity: number;
-  /** press Tab on the page to accept active autofill suggestions. */
-  autofillTabToAccept: boolean;
-  /** show bottom-right page status & error alert toasts during autofill / undo. */
-  autofillStatusAlerts: boolean;
-  /** automatically screenshot the active tab when running solve/autofill with no queued shots. */
-  autoCapture: boolean;
-  /** fast autofill: DOM+text without heavy screenshot + low reasoning effort when fields are readable. */
-  autofillFastMode: boolean;
   /** learn & replay non-sensitive form field mappings locally (0 ms / 0 token) with LLM self-healing. */
   siteCacheEnabled: boolean;
-  /** active local user profile/memory (mirrored from the selected persona in `profiles`). */
+  /** single local user profile/memory used to fill forms. */
   autofillProfile: string;
-  /** local selectable personas (e.g. default, personal, work, qa test). */
-  profiles: AutofillProfile[];
-  /** id of the currently selected persona in `profiles`. */
-  activeProfileId: string;
   /** opt-in chrome.debugger CDP fallback for inputs that reject synthetic DOM events (local CDP build). */
   trustedInputCdp: boolean;
   /** user-editable keyboard shortcuts for direct page actions and overlay controls. */
@@ -122,22 +78,13 @@ export const DEFAULT_SETTINGS: Settings = {
   fastModels: {},
   customBaseUrl: DEFAULT_CUSTOM_BASE_URL,
   effort: 'high',
-  codeLanguage: 'python',
   replyLanguage: 'auto',
   uiLanguage: 'en',
   theme: 'dark',
   accent: DEFAULT_ACCENT,
   autofillMode: 'suggest',
-  autofillDefaultScope: 'page',
-  autofillOverlayOpacity: 0.85,
-  autofillTabToAccept: true,
-  autofillStatusAlerts: true,
-  autoCapture: true,
-  autofillFastMode: true,
   siteCacheEnabled: true,
   autofillProfile: '',
-  profiles: [{ id: 'default', name: 'default', content: '' }],
-  activeProfileId: 'default',
   trustedInputCdp: false,
   shortcuts: { ...DEFAULT_SHORTCUTS },
   blockedDomains: [],
@@ -151,28 +98,8 @@ export const DEFAULT_KEYS: Keys = {
   'chrome-ai': '',
 };
 
-/** returns true when a profile has no domain restriction or matches `pageUrl`'s canonical host. */
-export function profileMatchesUrl(
-  profile: Pick<AutofillProfile, 'allowedDomains'>,
-  pageUrl?: string,
-): boolean {
-  const allowed = profile.allowedDomains;
-  if (!allowed || allowed.length === 0) return true;
-  const host = siteOfUrl(pageUrl);
-  if (!host) return false;
-  return allowed.some((domain) => host === domain || host.endsWith(`.${domain}`));
-}
-
-/** resolves the active persona's text cleanly across both legacy and multi-profile settings. */
-export function activeProfileText(
-  settings: Pick<Settings, 'autofillProfile' | 'profiles' | 'activeProfileId'>,
-  pageUrl?: string,
-): string {
-  const active = settings.profiles?.find((p) => p.id === settings.activeProfileId);
-  if (active) {
-    if (pageUrl !== undefined && !profileMatchesUrl(active, pageUrl)) return '';
-    return active.content;
-  }
+/** returns the single local user profile text. */
+export function activeProfileText(settings: Pick<Settings, 'autofillProfile'>): string {
   return settings.autofillProfile ?? '';
 }
 
@@ -186,8 +113,6 @@ export const DEFAULT_GEOMETRY: Geometry = {
 
 export const MIN_SIZE = { width: 280, height: 240 };
 export const MAX_SIZE = { width: 520, height: 700 };
-/** the window may fade a long way, but never to the point of being unfindable. */
-export const MIN_OPACITY = 0.1;
 
 export type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
@@ -195,14 +120,13 @@ const clamp = (value: number, low: number, high: number) => Math.min(high, Math.
 
 /** stored json is user-editable and may predate a release, so nothing is trusted. */
 export function coerceSettings(raw: unknown): Settings {
+  const rawInput = (raw ?? {}) as Record<string, unknown>;
   const input = (raw ?? {}) as Partial<Settings>;
   const models = (input.models ?? {}) as Partial<Record<ProviderId, string>>;
   const rawFastModels = (input.fastModels ?? {}) as Partial<Record<ProviderId, string>>;
   const text = (value: unknown, fallback: string) =>
     typeof value === 'string' && value.trim() ? value.trim() : fallback;
   const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback);
-  const unit = (value: unknown, fallback: number) =>
-    typeof value === 'number' && Number.isFinite(value) ? clamp(value, 0, 1) : fallback;
 
   const fastModels: Partial<Record<ProviderId, string>> = {};
   for (const id of PROVIDERS) {
@@ -216,38 +140,40 @@ export function coerceSettings(raw: unknown): Settings {
 
   const legacyProfile =
     typeof input.autofillProfile === 'string'
-      ? input.autofillProfile.slice(0, 2000)
+      ? input.autofillProfile.slice(0, MAX_PROFILE_CHARS)
       : DEFAULT_SETTINGS.autofillProfile;
 
-  let profiles: AutofillProfile[] = [];
-  if (Array.isArray(input.profiles)) {
-    const seenIds = new Set<string>();
-    for (const rawProfile of input.profiles.slice(0, 12)) {
+  let mergedProfile = legacyProfile;
+  if (Array.isArray(rawInput.profiles)) {
+    const legacyProfiles: { id: string; content: string }[] = [];
+    for (const rawProfile of rawInput.profiles.slice(0, 12)) {
       if (!rawProfile || typeof rawProfile !== 'object') continue;
-      const p = rawProfile as Partial<AutofillProfile>;
-      const id = typeof p.id === 'string' && p.id.trim() ? p.id.trim().slice(0, 40) : '';
-      const name = typeof p.name === 'string' && p.name.trim() ? p.name.trim().slice(0, 32) : '';
-      const content = typeof p.content === 'string' ? p.content.slice(0, 2000) : '';
-      if (!id || !name || seenIds.has(id)) continue;
-      seenIds.add(id);
-      const allowedDomains = sanitizeBlockedDomains(p.allowedDomains).slice(0, 20);
-      profiles.push({
-        id,
-        name,
-        content,
-        ...(allowedDomains.length > 0 ? { allowedDomains } : {}),
-      });
+      const p = rawProfile as { id?: unknown; content?: unknown };
+      const id = typeof p.id === 'string' ? p.id.trim() : '';
+      const content = typeof p.content === 'string' ? p.content.trim() : '';
+      legacyProfiles.push({ id, content });
+    }
+    if (legacyProfiles.length > 0) {
+      const activeId =
+        typeof rawInput.activeProfileId === 'string' ? rawInput.activeProfileId.trim() : '';
+      const activeIdx = legacyProfiles.findIndex((p) => p.id && p.id === activeId);
+      const activeEntry = activeIdx >= 0 ? legacyProfiles[activeIdx]! : legacyProfiles[0]!;
+      const parts: string[] = [];
+      const seen = new Set<string>();
+      const pushUnique = (value: string) => {
+        const trimmed = value.trim();
+        if (!trimmed || seen.has(trimmed)) return;
+        seen.add(trimmed);
+        parts.push(trimmed);
+      };
+      pushUnique(activeEntry.content || legacyProfile);
+      for (let i = 0; i < legacyProfiles.length; i += 1) {
+        if (i === (activeIdx >= 0 ? activeIdx : 0)) continue;
+        pushUnique(legacyProfiles[i]!.content);
+      }
+      mergedProfile = parts.join('\n\n').slice(0, MAX_PROFILE_CHARS);
     }
   }
-  if (!profiles.length) {
-    profiles = [{ id: 'default', name: 'default', content: legacyProfile }];
-  }
-  const activeProfileId =
-    typeof input.activeProfileId === 'string' &&
-    profiles.some((p) => p.id === input.activeProfileId)
-      ? input.activeProfileId
-      : profiles[0]!.id;
-  const activeProfile = profiles.find((p) => p.id === activeProfileId) ?? profiles[0]!;
 
   return {
     provider: isProviderId(input.provider) ? input.provider : DEFAULT_SETTINGS.provider,
@@ -261,7 +187,6 @@ export function coerceSettings(raw: unknown): Settings {
     fastModels,
     customBaseUrl: normalizedBaseUrl || DEFAULT_CUSTOM_BASE_URL,
     effort: isEffort(input.effort) ? input.effort : DEFAULT_SETTINGS.effort,
-    codeLanguage: text(input.codeLanguage, DEFAULT_SETTINGS.codeLanguage),
     replyLanguage: text(input.replyLanguage, DEFAULT_SETTINGS.replyLanguage),
     uiLanguage: isUiLanguage(input.uiLanguage) ? input.uiLanguage : DEFAULT_SETTINGS.uiLanguage,
     theme: isThemeMode(input.theme) ? input.theme : DEFAULT_SETTINGS.theme,
@@ -270,21 +195,8 @@ export function coerceSettings(raw: unknown): Settings {
     autofillMode: isAutofillMode(input.autofillMode)
       ? input.autofillMode
       : DEFAULT_SETTINGS.autofillMode,
-    autofillDefaultScope: isAutofillScope(input.autofillDefaultScope)
-      ? input.autofillDefaultScope
-      : DEFAULT_SETTINGS.autofillDefaultScope,
-    autofillOverlayOpacity: unit(
-      input.autofillOverlayOpacity,
-      DEFAULT_SETTINGS.autofillOverlayOpacity,
-    ),
-    autofillTabToAccept: bool(input.autofillTabToAccept, DEFAULT_SETTINGS.autofillTabToAccept),
-    autofillStatusAlerts: bool(input.autofillStatusAlerts, DEFAULT_SETTINGS.autofillStatusAlerts),
-    autoCapture: bool(input.autoCapture, DEFAULT_SETTINGS.autoCapture),
-    autofillFastMode: bool(input.autofillFastMode, DEFAULT_SETTINGS.autofillFastMode),
     siteCacheEnabled: bool(input.siteCacheEnabled, DEFAULT_SETTINGS.siteCacheEnabled),
-    autofillProfile: activeProfile.content,
-    profiles,
-    activeProfileId,
+    autofillProfile: mergedProfile,
     trustedInputCdp: bool(input.trustedInputCdp, DEFAULT_SETTINGS.trustedInputCdp),
     shortcuts: coerceShortcuts(input.shortcuts),
     blockedDomains: sanitizeBlockedDomains(input.blockedDomains),
@@ -312,7 +224,7 @@ export function coerceGeometry(raw: unknown): Geometry {
     y: num(input.y, DEFAULT_GEOMETRY.y),
     width: clamp(num(input.width, DEFAULT_GEOMETRY.width), MIN_SIZE.width, MAX_SIZE.width),
     height: clamp(num(input.height, DEFAULT_GEOMETRY.height), MIN_SIZE.height, MAX_SIZE.height),
-    opacity: clamp(num(input.opacity, DEFAULT_GEOMETRY.opacity), MIN_OPACITY, 1),
+    opacity: 1,
   };
 }
 
@@ -401,7 +313,6 @@ function cloneSettings(s: Settings): Settings {
     ...s,
     models: { ...s.models },
     fastModels: { ...s.fastModels },
-    profiles: s.profiles.map((p) => ({ ...p })),
     shortcuts: { ...s.shortcuts },
     blockedDomains: [...s.blockedDomains],
   };

@@ -11,7 +11,6 @@ import {
   clampToViewport,
   coerceGeometry,
   coerceSettings,
-  MIN_OPACITY,
   resizeGeometry,
   SETTINGS_KEY,
   type Geometry,
@@ -79,7 +78,6 @@ if (isExtensionFrame || window.__tabwhiskerInjected) {
 }
 
 const PAGE_ACTIONS: readonly TriggeredShortcutAction[] = [
-  'autofill',
   'autofillPage',
   'circleSelect',
   'toggleWindow',
@@ -464,7 +462,6 @@ function setupTopFrame(): void {
   // keyboard shortcuts are live immediately before storage finishes hydrating.
   let geometry = coerceGeometry(undefined);
   let shortcuts: ShortcutMap = { ...DEFAULT_SHORTCUTS };
-  let statusAlertsEnabled = true;
 
   // remove any orphaned host left behind by a previous extension reload.
   document.getElementById(HOST_ID)?.remove();
@@ -803,13 +800,11 @@ function setupTopFrame(): void {
       apply(coerceGeometry(stored[GEOMETRY_KEY]), false);
       tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry });
     }
-      if (stored[SETTINGS_KEY]) {
+    if (stored[SETTINGS_KEY]) {
       const coerced = coerceSettings(stored[SETTINGS_KEY]);
       shortcuts = coerced.shortcuts;
-      statusAlertsEnabled = coerced.autofillStatusAlerts;
       applyWindowTheme(coerced.theme, coerced.accent);
       circleSelect.setLanguage(coerced.uiLanguage);
-      if (!statusAlertsEnabled) autofillOverlay.hideStatus();
     }
     const parsed = readyReply as ContentReadyReply | undefined;
     if (parsed?.ok && parsed.open && !isOpen()) {
@@ -841,10 +836,8 @@ function setupTopFrame(): void {
     if (changes[SETTINGS_KEY]?.newValue) {
       const coerced = coerceSettings(changes[SETTINGS_KEY].newValue);
       shortcuts = coerced.shortcuts;
-      statusAlertsEnabled = coerced.autofillStatusAlerts;
       applyWindowTheme(coerced.theme, coerced.accent);
       circleSelect.setLanguage(coerced.uiLanguage);
-      if (!statusAlertsEnabled) autofillOverlay.hideStatus();
     }
   });
 
@@ -1061,9 +1054,6 @@ function setupTopFrame(): void {
       case 'gesture-end':
         endGesture();
         break;
-      case 'set-opacity':
-        apply({ ...geometry, opacity: Math.max(MIN_OPACITY, Math.min(1, message.opacity)) });
-        break;
       case 'close':
         setOpen(false, false);
         autofillOverlay.clear();
@@ -1191,13 +1181,13 @@ function setupTopFrame(): void {
         return false;
 
       case 'autofill-status':
-        if (statusAlertsEnabled && message.enabled !== false) promoteHostToTopLayer();
+        if (message.enabled !== false) promoteHostToTopLayer();
         autofillOverlay.showStatus(
           message.text,
           message.tone,
           message.overlayOpacity,
           message.accent,
-          statusAlertsEnabled && message.enabled !== false,
+          message.enabled !== false,
         );
         sendResponse({ ok: true } satisfies AckReply);
         return false;

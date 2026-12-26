@@ -201,12 +201,15 @@ try {
   );
   check('two compact tabs in header (chat, settings)', tabs.length === 2 && tabs[0] === 'chat' && tabs[1] === 'settings', JSON.stringify(tabs));
 
+  const emptySuggestions = await frame.$$eval('[data-empty-suggestion]', (nodes) => nodes.length);
+  check('empty screen omits duplicate suggestion rows', emptySuggestions === 0, `${emptySuggestions} rows`);
+
   const coreActions = await frame.$$eval(
-    '[data-action="agent-capture"], [data-action="agent-circle"], [data-action="agent-autofill"]',
+    '[data-action="chat-capture"], [data-action="chat-circle"], [data-action="chat-autofill"]',
     (nodes) => nodes.map((n) => n.dataset.action),
   );
   check('three core actions always visible in composer', coreActions.length === 3, JSON.stringify(coreActions));
-  const hasMic = Boolean(await frame.$('[data-action="agent-mic"]'));
+  const hasMic = Boolean(await frame.$('[data-action="chat-mic"]'));
   check('mic button is removed', !hasMic);
 
   say(`  screenshot (empty dark): ${await shot('01-empty-dark')}`);
@@ -218,15 +221,16 @@ try {
   await pause(250);
 
   // --------------------------------------------------------------- tools tray
-  await frame.$eval('[data-action="agent-tools"]', (node) => node.click());
+  await frame.$eval('[data-action="chat-tools"]', (node) => node.click());
   await pause(250);
-  const toolsVisible = Boolean(await frame.$('[data-agent-tools-tray][data-open="true"]'));
-  const hasWebSearch = Boolean(await frame.$('[data-action="agent-web-search"]'));
-  const hasSummarize = Boolean(await frame.$('[data-action="agent-summarize"]'));
-  const hasRewrite = Boolean(await frame.$('[data-action="agent-rewrite"]'));
-  check('tools popover opens without web search and keeps summarize/rewrite', toolsVisible && !hasWebSearch && hasSummarize && hasRewrite);
+  const toolsVisible = Boolean(await frame.$('[data-chat-tools-tray][data-open="true"]'));
+  const hasUpload = Boolean(await frame.$('[data-action="chat-upload"]'));
+  const hasWebSearch = Boolean(await frame.$('[data-action="chat-web-search"]'));
+  const hasSummarize = Boolean(await frame.$('[data-action="chat-summarize"]'));
+  const hasRewrite = Boolean(await frame.$('[data-action="chat-rewrite"]'));
+  check('tools popover opens with add file and without summarize/rewrite/web search', toolsVisible && hasUpload && !hasWebSearch && !hasSummarize && !hasRewrite);
   say(`  screenshot (tools dark): ${await shot('03-tools-dark')}`);
-  await frame.$eval('[data-action="agent-tools"]', (node) => node.click());
+  await frame.$eval('[data-action="chat-tools"]', (node) => node.click());
   await pause(200);
 
   // ------------------------------------------- seeded conversation (dark & light)
@@ -247,7 +251,6 @@ try {
       answer: 'arrives at 16:45.',
       note: '',
       mode: 'solve',
-      extractFormat: 'markdown',
       nextActions: [],
       attachedTabs: [],
       shots: [],
@@ -290,7 +293,7 @@ try {
   // switch back to dark mode
   await frame.$eval('[data-theme-toggle]', (node) => node.click());
   await pause(300);
-  const hasClearButton = Boolean(await frame.$('[data-agent-clear]'));
+  const hasClearButton = Boolean(await frame.$('[data-chat-clear]'));
   check('clear (trash) button is kept for chat threads', hasClearButton);
 
   // ------------------------------------------------------------- settings
@@ -344,7 +347,7 @@ try {
     '[data-tab="chat"]',
     (node) => node.getAttribute('aria-selected') === 'true',
   );
-  const quotedDraft = await frame.$eval('[data-agent-input]', (node) => node.value);
+  const quotedDraft = await frame.$eval('[data-chat-input]', (node) => node.value);
   check(
     'right-click quote opens chat tab with the quoted selection',
     chatSelectedAfterQuote && quotedDraft.includes('> 180 km at an average speed of 72 km/h'),
@@ -355,18 +358,87 @@ try {
   const defaultModel = await frame.$eval(modelField, (node) => node.value);
   check('chrome ai (gemini-nano) is the default model', defaultModel === 'gemini-nano', defaultModel);
 
-  const effortForChromeAi = Boolean(await frame.$('[data-effort-row]'));
-  check('effort dial is hidden for chrome ai', !effortForChromeAi);
-  say(`  screenshot (settings model + agent dark): ${await shot('08-settings-model-agent-dark')}`);
+  const settingsAudit = await frame.evaluate(() => {
+    const root = document.querySelector('[data-settings]');
+    if (!root) return null;
+    const shortcuts = root.querySelector('[data-shortcuts-section]');
+    const blocked = root.querySelector('[data-blocked-sites-section]');
+    const profileBox = root.querySelector('[data-profile-content]');
+    const profileVisible = Boolean(
+      profileBox && profileBox.offsetParent !== null && !profileBox.closest('details'),
+    );
+    const items = [...root.querySelectorAll('button, input, select')].filter(
+      (el) => !shortcuts?.contains(el),
+    );
+    let swatches = 0;
+    let nonSwatch = 0;
+    for (const el of items) {
+      if (el.hasAttribute('data-swatch')) swatches += 1;
+      else nonSwatch += 1;
+    }
+    const textareas = [...root.querySelectorAll('textarea')].filter(
+      (el) => !shortcuts?.contains(el),
+    ).length;
+    const countWithSwatchesAsOne = nonSwatch + (swatches > 0 ? 1 : 0);
+    const blockedDetailsClosed = Boolean(blocked && blocked.open === false);
+    const shortcutsDetailsClosed = Boolean(shortcuts && shortcuts.open === false);
+    const blockedInputs = [...(blocked?.querySelectorAll('button, input, select') ?? [])].length;
+    return {
+      count: countWithSwatchesAsOne,
+      countExcludingClosedBlocked: countWithSwatchesAsOne - blockedInputs,
+      countIncludingTextarea: countWithSwatchesAsOne + textareas,
+      swatches,
+      nonSwatch,
+      textareas,
+      blockedInputs,
+      profileVisible,
+      blockedDetailsClosed,
+      shortcutsDetailsClosed,
+      removedPresent: {
+        effort: Boolean(root.querySelector('[data-effort-row]')),
+        autofillOpacity: Boolean(root.querySelector('[data-autofill-opacity]')),
+        windowOpacity: Boolean(root.querySelector('[data-opacity-control]')),
+        colorPicker: Boolean(root.querySelector('input[type="color"]')),
+        defaultScope: Boolean(root.querySelector('[data-autofill-scope-setting]')),
+        tabToggle: Boolean(root.querySelector('[data-autofill-tab]')),
+        statusAlerts: Boolean(root.querySelector('[data-autofill-alerts]')),
+        profileSelect: Boolean(root.querySelector('[data-profile-select]')),
+      },
+    };
+  });
+  check(
+    'settings page has at most 15 buttons/inputs/selects outside shortcuts (6 colors as 1)',
+    Boolean(settingsAudit && settingsAudit.count <= 15),
+    JSON.stringify(settingsAudit),
+  );
+  check(
+    'single profile is open, blocked sites & shortcuts start closed',
+    Boolean(
+      settingsAudit?.profileVisible &&
+        settingsAudit?.blockedDetailsClosed &&
+        settingsAudit?.shortcutsDetailsClosed,
+    ),
+    JSON.stringify({
+      profileVisible: settingsAudit?.profileVisible,
+      blockedDetailsClosed: settingsAudit?.blockedDetailsClosed,
+      shortcutsDetailsClosed: settingsAudit?.shortcutsDetailsClosed,
+    }),
+  );
+  check(
+    'removed settings controls are gone',
+    Boolean(
+      settingsAudit && Object.values(settingsAudit.removedPresent).every((v) => v === false),
+    ),
+    JSON.stringify(settingsAudit?.removedPresent),
+  );
+  say(`  screenshot (settings model + autofill dark): ${await shot('08-settings-model-dark')}`);
 
   await selectProvider('anthropic');
   const effortForAnthropic = Boolean(await frame.$('[data-effort-row]'));
-  check('effort dial is shown for anthropic', effortForAnthropic);
+  check('effort dial is removed from settings even for anthropic', !effortForAnthropic);
 
   await selectProvider('openai');
-  const effortForOpenai = Boolean(await frame.$('[data-effort-row]'));
   const openaiModel = await frame.$eval(modelField, (node) => node.value);
-  check('and hidden for a provider without one', !effortForOpenai);
   check('each provider keeps its own model', openaiModel === 'gpt-6.2-sol', openaiModel);
 
   // restore default provider chrome-ai
@@ -374,36 +446,23 @@ try {
 
   await scrollSettingsTo('autofill');
   await frame.$eval('[data-autofill-mode="off"]', (node) => node.click());
-  await frame.$eval('[data-autofill-opacity]', (node) => {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-    setter.call(node, '0');
-    node.dispatchEvent(new Event('input', { bubbles: true }));
-    node.dispatchEvent(new Event('change', { bubbles: true }));
-  });
   await pause(300);
   const storedAutofill = await page.evaluate(
     async () => (await chrome.storage.local.get('settings')).settings,
   );
   check(
-    'autofill mode and 0% transparent border opacity persist',
-    storedAutofill?.autofillMode === 'off' && storedAutofill?.autofillOverlayOpacity === 0,
-    JSON.stringify({
-      mode: storedAutofill?.autofillMode,
-      opacity: storedAutofill?.autofillOverlayOpacity,
-    }),
+    'autofill mode persists',
+    storedAutofill?.autofillMode === 'off',
+    JSON.stringify({ mode: storedAutofill?.autofillMode }),
   );
   await frame.$eval('[data-autofill-mode="on"]', (node) => node.click());
-  await frame.$eval('[data-autofill-opacity]', (node) => {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-    setter.call(node, '0.85');
-    node.dispatchEvent(new Event('input', { bubbles: true }));
-    node.dispatchEvent(new Event('change', { bubbles: true }));
-  });
   await pause(250);
   say(`  screenshot (settings autofill + shortcuts dark): ${await shot('09-settings-autofill-shortcuts-dark')}`);
 
   await scrollSettingsTo('shortcuts');
-  await frame.$eval('[data-shortcut="autofill"]', (node) => {
+  await frame.$eval('[data-shortcuts-section] summary', (node) => node.click());
+  await pause(200);
+  await frame.$eval('[data-shortcut="autofillPage"]', (node) => {
     node.scrollIntoView({ block: 'center' });
     node.focus();
     node.click();
@@ -416,7 +475,7 @@ try {
   await page.keyboard.up('Alt');
   await pause(250);
   const updatedShortcut = await page.evaluate(
-    async () => (await chrome.storage.local.get('settings')).settings?.shortcuts?.autofill,
+    async () => (await chrome.storage.local.get('settings')).settings?.shortcuts?.autofillPage,
   );
   check('custom shortcut recorder updates and persists the binding', updatedShortcut === 'Alt+Shift+K', String(updatedShortcut));
 
@@ -429,10 +488,16 @@ try {
   await page.keyboard.up('Alt');
   await pause(200);
   const triggeredAction = await page.evaluate(() => window.__harnessLastShortcut);
-  check('custom page shortcut triggers direct headless autofill action', triggeredAction === 'autofill', String(triggeredAction));
+  check('custom page shortcut triggers direct headless autofill action', triggeredAction === 'autofillPage', String(triggeredAction));
 
   await frame.$eval('[data-action="reset-shortcuts"]', (node) => node.click());
   await pause(200);
+  const resetShortcut = await page.evaluate(
+    async () => (await chrome.storage.local.get('settings')).settings?.shortcuts?.autofillPage,
+  );
+  check('reset shortcuts restores alt+shift+f for fill whole page', resetShortcut === 'Alt+Shift+F', String(resetShortcut));
+  await frame.$eval('[data-shortcuts-section] summary', (node) => node.click());
+  await pause(150);
 
   await scrollSettingsTo('general');
 
@@ -469,7 +534,7 @@ try {
   await clickTab('chat');
   await page.setViewport({ width: 1900, height: 1000 });
   await pause(350);
-  await frame.$eval('[data-action="agent-capture"]', (node) => node.click());
+  await frame.$eval('[data-action="chat-capture"]', (node) => node.click());
   await pause(1800);
 
   const shotCount = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
@@ -501,7 +566,7 @@ try {
 
   const fiveShots = await (async () => {
     for (let i = 0; i < 5; i += 1) {
-      await frame.$eval('[data-action="agent-capture"]', (node) => node.click());
+      await frame.$eval('[data-action="chat-capture"]', (node) => node.click());
       await pause(800);
     }
     return frame.$$eval('[data-shot]', (nodes) => nodes.length);
@@ -519,10 +584,10 @@ try {
 
   // --------------------------------------------------------------- crop area
   say('\ncrop area');
-  await frame.$eval('[data-action="agent-circle"]', (node) => node.click());
+  await frame.$eval('[data-action="chat-circle"]', (node) => node.click());
   await pause(200);
   const cropPressed = await frame.$eval(
-    '[data-action="agent-circle"]',
+    '[data-action="chat-circle"]',
     (node) => node.getAttribute('aria-pressed') === 'true',
   );
   check('crop mode arms and conceals floating window', cropPressed);
@@ -531,45 +596,31 @@ try {
   await page.mouse.down();
   await page.mouse.move(980, 390, { steps: 10 });
   await page.mouse.up();
-  await pause(220);
-  say(`  screenshot (crop bar): ${await shot('13b-crop-drag')}`);
-
-  const cropStillArmed = await frame.$eval(
-    '[data-action="agent-circle"]',
-    (node) => node.getAttribute('aria-pressed') === 'true',
-  );
-  check('releasing drag locks selection with action bar before capturing', cropStillArmed);
-
-  await page.keyboard.press('Enter');
   await pause(750);
+  say(`  screenshot (crop captured): ${await shot('13b-crop-drag')}`);
 
   const afterCrop = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
   const cropResetPressed = await frame.$eval(
-    '[data-action="agent-circle"]',
+    '[data-action="chat-circle"]',
     (node) => node.getAttribute('aria-pressed') === 'false',
   );
   check(
-    'confirming crop with enter adds a screenshot',
+    'releasing drag captures immediately without an action bar',
     afterCrop === 5 && cropResetPressed,
     `${afterCrop} shots, armed=${cropResetPressed}`,
   );
 
-  // cancel a locked selection with Escape leaves shot count intact and re-shows window cleanly
-  await frame.$eval('[data-action="agent-circle"]', (node) => node.click());
+  // pressing Escape while armed cancels cleanly without adding a shot
+  await frame.$eval('[data-action="chat-circle"]', (node) => node.click());
   await pause(200);
-  await page.mouse.move(450, 145);
-  await page.mouse.down();
-  await page.mouse.move(720, 260, { steps: 6 });
-  await page.mouse.up();
-  await pause(120);
   await page.keyboard.press('Escape');
   await pause(250);
   const escResetPressed = await frame.$eval(
-    '[data-action="agent-circle"]',
+    '[data-action="chat-circle"]',
     (node) => node.getAttribute('aria-pressed') === 'false',
   );
   const afterEscCount = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
-  check('escape cancels locked crop bar cleanly', escResetPressed && afterEscCount === 5, `${afterEscCount} shots`);
+  check('escape cancels crop mode cleanly', escResetPressed && afterEscCount === 5, `${afterEscCount} shots`);
 
   await frame.$$eval('[data-shot-remove]', (nodes) => nodes[nodes.length - 1]?.click());
   await pause(200);
@@ -733,7 +784,7 @@ try {
   // ------------------------------------------------------- composer
   say('\nchat composer');
   const rendered = await frame.evaluate(async (text) => {
-    const area = document.querySelector('[data-agent-input]');
+    const area = document.querySelector('[data-chat-input]');
     const setter = Object.getOwnPropertyDescriptor(
       window.HTMLTextAreaElement.prototype,
       'value',
@@ -794,32 +845,6 @@ try {
       `${Math.round(sized.width)}×${Math.round(sized.height)}`,
   );
   say(`  screenshot (moved and resized): ${await shot('15-moved-and-resized')}`);
-
-  // ---------------------------------------------------------------- opacity
-  say('\nopacity');
-  await clickTab('settings');
-  await scrollSettingsTo('general');
-  await frame.$eval('[data-opacity-control] input', (node) => {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-    setter.call(node, '0.35');
-    node.dispatchEvent(new Event('input', { bubbles: true }));
-    node.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  await pause(500);
-  const storedOpacity = await page.evaluate(
-    async () => (await chrome.storage.local.get('geometry')).geometry?.opacity,
-  );
-  check('the slider makes the window translucent and sticks', storedOpacity === 0.35, String(storedOpacity));
-  say(`  screenshot (translucent): ${await shot('16-translucent')}`);
-
-  await frame.$eval('[data-opacity-control] input', (node) => {
-    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
-    setter.call(node, '1');
-    node.dispatchEvent(new Event('input', { bubbles: true }));
-    node.dispatchEvent(new Event('change', { bubbles: true }));
-  });
-  await pause(300);
-  await clickTab('chat');
 
   // ----------------------------------------------------------------- hiding
   say('\nhiding and coming back');
@@ -883,8 +908,8 @@ try {
           const docOverflow =
             document.documentElement.scrollWidth > document.documentElement.clientWidth;
           const bar = document.querySelector('[data-titlebar]')?.getBoundingClientRect();
-          const input = document.querySelector('[data-agent-input]')?.getBoundingClientRect();
-          const send = document.querySelector('[data-agent-send]')?.getBoundingClientRect();
+          const input = document.querySelector('[data-chat-input]')?.getBoundingClientRect();
+          const send = document.querySelector('[data-chat-send]')?.getBoundingClientRect();
           return {
             docOverflow,
             innerW: window.innerWidth,

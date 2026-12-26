@@ -98,18 +98,14 @@ export async function prepareChatFollowUp(input: {
   activeFiles: ChatUploadedFile[];
   priorEntries: ChatFollowUpEntry[];
   shotParts: (shots: Shot[], options?: { useSom?: boolean }) => Part[];
-  mode: 'solve' | 'autofill' | 'debug' | 'extract';
+  mode: 'solve' | 'autofill';
   activeAutofillScope: AutofillScope;
   settings: Pick<
     Settings,
-    | 'autofillDefaultScope'
     | 'autofillMode'
     | 'blockedDomains'
     | 'replyLanguage'
-    | 'codeLanguage'
     | 'autofillProfile'
-    | 'profiles'
-    | 'activeProfileId'
   >;
   latestSnapshot: () => DomSnapshot | null;
   fetchSnapshot: (scope: AutofillScope) => Promise<DomSnapshot | null>;
@@ -132,8 +128,7 @@ export async function prepareChatFollowUp(input: {
     options,
   } = input;
 
-  const scope: AutofillScope =
-    mode === 'autofill' ? activeAutofillScope : settings.autofillDefaultScope;
+  const scope: AutofillScope = activeAutofillScope ?? 'page';
   const isFullPage = scope === 'page';
 
   let activeSnapshot: DomSnapshot | null = null;
@@ -175,8 +170,8 @@ export async function prepareChatFollowUp(input: {
         (activeFiles.length
           ? activeFiles.map((file) => file.name).join(', ')
           : activeTabs.length
-            ? t(lang, 'agent.useAttachedTab')
-            : t(lang, 'agent.lookAtScreenshot')))) + contextSuffix;
+            ? t(lang, 'chat.useAttachedTab')
+            : t(lang, 'chat.lookAtScreenshot')))) + contextSuffix;
 
   const promptBase =
     options?.promptText ??
@@ -195,7 +190,7 @@ export async function prepareChatFollowUp(input: {
   const promptWithFiles = filesBlock ? `${promptWithSnap}\n\n${filesBlock}` : promptWithSnap;
   const promptWithTabs = withAttachedTabs(promptWithFiles, activeTabs);
 
-  const profile = includeAutofill ? activeProfileText(settings, activeSnapshot?.url) : '';
+  const profile = includeAutofill ? activeProfileText(settings) : '';
   const snapshotForPrompt = activeSnapshot
     ? includeAutofill
       ? activeSnapshot
@@ -226,7 +221,6 @@ export async function prepareChatFollowUp(input: {
 
   const system = chatPrompt({
     replyLanguage: settings.replyLanguage,
-    codeLanguage: settings.codeLanguage,
     includeAutofill,
     includeSpatial,
     includeNextActions: false,

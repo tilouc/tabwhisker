@@ -2,13 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { runHeadlessAutofill } from '~/background/headless-autofill';
 import type { DomSnapshot } from '~/shared/autofill';
 import {
-  activeProfileText,
+  coerceSettings,
   DEFAULT_KEYS,
   DEFAULT_SETTINGS,
   KEYS_KEY,
   SETTINGS_KEY,
-  coerceSettings,
-  profileMatchesUrl,
 } from '~/shared/settings';
 import { learnPlaybookActions, coerceSiteCache } from '~/shared/site-cache';
 import {
@@ -301,7 +299,7 @@ describe('runHeadlessAutofill enforces site guard before injecting or calling LL
   });
 });
 
-describe('canonicalizeHost, siteOfUrl, and domain-scoped profiles', () => {
+describe('canonicalizeHost and siteOfUrl', () => {
   it('canonicalizes IPv4/IPv6 variants, trailing dots, and blob URLs cleanly', () => {
     expect(canonicalizeHost('0x7f.1')).toBe('127.0.0.1');
     expect(canonicalizeHost('0177.0.0.1')).toBe('127.0.0.1');
@@ -312,28 +310,5 @@ describe('canonicalizeHost, siteOfUrl, and domain-scoped profiles', () => {
     expect(siteOfUrl('https://App.Corp.Example/form')).toBe('app.corp.example');
     expect(siteOfUrl('blob:https://docs.example.com/1234')).toBe('docs.example.com');
     expect(siteOfUrl('not-a-url')).toBe('');
-  });
-
-  it('restricts domain-scoped profiles to matching hosts only', () => {
-    const scopedSettings = coerceSettings({
-      profiles: [
-        {
-          id: 'work',
-          name: 'work',
-          content: 'Name: Alice Work',
-          allowedDomains: ['corp.example.com'],
-        },
-        {
-          id: 'open',
-          name: 'open',
-          content: 'Name: Alice Open',
-        },
-      ],
-      activeProfileId: 'work',
-    });
-    expect(profileMatchesUrl(scopedSettings.profiles[0]!, 'https://hr.corp.example.com/form')).toBe(true);
-    expect(profileMatchesUrl(scopedSettings.profiles[0]!, 'https://evil.example/form')).toBe(false);
-    expect(activeProfileText(scopedSettings, 'https://hr.corp.example.com/form')).toBe('Name: Alice Work');
-    expect(activeProfileText(scopedSettings, 'https://other.example/form')).toBe('');
   });
 });

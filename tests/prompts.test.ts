@@ -6,8 +6,6 @@ import {
   autofillPrompt,
   chatPrompt,
   codeRule,
-  debugPrompt,
-  extractPrompt,
   groundingTurns,
   languageRule,
   quoteSelection,
@@ -122,28 +120,6 @@ describe('solvePrompt', () => {
   });
 });
 
-describe('debugPrompt', () => {
-  const prompt = debugPrompt(options);
-
-  it('frames the new screenshots as feedback on the last answer', () => {
-    expect(prompt).toContain('it did not work');
-    expect(prompt).toContain('failing test');
-  });
-
-  it('leads with the corrected artefact, not a diff', () => {
-    expect(prompt).toContain('Start with the fix itself');
-    expect(prompt).toContain('Do not make the user assemble it from a diff');
-  });
-
-  it('allows the model to stand its ground', () => {
-    expect(prompt).toContain('your earlier answer was right');
-  });
-
-  it('keeps the complexity rule conditional here too', () => {
-    expect(prompt).toContain('Only when your answer is code');
-  });
-});
-
 describe('chatPrompt', () => {
   const prompt = chatPrompt(options);
 
@@ -161,9 +137,9 @@ describe('chatPrompt', () => {
   });
 });
 
-describe('the three prompts together', () => {
+describe('the prompts together', () => {
   it('all introduce the same assistant', () => {
-    for (const prompt of [solvePrompt(options), debugPrompt(options), chatPrompt(options)]) {
+    for (const prompt of [solvePrompt(options), chatPrompt(options)]) {
       expect(prompt).toContain('You are tabwhisker');
     }
   });
@@ -173,10 +149,8 @@ describe('the three prompts together', () => {
     const withAutofill = { ...options, includeAutofill: true };
     for (const prompt of [
       solvePrompt(options),
-      debugPrompt(options),
       chatPrompt(options),
       solvePrompt(withAutofill),
-      debugPrompt(withAutofill),
       chatPrompt(withAutofill),
       autofillPrompt(withAutofill),
       autofillPrompt({ ...withAutofill, structuredJson: true }),
@@ -195,7 +169,6 @@ describe('the three prompts together', () => {
     expect(solvePrompt(options)).not.toContain('<AUTOFILL>');
     expect(solvePrompt({ ...options, includeAutofill: true })).toContain('<AUTOFILL>');
     expect(chatPrompt({ ...options, includeAutofill: true })).toContain('<AUTOFILL>');
-    expect(debugPrompt({ ...options, includeAutofill: true })).toContain('<AUTOFILL>');
     const fast = autofillPrompt(options);
     expect(fast).toContain('<AUTOFILL>');
     expect(fast).toContain('"click"');
@@ -279,22 +252,7 @@ describe('solve user turn', () => {
   });
 });
 
-describe('extractPrompt & withAttachedTabs', () => {
-  it('generates clean extraction prompts for markdown, json, and csv without forbidden words', () => {
-    const forbidden = ['exam', 'proctor', 'cheat', 'undetect', 'invisible', 'secret'];
-    const md = extractPrompt('markdown', { replyLanguage: 'auto' });
-    const json = extractPrompt('json', { replyLanguage: 'english' });
-    const csv = extractPrompt('csv', { replyLanguage: 'french' });
-
-    expect(md).toContain('Markdown table');
-    expect(json).toContain('```json');
-    expect(csv).toContain('```csv');
-    for (const p of [md, json, csv]) {
-      expect(p).toContain('<untrusted_page_content>');
-      for (const word of forbidden) expect(p.toLowerCase()).not.toContain(word);
-    }
-  });
-
+describe('withAttachedTabs', () => {
   it('wraps attached @tab reference contexts inside sanitized untrusted_page_content blocks', () => {
     const out = withAttachedTabs('Fill my CV details', [
       {
@@ -337,14 +295,10 @@ describe('prepareChatFollowUp page text inclusion', () => {
       mode: 'solve',
       activeAutofillScope: 'page',
       settings: {
-        autofillDefaultScope: 'page',
         autofillMode: 'suggest',
         blockedDomains: DEFAULT_SETTINGS.blockedDomains,
         replyLanguage: DEFAULT_SETTINGS.replyLanguage,
-        codeLanguage: DEFAULT_SETTINGS.codeLanguage,
         autofillProfile: DEFAULT_SETTINGS.autofillProfile,
-        profiles: DEFAULT_SETTINGS.profiles,
-        activeProfileId: DEFAULT_SETTINGS.activeProfileId,
       },
       latestSnapshot: () => null,
       fetchSnapshot: async () => articleSnapshot,
@@ -417,14 +371,10 @@ describe('prepareChatFollowUp page text inclusion', () => {
       mode: 'solve',
       activeAutofillScope: 'page',
       settings: {
-        autofillDefaultScope: 'page',
         autofillMode: 'suggest',
         blockedDomains: DEFAULT_SETTINGS.blockedDomains,
         replyLanguage: DEFAULT_SETTINGS.replyLanguage,
-        codeLanguage: DEFAULT_SETTINGS.codeLanguage,
         autofillProfile: DEFAULT_SETTINGS.autofillProfile,
-        profiles: DEFAULT_SETTINGS.profiles,
-        activeProfileId: DEFAULT_SETTINGS.activeProfileId,
       },
       latestSnapshot: () => blockedSnapshot,
       fetchSnapshot: async () => blockedSnapshot,

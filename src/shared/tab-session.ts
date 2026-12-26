@@ -7,14 +7,13 @@
 // conversation, drafts, attached tabs, and queued screenshots survive reloads
 // and same-tab navigations seamlessly, and vanish cleanly when the tab closes.
 
-import type { ExtractFormat } from '~/llm/prompts';
 import { isAutofillScope, type AutofillScope } from './autofill';
 import type { Price } from './pricing';
 import type { TabContext } from './protocol';
 import type { Part, Turn, Usage } from './types';
 
 export type PanelTabId = 'chat' | 'settings';
-export type SolveMode = 'solve' | 'autofill' | 'debug' | 'extract';
+export type SolveMode = 'solve' | 'autofill';
 
 export interface PersistedSolveEntry {
   id: number;
@@ -62,7 +61,6 @@ export interface SolveSessionState {
   note: string;
   mode: SolveMode;
   activeAutofillScope?: AutofillScope;
-  extractFormat: ExtractFormat;
   nextActions: string[];
   attachedTabs: TabContext[];
   shots: PersistedQueuedShot[];
@@ -104,7 +102,6 @@ export function emptySolveSession(): SolveSessionState {
     answer: '',
     note: '',
     mode: 'solve',
-    extractFormat: 'markdown',
     nextActions: [],
     attachedTabs: [],
     shots: [],
@@ -145,11 +142,7 @@ function coercePanelTabId(value: unknown): PanelTabId {
 }
 
 function isSolveMode(value: unknown): value is SolveMode {
-  return value === 'solve' || value === 'autofill' || value === 'debug' || value === 'extract';
-}
-
-function isExtractFormat(value: unknown): value is ExtractFormat {
-  return value === 'markdown' || value === 'json' || value === 'csv';
+  return value === 'solve' || value === 'autofill';
 }
 
 function coerceStringList(raw: unknown, maxItems: number, maxLen: number): string[] {
@@ -363,7 +356,6 @@ export function coerceTabSession(raw: unknown): TabSessionState {
     ...(isAutofillScope(rawSolve.activeAutofillScope)
       ? { activeAutofillScope: rawSolve.activeAutofillScope }
       : {}),
-    extractFormat: isExtractFormat(rawSolve.extractFormat) ? rawSolve.extractFormat : 'markdown',
     nextActions: coerceStringList(rawSolve.nextActions, MAX_NEXT_ACTIONS, 120),
     attachedTabs: coerceAttachedTabs(rawSolve.attachedTabs),
     shots: coerceQueuedShots(rawSolve.shots),

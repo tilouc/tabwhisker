@@ -1,6 +1,6 @@
 // Chrome Built-in AI (Gemini Nano on-device) adapter.
-// supports Chrome's Prompt API (`LanguageModel`), `Rewriter`, `Summarizer`,
-// and legacy `ai.*` aliases — zero API key, local on-device execution.
+// supports Chrome's Prompt API (`LanguageModel`) and legacy `ai.*` aliases —
+// zero API key, local on-device execution.
 
 import type { Request, StreamEvent } from '~/shared/types';
 
@@ -42,50 +42,16 @@ interface LanguageModelGlobal {
   create(options?: Record<string, unknown>): Promise<PromptSession>;
 }
 
-interface RewriterSession {
-  rewrite(input: string, options?: { context?: string; signal?: AbortSignal }): Promise<string>;
-  destroy?(): void;
-}
-
-interface RewriterGlobal {
-  availability?(options?: Record<string, unknown>): Promise<string>;
-  create(options?: Record<string, unknown>): Promise<RewriterSession>;
-}
-
-interface SummarizerSession {
-  summarize(input: string, options?: { context?: string; signal?: AbortSignal }): Promise<string>;
-  destroy?(): void;
-}
-
-interface SummarizerGlobal {
-  availability?(options?: Record<string, unknown>): Promise<string>;
-  create(options?: Record<string, unknown>): Promise<SummarizerSession>;
-}
-
 type AiHost = typeof globalThis & {
   LanguageModel?: LanguageModelGlobal;
-  Rewriter?: RewriterGlobal;
-  Summarizer?: SummarizerGlobal;
   ai?: {
     languageModel?: LanguageModelGlobal;
-    rewriter?: RewriterGlobal;
-    summarizer?: SummarizerGlobal;
   };
 };
 
 function getLanguageModelApi(): LanguageModelGlobal | null {
   const host = globalThis as AiHost;
   return host.LanguageModel ?? host.ai?.languageModel ?? null;
-}
-
-function getRewriterApi(): RewriterGlobal | null {
-  const host = globalThis as AiHost;
-  return host.Rewriter ?? host.ai?.rewriter ?? null;
-}
-
-function getSummarizerApi(): SummarizerGlobal | null {
-  const host = globalThis as AiHost;
-  return host.Summarizer ?? host.ai?.summarizer ?? null;
 }
 
 function normalizeAvailability(raw: string | undefined): ChromeAiStatus {
@@ -126,78 +92,6 @@ export async function checkChromeAiAvailability(): Promise<ChromeAiStatus> {
     return 'unavailable';
   }
   return 'unavailable';
-}
-
-export async function tryChromeRewriter(
-  text: string,
-  instruction: string,
-  signal?: AbortSignal,
-): Promise<string | null> {
-  const api = getRewriterApi();
-  if (!api || !text.trim()) return null;
-  try {
-    const status =
-      typeof api.availability === 'function'
-        ? normalizeAvailability(await api.availability())
-        : 'unavailable';
-    if (status !== 'available') return null;
-
-    const session = await api.create({
-      sharedContext: instruction.trim() || 'Improve clarity, grammar, and conciseness.',
-      ...(signal ? { signal } : {}),
-    });
-    try {
-      const result = await session.rewrite(text, {
-        context: instruction.trim() || undefined,
-        ...(signal ? { signal } : {}),
-      });
-      return result.trim() || null;
-    } finally {
-      session.destroy?.();
-    }
-  } catch {
-    return null;
-  }
-}
-
-export async function tryChromeSummarizer(
-  text: string,
-  options?: {
-    type?: 'key-points' | 'tldr' | 'teaser' | 'headline';
-    length?: 'short' | 'medium' | 'long';
-    format?: 'markdown' | 'plain-text';
-    context?: string;
-    signal?: AbortSignal;
-  },
-): Promise<string | null> {
-  const api = getSummarizerApi();
-  const clean = text.trim();
-  if (!api || !clean) return null;
-  try {
-    const status =
-      typeof api.availability === 'function'
-        ? normalizeAvailability(await api.availability())
-        : 'unavailable';
-    if (status !== 'available') return null;
-
-    const session = await api.create({
-      type: options?.type ?? 'key-points',
-      format: options?.format ?? 'markdown',
-      length: options?.length ?? 'medium',
-      ...(options?.signal ? { signal: options.signal } : {}),
-    });
-    try {
-      const result = await session.summarize(clean.slice(0, 24_000), {
-        ...(options?.context ? { context: options.context } : {}),
-        ...(options?.signal ? { signal: options.signal } : {}),
-      });
-      return result.trim() || null;
-    } finally {
-      session.destroy?.();
-    }
-  } catch {
-    return null;
-  }
 }
 
 function base64ToBlob(base64: string, mediaType: string): Blob {

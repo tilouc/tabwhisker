@@ -15,22 +15,15 @@ import {
   MODEL_SUGGESTIONS,
   normalizeBaseUrl,
   PROVIDER_LABELS,
-  supportsEffort,
 } from '~/llm/models';
-import { t, type I18nKey } from '~/shared/i18n';
-import { EFFORTS, PROVIDERS, type Effort, type ProviderId } from '~/shared/types';
+import { t } from '~/shared/i18n';
+import { PROVIDERS, type ProviderId } from '~/shared/types';
 import { AutofillSettingsSection } from './settings/autofill-section';
 import { GeneralSettingsSection } from './settings/general-section';
 import { SettingsRow, SettingsSection } from './settings/layout';
 import { ShortcutsSettingsSection } from './settings/shortcuts-section';
 
-export function SettingsTab({
-  opacity,
-  onChangeOpacity,
-}: {
-  opacity: number;
-  onChangeOpacity(value: number): void;
-}): JSX.Element {
+export function SettingsTab(): JSX.Element {
   const { settings, keys, update, setKey } = useSettings();
   const lang = settings.uiLanguage;
   const provider = settings.provider;
@@ -48,7 +41,6 @@ export function SettingsTab({
   const modelInputId = useId();
   const customUrlInputId = useId();
   const keyInputId = useId();
-  const effortSelectId = useId();
 
   useEffect(() => {
     verifyAbort.current?.abort();
@@ -419,42 +411,13 @@ export function SettingsTab({
           </SettingsRow>
         )}
 
-        {supportsEffort(provider) ? (
-          <SettingsRow
-            dataAttr={{ 'data-effort-row': 'true' }}
-            label={t(lang, 'settings.effort')}
-            description={t(lang, 'settings.effortHint')}
-            htmlFor={effortSelectId}
-            control={
-              <select
-                id={effortSelectId}
-                data-effort-select
-                className={`${INPUT_CLASSES} w-auto`}
-                value={settings.effort}
-                onChange={(event) => update({ effort: event.target.value as Effort })}
-              >
-                {EFFORTS.map((effort) => (
-                  <option key={effort} value={effort}>
-                    {t(lang, `settings.effort.${effort}` as I18nKey)}
-                  </option>
-                ))}
-              </select>
-            }
-          />
-        ) : null}
       </SettingsSection>
 
       <AutofillSettingsSection settings={settings} lang={lang} update={update} />
 
       <ShortcutsSettingsSection settings={settings} lang={lang} update={update} />
 
-      <GeneralSettingsSection
-        settings={settings}
-        lang={lang}
-        update={update}
-        opacity={opacity}
-        onChangeOpacity={onChangeOpacity}
-      />
+      <GeneralSettingsSection settings={settings} lang={lang} update={update} />
     </div>
   );
 }

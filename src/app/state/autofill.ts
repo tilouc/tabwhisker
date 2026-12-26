@@ -9,7 +9,7 @@ import {
   type UndoResult,
 } from '~/shared/autofill';
 import type { RuntimeMessage, SuggestionStyle } from '~/shared/protocol';
-import type { Settings } from '~/shared/settings';
+import { DEFAULT_OVERLAY_OPACITY, type Settings } from '~/shared/settings';
 
 export interface AutofillController {
   plan: AutofillPlan | null;
@@ -17,7 +17,6 @@ export interface AutofillController {
   status: string | null;
   statusTone: 'info' | 'good' | 'bad';
   canUndo: boolean;
-  bordersTransparent: boolean;
   presentPlan(
     nextPlan: AutofillPlan | null,
     options?: { force?: boolean; focusFirst?: boolean },
@@ -28,7 +27,6 @@ export interface AutofillController {
   undo(): Promise<void>;
   dismiss(): void;
   reset(): void;
-  toggleBordersTransparent(): void;
 }
 
 // solve and chat both stay mounted; track which controller currently owns the
@@ -45,10 +43,7 @@ function claimOwnership(id: number): void {
   activeOwnerId = id;
 }
 
-export function useAutofill(
-  settings: Settings,
-  updateSettings: (patch: Partial<Settings>) => void,
-): AutofillController {
+export function useAutofill(settings: Settings): AutofillController {
   const controllerId = useRef<number>(0);
   if (controllerId.current === 0) {
     controllerId.current = (nextControllerId += 1);
@@ -62,9 +57,6 @@ export function useAutofill(
 
   const planRef = useRef<AutofillPlan | null>(null);
   const previewSignature = useRef<string>('');
-  const lastNonZeroOpacity = useRef<number>(
-    settings.autofillOverlayOpacity > 0 ? settings.autofillOverlayOpacity : 0.85,
-  );
 
   useEffect(() => {
     const id = controllerId.current;
@@ -78,24 +70,16 @@ export function useAutofill(
     };
   }, []);
 
-  useEffect(() => {
-    if (settings.autofillOverlayOpacity > 0) {
-      lastNonZeroOpacity.current = settings.autofillOverlayOpacity;
-    }
-  }, [settings.autofillOverlayOpacity]);
-
   const buildStyle = useCallback(
     (): SuggestionStyle => ({
-      overlayOpacity: settings.autofillOverlayOpacity,
-      tabToAccept: settings.autofillTabToAccept,
+      overlayOpacity: DEFAULT_OVERLAY_OPACITY,
+      tabToAccept: true,
       accent: settings.accent,
       useCdpFallback: settings.trustedInputCdp,
       acceptShortcut: settings.shortcuts.acceptSuggestion,
       dismissShortcut: settings.shortcuts.dismissSuggestion,
     }),
     [
-      settings.autofillOverlayOpacity,
-      settings.autofillTabToAccept,
       settings.accent,
       settings.trustedInputCdp,
       settings.shortcuts.acceptSuggestion,
@@ -305,28 +289,17 @@ export function useAutofill(
     }
   }, []);
 
-  const toggleBordersTransparent = useCallback(() => {
-    if (settings.autofillOverlayOpacity > 0) {
-      lastNonZeroOpacity.current = settings.autofillOverlayOpacity;
-      updateSettings({ autofillOverlayOpacity: 0 });
-    } else {
-      updateSettings({ autofillOverlayOpacity: lastNonZeroOpacity.current || 0.85 });
-    }
-  }, [settings.autofillOverlayOpacity, updateSettings]);
-
   return {
     plan,
     busy,
     status,
     statusTone,
     canUndo: undoStack.length > 0,
-    bordersTransparent: settings.autofillOverlayOpacity === 0,
     presentPlan,
     previewPlan,
     apply,
     undo,
     dismiss,
     reset,
-    toggleBordersTransparent,
   };
 }

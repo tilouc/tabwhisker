@@ -4,8 +4,5 @@
   },
   "contextMenuFillWholePage": {
     "message": "전체 페이지 채우기"
-  },
-  "contextMenuFillThisScreen": {
-    "message": "이 화면 채우기"
   }
 }

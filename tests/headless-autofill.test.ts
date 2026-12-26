@@ -359,37 +359,6 @@ describe('runHeadlessAutofill (service worker environment)', () => {
     expect(openWindow).toHaveBeenCalledTimes(1);
   });
 
-  it('suppresses all bottom-right page status alerts when autofillStatusAlerts is disabled', async () => {
-    stored[SETTINGS_KEY] = {
-      ...DEFAULT_SETTINGS,
-      provider: 'openai',
-      autofillMode: 'suggest',
-      autofillStatusAlerts: false,
-    };
-
-    const sent: RuntimeMessage[] = [];
-    await runHeadlessAutofill(
-      { id: 42, url: 'https://example.com/empty' } as chrome.tabs.Tab,
-      {
-        ensureInjected: vi.fn(async () => true),
-        tell: vi.fn(async (_tabId, msg) => {
-          sent.push(msg);
-          if (msg.type === 'snapshot-page') {
-            return {
-              ok: true,
-              snapshot: { ...sampleSnapshot, fields: [] },
-            };
-          }
-          return { ok: true };
-        }),
-        captureTab: vi.fn(async () => ({ ok: false as const, error: 'none' })),
-        openWindow: vi.fn(async () => true),
-      },
-    );
-
-    expect(sent.some((m) => m.type === 'autofill-status')).toBe(false);
-  });
-
   it('accepts native structured JSON output and falls back cleanly if a custom model returns 400', async () => {
     stored[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, provider: 'openai', autofillMode: 'suggest' };
 
@@ -533,8 +502,6 @@ describe('runHeadlessAutofill (service worker environment)', () => {
       autofillMode: 'auto',
       siteCacheEnabled: true,
       autofillProfile: profileText,
-      profiles: [{ id: 'default', name: 'default', content: profileText }],
-      activeProfileId: 'default',
     };
     stored[SITE_CACHE_KEY] = { [siteKey]: playbook };
 
@@ -722,7 +689,7 @@ describe('runHeadlessAutofill (service worker environment)', () => {
     expect(savedCtx.summary).toContain('[1 Question 1] fill "answer-1"');
   });
 
-  it('replays a cached playbook BEFORE captureTab even when autofillFastMode is disabled and pageText is empty', async () => {
+  it('replays a cached playbook BEFORE captureTab even when pageText is empty', async () => {
     const profileText = 'Name: Camille Laurent';
     const sparseSnapshot: DomSnapshot = {
       ...sampleSnapshot,
@@ -741,11 +708,8 @@ describe('runHeadlessAutofill (service worker environment)', () => {
       ...DEFAULT_SETTINGS,
       provider: 'openai',
       autofillMode: 'suggest',
-      autofillFastMode: false,
       siteCacheEnabled: true,
       autofillProfile: profileText,
-      profiles: [{ id: 'default', name: 'default', content: profileText }],
-      activeProfileId: 'default',
     };
     stored[SITE_CACHE_KEY] = { [siteKey]: playbook };
 
@@ -785,7 +749,6 @@ describe('runHeadlessAutofill (service worker environment)', () => {
       ...DEFAULT_SETTINGS,
       provider: 'chrome-ai',
       autofillMode: 'suggest',
-      autofillFastMode: true,
       siteCacheEnabled: false,
     };
 

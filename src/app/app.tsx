@@ -20,13 +20,13 @@ import {
   IconSettings,
   IconSun,
 } from '~/app/components/icons';
-import { AgentTab, type AgentSeed, type SolveHandle } from '~/app/tabs/agent';
+import { ChatTab, type ChatSeed, type SolveHandle } from '~/app/tabs/chat';
 import { preloadSettingsAndKeys, SettingsProvider, useSettings } from '~/app/state/settings';
 import { BUILD_ID, isStaleWorkerBuild } from '~/shared/build-id';
 import { quoteSelection } from '~/llm/prompts';
 import { hasKey } from '~/llm/models';
 import { t, type I18nKey, type UiLanguage } from '~/shared/i18n';
-import { DEFAULT_GEOMETRY, loadSettings, MIN_OPACITY } from '~/shared/settings';
+import { loadSettings } from '~/shared/settings';
 import { formatShortcutDisplay, matchesShortcut } from '~/shared/shortcuts';
 import {
   FRAME_CHANNEL,
@@ -102,11 +102,6 @@ function startGesture(event: ReactPointerEvent<HTMLElement>, mode: GestureMode):
   handle.addEventListener('pointercancel', onDone);
 }
 
-function clampOpacity(value: number): number {
-  if (!Number.isFinite(value)) return DEFAULT_GEOMETRY.opacity;
-  return Math.max(MIN_OPACITY, Math.min(1, value));
-}
-
 function isFramedWindow(): boolean {
   try {
     return typeof window !== 'undefined' && window.top !== window;
@@ -118,7 +113,6 @@ function isFramedWindow(): boolean {
 type FrameAuthResult =
   | {
       status: 'authorized';
-      initialOpacity: number;
       initialPending: Pending | null;
       tabId: number | null;
       initialSession: TabSessionState;
@@ -183,7 +177,6 @@ function authenticateFramedMount(): Promise<FrameAuthResult> {
       triedNonces.add(message.mountNonce);
       attempts += 1;
       verifying = true;
-      const initialOpacity = clampOpacity(message.geometry.opacity);
       void chrome.runtime
         .sendMessage({
           type: 'panel-ready',
@@ -201,7 +194,6 @@ function authenticateFramedMount(): Promise<FrameAuthResult> {
                 : await loadTabSession(tabId).catch(() => emptyTabSession());
             finish({
               status: 'authorized',
-              initialOpacity,
               initialPending: parsed,
               tabId,
               initialSession,
@@ -308,7 +300,6 @@ export function App(): JSX.Element {
         if (alive) {
           setAuth({
             status: 'authorized',
-            initialOpacity: DEFAULT_GEOMETRY.opacity,
             initialPending: null,
             tabId,
             initialSession,
@@ -332,7 +323,6 @@ export function App(): JSX.Element {
     <SettingsProvider>
       <TabwhiskerShell
         isFramed={isFramed}
-        initialOpacity={auth.initialOpacity}
         initialPending={auth.initialPending}
         tabId={auth.tabId}
         initialSession={auth.initialSession}
@@ -343,13 +333,11 @@ export function App(): JSX.Element {
 
 function TabwhiskerShell({
   isFramed,
-  initialOpacity,
   initialPending,
   tabId,
   initialSession,
 }: {
   isFramed: boolean;
-  initialOpacity: number;
   initialPending: Pending | null;
   tabId: number | null;
   initialSession: TabSessionState;
@@ -358,10 +346,9 @@ function TabwhiskerShell({
   const [tab, setTab] = useState<TabId>(() =>
     initialSession.tab === 'settings' ? 'settings' : 'chat',
   );
-  const [opacity, setOpacity] = useState(initialOpacity);
   const [guidanceCount, setGuidanceCount] = useState(0);
   const [pageGuard, setPageGuard] = useState<PageGuardDecision | null>(null);
-  const [agentSeed, setAgentSeed] = useState<AgentSeed>({ prompt: '', nonce: 0 });
+  const [chatSeed, setChatSeed] = useState<ChatSeed>({ prompt: '', nonce: 0 });
   const solveRef = useRef<SolveHandle | null>(null);
   const consumedInitialRef = useRef(false);
   const tabRefs = useRef<Record<TabId, HTMLButtonElement | null>>({
@@ -384,15 +371,7 @@ function TabwhiskerShell({
   // ------------------------------------------------- the host content script
 
   useEffect(() => {
-    const onMessage = (event: MessageEvent): void => {
-      if (event.source !== window.parent) return;
-      const message: unknown = event.data;
-      if (!isHostMessage(message)) return;
-      if (message.type === 'geometry') setOpacity(clampOpacity(message.geometry.opacity));
-    };
-    window.addEventListener('message', onMessage);
     if (!isFramed) toHost({ channel: FRAME_CHANNEL, type: 'ready' });
-    return () => window.removeEventListener('message', onMessage);
   }, [isFramed]);
 
   // ------------------------------------------------------- queued-up work
@@ -404,18 +383,14 @@ function TabwhiskerShell({
       if (pending.quote) {
         const { text, pageTitle, pageUrl } = pending.quote;
         selectTab('chat');
-        setAgentSeed((current) => ({
+        setChatSeed((current) => ({
           nonce: current.nonce + 1,
           prompt: quoteSelection(text, pageTitle, pageUrl),
           autoSubmit: false,
         }));
       }
       for (const command of pending.commands) {
-        if (
-          command === 'capture' ||
-          command === 'autofill' ||
-          command === 'autofill-page'
-        ) {
+        if (command === 'capture' || command === 'autofill-page') {
           selectTab('chat');
         }
         setTimeout(() => solveRef.current?.run(command), 0);
@@ -455,7 +430,6 @@ function TabwhiskerShell({
   // regardless of whether focus is on the host page or inside the floating window.
   useEffect(() => {
     const actions: readonly TriggeredShortcutAction[] = [
-      'autofill',
       'autofillPage',
       'circleSelect',
       'toggleWindow',
@@ -516,11 +490,6 @@ function TabwhiskerShell({
   }, []);
 
   // ------------------------------------------------------------------ chrome
-
-  const changeOpacity = useCallback((value: number) => {
-    setOpacity(value);
-    toHost({ channel: FRAME_CHANNEL, type: 'set-opacity', opacity: value });
-  }, []);
 
   const onTabKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -714,10 +683,10 @@ function TabwhiskerShell({
               hidden={tab !== 'chat'}
               className={tab === 'chat' ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}
             >
-              <AgentTab
+              <ChatTab
                 active={tab === 'chat'}
                 tabId={tabId}
-                seed={agentSeed}
+                seed={chatSeed}
                 initialState={initialSession.solve}
                 register={register}
               />
@@ -730,7 +699,7 @@ function TabwhiskerShell({
                 className="flex min-h-0 flex-1 flex-col"
               >
                 <Suspense fallback={<div className="flex-1 bg-surface" aria-busy="true" />}>
-                  <SettingsTab opacity={opacity} onChangeOpacity={changeOpacity} />
+                  <SettingsTab />
                 </Suspense>
               </div>
             ) : null}

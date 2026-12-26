@@ -4,8 +4,5 @@
   },
   "contextMenuFillWholePage": {
     "message": "填写整页"
-  },
-  "contextMenuFillThisScreen": {
-    "message": "填写当前屏幕"
   }
 }

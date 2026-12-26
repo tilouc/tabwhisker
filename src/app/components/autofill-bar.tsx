@@ -9,21 +9,16 @@ import { DEFAULT_SHORTCUTS, formatShortcutDisplay } from '~/shared/shortcuts';
 
 export function AutofillBar({
   autofill,
-  tabToAccept,
-  overlayOpacity,
   acceptShortcut = DEFAULT_SHORTCUTS.acceptSuggestion,
   uiLanguage = 'en',
 }: {
   autofill: AutofillController;
-  tabToAccept: boolean;
-  overlayOpacity: number;
   acceptShortcut?: string;
   uiLanguage?: UiLanguage;
 }): JSX.Element | null {
   const count = autofill.plan?.actions.length ?? 0;
   if (!count && !autofill.status && !autofill.canUndo) return null;
 
-  const opacityPct = Math.round(overlayOpacity * 100);
   const acceptLabel = formatShortcutDisplay(acceptShortcut);
 
   return (
@@ -47,22 +42,6 @@ export function AutofillBar({
             </Button>
 
             <Button
-              tone="plain"
-              size="sm"
-              data-action="toggle-borders"
-              onClick={autofill.toggleBordersTransparent}
-              title={
-                autofill.bordersTransparent
-                  ? t(uiLanguage, 'bar.showBordersTitle')
-                  : t(uiLanguage, 'bar.hideBordersTitle')
-              }
-            >
-              {autofill.bordersTransparent
-                ? t(uiLanguage, 'bar.bordersTransparent')
-                : t(uiLanguage, 'bar.bordersPct', { pct: opacityPct })}
-            </Button>
-
-            <Button
               tone="quiet"
               size="sm"
               data-action="dismiss-autofill"
@@ -72,7 +51,7 @@ export function AutofillBar({
               {t(uiLanguage, 'bar.dismiss')}
             </Button>
 
-            {tabToAccept && acceptLabel !== 'not set' ? (
+            {acceptLabel !== 'not set' ? (
               <span className="ml-auto inline-flex items-center gap-1 text-2xs text-subtle">
                 <Kbd>{acceptLabel}</Kbd>
                 <span>{t(uiLanguage, 'bar.toFill')}</span>

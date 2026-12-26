@@ -19,17 +19,7 @@ import type { PageGuardDecision } from './site-guard';
 import type { Request } from './types';
 
 /** the shortcuts and toolbar actions the ui reacts to. */
-export type UiCommand = 'capture' | 'autofill' | 'autofill-page' | 'circle';
-
-export const CIRCLE_ACTIONS = ['ask', 'csv', 'translate'] as const;
-export type CircleAction = (typeof CIRCLE_ACTIONS)[number];
-
-export function isCircleAction(value: unknown): value is CircleAction {
-  return (
-    typeof value === 'string' &&
-    (CIRCLE_ACTIONS as readonly string[]).includes(value)
-  );
-}
+export type UiCommand = 'capture' | 'autofill-page' | 'circle';
 
 export interface CircleRect {
   x: number;
@@ -113,7 +103,6 @@ export interface CdpInputRequest {
 }
 
 export type TriggeredShortcutAction =
-  | 'autofill'
   | 'autofillPage'
   | 'toggleWindow'
   | 'capture'
@@ -121,7 +110,6 @@ export type TriggeredShortcutAction =
   | 'undoAutofill';
 
 export const VALID_SHORTCUT_ACTIONS: readonly TriggeredShortcutAction[] = [
-  'autofill',
   'autofillPage',
   'toggleWindow',
   'capture',
@@ -197,8 +185,6 @@ export type RuntimeMessage =
       type: 'circle-selected';
       rect: CircleRect;
       snappedText?: string;
-      action?: CircleAction;
-      csvText?: string;
     }
   | { type: 'circle-cancelled'; reason?: string }
   | { type: 'shortcut-triggered'; action: TriggeredShortcutAction }
@@ -250,8 +236,6 @@ export type RuntimeMessage =
       dataUrl: string;
       rect: CircleRect;
       snappedText?: string;
-      action?: CircleAction;
-      csvText?: string;
       snapshot?: DomSnapshot | null;
     }
   | { type: 'ui-poke' };
@@ -307,7 +291,6 @@ export type FrameMessage =
   | { channel: typeof FRAME_CHANNEL; type: 'gesture-start'; mode: GestureMode }
   | { channel: typeof FRAME_CHANNEL; type: 'gesture-move'; dx: number; dy: number }
   | { channel: typeof FRAME_CHANNEL; type: 'gesture-end' }
-  | { channel: typeof FRAME_CHANNEL; type: 'set-opacity'; opacity: number }
   | { channel: typeof FRAME_CHANNEL; type: 'close' };
 
 /** content script -> ui. */
@@ -343,8 +326,6 @@ export function isFrameMessage(value: unknown): value is FrameMessage {
       return msg.mode === 'move' || msg.mode === 'resize';
     case 'gesture-move':
       return isFiniteNum(msg.dx) && isFiniteNum(msg.dy);
-    case 'set-opacity':
-      return isFiniteNum(msg.opacity);
     default:
       return false;
   }

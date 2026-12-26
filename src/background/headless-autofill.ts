@@ -34,7 +34,13 @@ import {
   type SnapshotReply,
   type SuggestionStyle,
 } from '~/shared/protocol';
-import { activeProfileText, loadKeys, loadSettings, type Settings } from '~/shared/settings';
+import {
+  activeProfileText,
+  DEFAULT_OVERLAY_OPACITY,
+  loadKeys,
+  loadSettings,
+  type Settings,
+} from '~/shared/settings';
 import { formatShortcutDisplay } from '~/shared/shortcuts';
 import {
   buildCachedPlan,
@@ -127,8 +133,8 @@ function isFatalProviderError(message: string): boolean {
 
 function styleFromSettings(settings: Settings): SuggestionStyle {
   return {
-    overlayOpacity: settings.autofillOverlayOpacity,
-    tabToAccept: settings.autofillTabToAccept,
+    overlayOpacity: DEFAULT_OVERLAY_OPACITY,
+    tabToAccept: true,
     accent: settings.accent,
     useCdpFallback: settings.trustedInputCdp,
     acceptShortcut: settings.shortcuts.acceptSuggestion,
@@ -153,14 +159,13 @@ export async function runHeadlessAutofill(
   const sendStatus = (text: string, tone: 'busy' | 'good' | 'bad') => {
     updateToolbarBadge(tabId, text, tone);
     recordLastStatus(text, tone);
-    if (!settings.autofillStatusAlerts) return;
     void deps.tell(tabId, {
       type: 'autofill-status',
       text,
       tone,
-      overlayOpacity: settings.autofillOverlayOpacity,
+      overlayOpacity: DEFAULT_OVERLAY_OPACITY,
       accent: settings.accent,
-      enabled: settings.autofillStatusAlerts,
+      enabled: true,
     });
   };
 
@@ -192,7 +197,7 @@ export async function runHeadlessAutofill(
     const isFullPage = scope === 'page';
     const scopeTag = isFullPage ? 'full page · ' : '';
     const style = styleFromSettings(settings);
-    const activeProfile = activeProfileText(settings, tab.url);
+    const activeProfile = activeProfileText(settings);
     sendStatus(isFullPage ? 'reading full page…' : 'reading visible fields…', 'busy');
 
     let snapshot: DomSnapshot | null = null;
@@ -216,7 +221,7 @@ export async function runHeadlessAutofill(
       if (!siteKey) return false;
       const cache = (await siteCachePromise) ?? {};
       if (controller.signal.aborted) return true;
-      const cachedPlan = buildCachedPlan(cache[siteKey], snap, activeProfile, settings.activeProfileId);
+      const cachedPlan = buildCachedPlan(cache[siteKey], snap, activeProfile, 'default');
       if (!cachedPlan || cachedPlan.actions.length === 0) return false;
 
       if (settings.autofillMode === 'auto') {
@@ -256,12 +261,11 @@ export async function runHeadlessAutofill(
         type: 'set-suggestions',
         plan: cachedPlan,
         style,
-        focusFirst:
-          isFullPage && cachedPlan.actions.length > 1 ? false : settings.autofillTabToAccept,
+        focusFirst: isFullPage && cachedPlan.actions.length > 1 ? false : true,
       });
       void recordSiteCacheHit(siteKey);
       const acceptKey = formatShortcutDisplay(settings.shortcuts.acceptSuggestion);
-      const statusText = `${scopeTag}cached · ${cachedPlan.actions.length} ready${settings.autofillTabToAccept && acceptKey !== 'not set' ? ` · ${acceptKey} to fill` : ''}`;
+      const statusText = `${scopeTag}cached · ${cachedPlan.actions.length} ready${acceptKey !== 'not set' ? ` · ${acceptKey} to fill` : ''}`;
       recordLastContext({
         url: snap.url,
         scope,
@@ -309,7 +313,6 @@ export async function runHeadlessAutofill(
     }
 
     if (
-      (settings.autofillFastMode || isFullPage) &&
       snapshot &&
       snapshot.fields.length > 0 &&
       (snapshot.pageText?.length ?? 0) >= 40
@@ -395,7 +398,6 @@ export async function runHeadlessAutofill(
     ): Promise<{ rawText: string; streamError: string | null }> => {
       const system = autofillPrompt({
         replyLanguage: settings.replyLanguage,
-        codeLanguage: settings.codeLanguage,
         includeAutofill: true,
         structuredJson: useStructured,
       });
@@ -413,7 +415,7 @@ export async function runHeadlessAutofill(
         ...(provider === 'custom' ? { baseUrl: settings.customBaseUrl } : {}),
         system,
         turns: buildTurns(useStructured),
-        effort: settings.autofillFastMode ? 'low' : settings.effort,
+        effort: 'low',
         maxTokens: isFullPage ? AUTOFILL_MAX_TOKENS_PAGE : AUTOFILL_MAX_TOKENS,
         ...(useStructured ? { jsonSchema: AUTOFILL_RESPONSE_SCHEMA } : {}),
       };
@@ -541,7 +543,7 @@ export async function runHeadlessAutofill(
             snapshot,
             appliedActions,
             activeProfile,
-            settings.activeProfileId,
+            'default',
           );
         }
       }
@@ -569,11 +571,10 @@ export async function runHeadlessAutofill(
       type: 'set-suggestions',
       plan: extracted.plan,
       style,
-      focusFirst:
-        isFullPage && extracted.plan.actions.length > 1 ? false : settings.autofillTabToAccept,
+      focusFirst: isFullPage && extracted.plan.actions.length > 1 ? false : true,
     });
     const acceptKey = formatShortcutDisplay(settings.shortcuts.acceptSuggestion);
-    const statusText = `${scopeTag}${extracted.plan.actions.length} ready${settings.autofillTabToAccept && acceptKey !== 'not set' ? ` · ${acceptKey} to fill` : ''}`;
+    const statusText = `${scopeTag}${extracted.plan.actions.length} ready${acceptKey !== 'not set' ? ` · ${acceptKey} to fill` : ''}`;
     recordLastContext({
       url: snapshot.url,
       scope,

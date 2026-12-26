@@ -4,8 +4,5 @@
   },
   "contextMenuFillWholePage": {
     "message": "compila tutta la pagina"
-  },
-  "contextMenuFillThisScreen": {
-    "message": "compila questo schermo"
   }
 }

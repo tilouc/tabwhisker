@@ -72,17 +72,10 @@
     "capture": {
       "description": "capture this tab"
     },
-    "autofill": {
+    "autofill-page": {
       "suggested_key": {
         "default": "Alt+Shift+F",
         "mac": "Alt+Shift+F"
-      },
-      "description": "fill this screen"
-    },
-    "autofill-page": {
-      "suggested_key": {
-        "default": "Alt+Shift+G",
-        "mac": "Alt+Shift+G"
       },
       "description": "fill whole page"
     }

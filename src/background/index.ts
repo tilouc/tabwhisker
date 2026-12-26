@@ -27,7 +27,6 @@ import {
   isInjectable,
   isValidAutofillScope,
   isValidCdpInputRequest,
-  isCircleAction,
   isValidCircleRect,
   isValidMountNonce,
   isValidShortcutAction,
@@ -51,7 +50,14 @@ import {
   type UiCommand,
   type UndoResult,
 } from '~/shared/protocol';
-import { activeProfileText, coerceSettings, loadSettings, saveSettings, SETTINGS_KEY } from '~/shared/settings';
+import {
+  activeProfileText,
+  coerceSettings,
+  DEFAULT_OVERLAY_OPACITY,
+  loadSettings,
+  saveSettings,
+  SETTINGS_KEY,
+} from '~/shared/settings';
 import { recordSitePlaybookLearning } from '~/shared/site-cache';
 import { evaluatePageSafety } from '~/shared/site-guard';
 import { clearTabSession, tabSessionStorageKey } from '~/shared/tab-session';
@@ -64,7 +70,6 @@ const OPEN_TABS_KEY = 'open-tabs';
 const PENDING_KEY = 'pending-work';
 const PANEL_AUTH_KEY = 'panel-auth';
 const MENU_ID = 'tabwhisker-ask-about-selection';
-const AUTOFILL_MENU_ID = 'tabwhisker-autofill-viewport';
 const AUTOFILL_PAGE_MENU_ID = 'tabwhisker-autofill-full-page';
 const MAX_TRACKED_FRAMES = 32;
 const MAX_PANEL_AUTH_ENTRIES = 64;
@@ -393,8 +398,8 @@ async function learnAppliedToSiteCache(
   await recordSitePlaybookLearning(
     snapshot,
     appliedActions,
-    activeProfileText(settings, snapshot.url),
-    settings.activeProfileId,
+    activeProfileText(settings),
+    'default',
   );
 }
 
@@ -1096,16 +1101,14 @@ async function triggerDirectUndo(tab?: chrome.tabs.Tab | null): Promise<void> {
   const text = reply?.ok
     ? `undid ${reply.restoredCount} field${reply.restoredCount === 1 ? '' : 's'}.`
     : (reply?.error ?? 'nothing to undo.');
-  if (settings.autofillStatusAlerts) {
-    void tell(target.id, {
-      type: 'autofill-status',
-      text,
-      tone: reply?.ok ? 'good' : 'bad',
-      overlayOpacity: settings.autofillOverlayOpacity,
-      accent: settings.accent,
-      enabled: settings.autofillStatusAlerts,
-    });
-  }
+  void tell(target.id, {
+    type: 'autofill-status',
+    text,
+    tone: reply?.ok ? 'good' : 'bad',
+    overlayOpacity: DEFAULT_OVERLAY_OPACITY,
+    accent: settings.accent,
+    enabled: true,
+  });
 }
 
 async function dispatchShortcutAction(
@@ -1116,9 +1119,6 @@ async function dispatchShortcutAction(
   switch (action) {
     case 'toggleWindow':
       await toggleWindow(tab);
-      break;
-    case 'autofill':
-      await triggerDirectAutofill(tab, 'viewport');
       break;
     case 'autofillPage':
       await triggerDirectAutofill(tab, 'page');
@@ -1189,11 +1189,6 @@ chrome.runtime.onInstalled.addListener(() => {
       title: menuTitle('contextMenuFillWholePage', 'fill whole page'),
       contexts: ['page', 'editable', 'frame'],
     });
-    chrome.contextMenus.create({
-      id: AUTOFILL_MENU_ID,
-      title: menuTitle('contextMenuFillThisScreen', 'fill this screen'),
-      contexts: ['page', 'editable', 'frame'],
-    });
   });
 
   // inject content.js into already-open web tabs so direct shortcuts work
@@ -1216,9 +1211,6 @@ chrome.commands.onCommand.addListener((command, tab) => {
     case 'capture':
       void dispatchShortcutAction('capture', tab);
       break;
-    case 'autofill':
-      void dispatchShortcutAction('autofill', tab);
-      break;
     case 'autofill-page':
       void dispatchShortcutAction('autofillPage', tab);
       break;
@@ -1228,10 +1220,6 @@ chrome.commands.onCommand.addListener((command, tab) => {
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId === AUTOFILL_MENU_ID) {
-    void triggerDirectAutofill(tab, 'viewport');
-    return;
-  }
   if (info.menuItemId === AUTOFILL_PAGE_MENU_ID) {
     void triggerDirectAutofill(tab, 'page');
     return;
@@ -1522,18 +1510,11 @@ chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse)
         if (captured.ok) {
           const snappedText =
             typeof message.snappedText === 'string' ? message.snappedText.slice(0, 2000) : undefined;
-          const action = isCircleAction(message.action) ? message.action : undefined;
-          const csvText =
-            action === 'csv' && typeof message.csvText === 'string' && message.csvText.trim()
-              ? message.csvText.slice(0, 24_000)
-              : undefined;
           const circlePayload: Extract<RuntimeMessage, { type: 'circle-captured' }> = {
             type: 'circle-captured',
             dataUrl: captured.dataUrl,
             rect: message.rect,
             ...(snappedText ? { snappedText } : {}),
-            ...(action ? { action } : {}),
-            ...(csvText ? { csvText } : {}),
             snapshot: captured.snapshot ?? null,
           };
           const wasOpen = await isOpenForTab(tab.id);

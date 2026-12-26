@@ -4,8 +4,5 @@
   },
   "contextMenuFillWholePage": {
     "message": "preencher página inteira"
-  },
-  "contextMenuFillThisScreen": {
-    "message": "preencher esta tela"
   }
 }

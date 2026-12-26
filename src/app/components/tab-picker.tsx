@@ -1,4 +1,4 @@
-// compact `@tab` multi-tab reference context picker for the agent popover menu
+// compact `@tab` multi-tab reference context picker for the chat popover menu
 // and removable attached-tab strip.
 
 import { useCallback, useState } from 'react';

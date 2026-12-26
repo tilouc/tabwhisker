@@ -99,7 +99,7 @@ describe('security: protocol message & settings coercion validation', () => {
     expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'gesture-start', mode: 'move' })).toBe(true);
     expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'gesture-start', mode: 'evil' })).toBe(false);
     expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'gesture-move', dx: NaN, dy: 5 })).toBe(false);
-    expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'set-opacity', opacity: Infinity })).toBe(false);
+    expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'set-opacity', opacity: 0.5 })).toBe(false);
     expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'unknown' })).toBe(false);
 
     expect(

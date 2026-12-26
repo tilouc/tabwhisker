@@ -22,13 +22,12 @@ describe('manifest', () => {
 
   it('declares active shortcuts for window toggle, capture, and autofill within chrome’s 4-suggested-key cap', () => {
     expect(Object.keys(manifest.commands).sort()).toEqual([
-      'autofill',
       'autofill-page',
       'capture',
       'toggle-window',
     ]);
-    expect(manifest.commands.autofill?.suggested_key?.default).toBe('Alt+Shift+F');
-    expect(manifest.commands['autofill-page']?.suggested_key?.default).toBe('Alt+Shift+G');
+    expect(manifest.commands['autofill-page']?.suggested_key?.default).toBe('Alt+Shift+F');
+    expect(manifest.commands['autofill-page']?.suggested_key?.mac).toBe('Alt+Shift+F');
     const suggestedCount = Object.values(manifest.commands).filter(
       (entry) => Boolean(entry.suggested_key),
     ).length;
@@ -73,13 +72,10 @@ describe('manifest', () => {
       const file = `public/_locales/${locale}/messages.json`;
       expect(existsSync(file), file).toBe(true);
       const messages = JSON.parse(readFileSync(file, 'utf8')) as Record<string, { message?: string }>;
-      for (const key of [
-        'contextMenuAskSelection',
-        'contextMenuFillWholePage',
-        'contextMenuFillThisScreen',
-      ]) {
+      for (const key of ['contextMenuAskSelection', 'contextMenuFillWholePage']) {
         expect(messages[key]?.message?.trim().length, `${locale}.${key}`).toBeGreaterThan(0);
       }
+      expect(messages.contextMenuFillThisScreen).toBeUndefined();
       expect(messages.contextMenuAskSelection?.message).toContain('%s');
     }
   });
