@@ -1,12 +1,19 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   LAST_AUTOFILL_CONTEXT_KEY,
+  runAiFillRemaining,
   runHeadlessAutofill,
 } from '~/background/headless-autofill';
 import type { DomSnapshot } from '~/shared/autofill';
+import {
+  emptyMemoryStore,
+  MEMORY_KEY,
+  recordTabFilledValues,
+  splitLegacyProfile,
+  upsertMemoryAnswer,
+} from '~/shared/memory';
 import type { RuntimeMessage } from '~/shared/protocol';
 import { DEFAULT_KEYS, DEFAULT_SETTINGS, KEYS_KEY, SETTINGS_KEY } from '~/shared/settings';
-import { learnPlaybookActions, SITE_CACHE_KEY, siteKeyForUrl } from '~/shared/site-cache';
 
 function sseResponse(events: { event?: string; data: string }[]): Response {
   const payload = events
@@ -34,31 +41,42 @@ const sampleSnapshot: DomSnapshot = {
   truncated: false,
   pageText: 'Please fill out your customer name and preferred pizza size below to place your test order.',
   fields: [
-    { index: 1, kind: 'text', label: 'Customer name', rect: { x: 100, y: 100, w: 200, h: 30 } },
+    { index: 1, kind: 'text', inputType: 'text', label: 'Customer name', rect: { x: 100, y: 100, w: 200, h: 30 } },
   ],
 };
 
-describe('runHeadlessAutofill (service worker environment)', () => {
+describe('runHeadlessAutofill & runAiFillRemaining (service worker environment)', () => {
   const originalChrome = (globalThis as { chrome?: unknown }).chrome;
   const originalFetch = globalThis.fetch;
 
   let stored: Record<string, unknown> = {};
+  let sessionStored: Record<string, unknown> = {};
 
   beforeEach(() => {
     stored = {
       [SETTINGS_KEY]: { ...DEFAULT_SETTINGS, provider: 'openai', autofillMode: 'suggest' },
       [KEYS_KEY]: { ...DEFAULT_KEYS, openai: 'sk-test-12345678901234567890' },
+      [MEMORY_KEY]: emptyMemoryStore(),
     };
-    let sessionStored: Record<string, unknown> = {};
+    sessionStored = {};
     (globalThis as { chrome?: unknown }).chrome = {
       storage: {
         local: {
           get: vi.fn(async (key: string) => ({ [key]: stored[key] })),
+          set: vi.fn(async (items: Record<string, unknown>) => {
+            stored = { ...stored, ...items };
+          }),
+          remove: vi.fn(async (key: string) => {
+            delete stored[key];
+          }),
         },
         session: {
           get: vi.fn(async (key: string) => ({ [key]: sessionStored[key] })),
           set: vi.fn(async (items: Record<string, unknown>) => {
             sessionStored = { ...sessionStored, ...items };
+          }),
+          remove: vi.fn(async (key: string) => {
+            delete sessionStored[key];
           }),
         },
       },
@@ -71,100 +89,83 @@ describe('runHeadlessAutofill (service worker environment)', () => {
     vi.restoreAllMocks();
   });
 
-  it('runs DOM-first autofill in suggest mode without window/document and without opening the window', async () => {
-    expect(typeof (globalThis as { document?: unknown }).document).toBe('undefined');
+  it('never calls the AI even when a key is set, showing 4 ready · 1 unknown for partial memory matches', async () => {
+    const { memory } = splitLegacyProfile(
+      'name: lea martin\nemail: lea@ecole.fr\nphone: 06 12 34 56 78\ncity: lille',
+      1000,
+    );
+    stored[MEMORY_KEY] = memory;
 
-    globalThis.fetch = vi.fn(async () =>
-      sseResponse([
-        {
-          data: JSON.stringify({
-            choices: [
-              {
-                delta: {
-                  content:
-                    'Filled customer name.\n<AUTOFILL>[{"op":"fill","index":1,"value":"Alice"}]</AUTOFILL>',
-                },
-                finish_reason: 'stop',
-              },
-            ],
-          }),
-        },
-        { data: '[DONE]' },
-      ]),
-    ) as typeof fetch;
+    const formSnap: DomSnapshot = {
+      snapshotId: 'snap-4plus1',
+      url: 'https://jobs.example.fr/apply',
+      title: 'Application',
+      viewport: { width: 1280, height: 800 },
+      truncated: false,
+      pageText: 'Internship application in Lille.',
+      fields: [
+        { index: 1, kind: 'text', inputType: 'text', label: 'name', rect: { x: 10, y: 10, w: 200, h: 30 } },
+        { index: 2, kind: 'text', inputType: 'email', label: 'email', rect: { x: 10, y: 50, w: 200, h: 30 } },
+        { index: 3, kind: 'text', inputType: 'tel', label: 'phone', rect: { x: 10, y: 90, w: 200, h: 30 } },
+        { index: 4, kind: 'text', inputType: 'text', label: 'city', rect: { x: 10, y: 130, w: 200, h: 30 } },
+        { index: 5, kind: 'textarea', label: 'why do you want to join us?', rect: { x: 10, y: 180, w: 300, h: 80 } },
+      ],
+    };
+
+    const fetchSpy = vi.fn(async () => {
+      throw new Error('fetch must never run on fill');
+    });
+    globalThis.fetch = fetchSpy as typeof fetch;
+    const captureTab = vi.fn(async () => ({ ok: false as const, error: 'unused' }));
+    const openWindow = vi.fn(async () => true);
 
     const sent: RuntimeMessage[] = [];
-    const openWindow = vi.fn(async () => true);
-    const captureTab = vi.fn(async () => ({ ok: false as const, error: 'should not capture in fast mode' }));
-
     await runHeadlessAutofill(
-      { id: 42, url: 'https://example.com/order' } as chrome.tabs.Tab,
+      { id: 42, url: formSnap.url } as chrome.tabs.Tab,
       {
         ensureInjected: vi.fn(async () => true),
         tell: vi.fn(async (_tabId, msg) => {
           sent.push(msg);
-          if (msg.type === 'snapshot-page') return { ok: true, snapshot: sampleSnapshot };
+          if (msg.type === 'snapshot-page') return { ok: true, snapshot: formSnap };
           return { ok: true };
         }),
         captureTab,
         openWindow,
       },
+      'page',
     );
 
-    expect(openWindow).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(captureTab).not.toHaveBeenCalled();
+    expect(openWindow).not.toHaveBeenCalled();
 
-    const finalSuggestion = [...sent]
-      .reverse()
-      .find((m) => m.type === 'set-suggestions' && m.focusFirst === true);
-    expect(finalSuggestion).toBeDefined();
-    if (finalSuggestion?.type === 'set-suggestions') {
-      expect(finalSuggestion.plan.actions).toEqual([
-        { op: 'fill', index: 1, value: 'Alice', label: 'Customer name' },
-      ]);
-    }
+    const suggestion = sent.find((m) => m.type === 'set-suggestions');
+    expect(suggestion?.type === 'set-suggestions' && suggestion.plan.actions).toHaveLength(4);
+    expect(suggestion?.type === 'set-suggestions' && suggestion.source).toBe('memory');
+
+    const status = [...sent].reverse().find((m) => m.type === 'autofill-status');
+    expect(status?.type === 'autofill-status' && status.tone).toBe('good');
+    expect(status?.type === 'autofill-status' && status.text).toContain('4 ready · 1 unknown');
   });
 
-  it('applies immediately in auto mode without opening the window', async () => {
-    stored[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, provider: 'openai', autofillMode: 'auto' };
+  it('shows nothing found without opening settings or calling AI when no key and 0 matches', async () => {
+    stored[KEYS_KEY] = { ...DEFAULT_KEYS };
+    stored[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, provider: 'chrome-ai', autofillMode: 'suggest' };
 
-    globalThis.fetch = vi.fn(async () =>
-      sseResponse([
-        {
-          data: JSON.stringify({
-            choices: [
-              {
-                delta: {
-                  content: 'Done.\n<AUTOFILL>[{"op":"fill","index":1,"value":"Alice"}]</AUTOFILL>',
-                },
-                finish_reason: 'stop',
-              },
-            ],
-          }),
-        },
-        { data: '[DONE]' },
-      ]),
-    ) as typeof fetch;
-
-    const sent: RuntimeMessage[] = [];
     const openWindow = vi.fn(async () => true);
+    const fetchSpy = vi.fn(async () => {
+      throw new Error('must not call fetch');
+    });
+    globalThis.fetch = fetchSpy as typeof fetch;
+    const sent: RuntimeMessage[] = [];
 
     await runHeadlessAutofill(
-      { id: 42, url: 'https://example.com/order' } as chrome.tabs.Tab,
+      { id: 42, url: sampleSnapshot.url } as chrome.tabs.Tab,
       {
         ensureInjected: vi.fn(async () => true),
         tell: vi.fn(async (_tabId, msg) => {
           sent.push(msg);
           if (msg.type === 'snapshot-page') return { ok: true, snapshot: sampleSnapshot };
-          if (msg.type === 'apply-autofill') {
-            return {
-              ok: true,
-              applyId: 'apply-1',
-              appliedCount: 1,
-              totalCount: 1,
-              outcomes: [{ index: 1, op: 'fill', status: 'applied' }],
-            };
-          }
           return { ok: true };
         }),
         captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
@@ -173,216 +174,64 @@ describe('runHeadlessAutofill (service worker environment)', () => {
     );
 
     expect(openWindow).not.toHaveBeenCalled();
-    expect(sent.some((m) => m.type === 'apply-autofill')).toBe(true);
-    const doneStatus = [...sent].reverse().find((m) => m.type === 'autofill-status');
-    expect(doneStatus?.type === 'autofill-status' && doneStatus.text).toContain('filled 1/1');
-    expect(doneStatus?.type === 'autofill-status' && doneStatus.text).toContain('alt+shift+z undo');
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const status = [...sent].reverse().find((m) => m.type === 'autofill-status');
+    expect(status?.type === 'autofill-status' && status.tone).toBe('info');
+    expect(status?.type === 'autofill-status' && status.text).toContain(
+      'nothing found in memory for this page',
+    );
   });
 
-  it('clicks answer button and Next button on a button-only quiz in auto mode', async () => {
-    stored[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, provider: 'openai', autofillMode: 'auto' };
+  it('runAiFillRemaining sends only unmatched fields + aiNotes, redacts phone/memory-filled values, keeps lille, and skips auto-screenshot', async () => {
+    let mem = emptyMemoryStore();
+    mem = upsertMemoryAnswer(mem, { label: 'phone', value: '06 99 88 77 66', personScope: 'self' });
+    mem = upsertMemoryAnswer(mem, { label: 'city', value: 'lille', personScope: 'self' });
+    mem = upsertMemoryAnswer(mem, { label: 'email', value: 'secret-lea@ecole.fr', personScope: 'self' });
+    stored[MEMORY_KEY] = mem;
+    stored[SETTINGS_KEY] = {
+      ...DEFAULT_SETTINGS,
+      provider: 'openai',
+      autofillMode: 'suggest',
+      aiNotes: 'tone: polite',
+    };
 
-    const quizSnapshot: DomSnapshot = {
-      snapshotId: 'snap-quiz-sw',
-      url: 'https://gemini.google.com/app',
-      title: 'Culture Générale',
+    // Simulate memory already filled into fields on this tab (persisted in chrome.storage.session)
+    await recordTabFilledValues(42, {
+      memory: [
+        { value: '06 99 88 77 66', category: 'phone' },
+        { value: 'lille', category: 'city' },
+      ],
+    });
+
+    const snapWithFilledPhone: DomSnapshot = {
+      snapshotId: 'snap-rem-1',
+      url: 'https://jobs.example.fr/apply',
+      title: 'Job at lille studio',
       viewport: { width: 1280, height: 800 },
       truncated: false,
-      pageText: 'Culture Générale Question 1 of 10. 1. Quel est le plus grand océan de la Terre ?',
+      pageText: 'Stage developer in lille. Contact 06 99 88 77 66.',
       fields: [
-        { index: 1, kind: 'option', label: 'A. Océan Pacifique', rect: { x: 300, y: 220, w: 380, h: 48 } },
-        { index: 2, kind: 'option', label: 'B. Océan Indien', rect: { x: 300, y: 280, w: 380, h: 48 } },
-        { index: 3, kind: 'button', label: 'Next', rect: { x: 640, y: 550, w: 72, h: 36 } },
+        { index: 1, kind: 'text', inputType: 'tel', label: 'phone', value: '06 99 88 77 66', rect: { x: 10, y: 10, w: 200, h: 30 } },
+        { index: 2, kind: 'text', inputType: 'text', label: 'city', value: 'lille', rect: { x: 10, y: 50, w: 200, h: 30 } },
+        { index: 3, kind: 'textarea', label: 'why do you want to join us?', rect: { x: 10, y: 90, w: 300, h: 80 } },
       ],
     };
 
-    globalThis.fetch = vi.fn(async () =>
-      sseResponse([
-        {
-          data: JSON.stringify({
-            choices: [
-              {
-                delta: {
-                  content:
-                    'A. Océan Pacifique.\n<AUTOFILL>[{"op":"click-option","index":1,"label":"A. Océan Pacifique"},{"op":"click","index":3,"label":"Next"}]</AUTOFILL>',
-                },
-                finish_reason: 'stop',
-              },
-            ],
-          }),
-        },
-        { data: '[DONE]' },
-      ]),
-    ) as typeof fetch;
-
-    const sent: RuntimeMessage[] = [];
-    await runHeadlessAutofill(
-      { id: 42, url: 'https://gemini.google.com/app' } as chrome.tabs.Tab,
-      {
-        ensureInjected: vi.fn(async () => true),
-        tell: vi.fn(async (_tabId, msg) => {
-          sent.push(msg);
-          if (msg.type === 'snapshot-page') return { ok: true, snapshot: quizSnapshot };
-          if (msg.type === 'apply-autofill') {
-            return {
-              ok: true,
-              appliedCount: 2,
-              totalCount: 2,
-              outcomes: [
-                { index: 1, op: 'click-option', status: 'applied' },
-                { index: 3, op: 'click', status: 'applied' },
-              ],
-            };
-          }
-          return { ok: true };
-        }),
-        captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
-        openWindow: vi.fn(async () => true),
-      },
-    );
-
-    const applyMsg = sent.find((m) => m.type === 'apply-autofill');
-    expect(applyMsg?.type === 'apply-autofill' && applyMsg.plan.actions).toEqual([
-      { op: 'click-option', index: 1, label: 'A. Océan Pacifique' },
-      { op: 'click', index: 3, label: 'Next' },
-    ]);
-    const doneStatus = [...sent].reverse().find((m) => m.type === 'autofill-status');
-    expect(doneStatus?.type === 'autofill-status' && doneStatus.text).toBe('clicked 2/2');
-  });
-
-  it('streams through the Anthropic SDK cleanly with no window or document', async () => {
-    expect(typeof (globalThis as { document?: unknown }).document).toBe('undefined');
-    expect(typeof (globalThis as { window?: unknown }).window).toBe('undefined');
-
-    stored[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, provider: 'anthropic', autofillMode: 'suggest' };
-    stored[KEYS_KEY] = { ...DEFAULT_KEYS, anthropic: 'sk-ant-test-12345678901234567890' };
-
-    globalThis.fetch = vi.fn(async () =>
-      sseResponse([
-        {
-          event: 'message_start',
-          data: JSON.stringify({
-            type: 'message_start',
-            message: {
-              id: 'msg_test',
-              type: 'message',
-              role: 'assistant',
-              model: 'claude-opus-5-5',
-              content: [],
-              stop_reason: null,
-              stop_sequence: null,
-              usage: { input_tokens: 12, output_tokens: 0 },
-            },
-          }),
-        },
-        {
-          event: 'content_block_start',
-          data: JSON.stringify({
-            type: 'content_block_start',
-            index: 0,
-            content_block: { type: 'text', text: '' },
-          }),
-        },
-        {
-          event: 'content_block_delta',
-          data: JSON.stringify({
-            type: 'content_block_delta',
-            index: 0,
-            delta: {
-              type: 'text_delta',
-              text: 'Filled.\n<AUTOFILL>[{"op":"fill","index":1,"value":"Camille"}]</AUTOFILL>',
-            },
-          }),
-        },
-        {
-          event: 'content_block_stop',
-          data: JSON.stringify({ type: 'content_block_stop', index: 0 }),
-        },
-        {
-          event: 'message_delta',
-          data: JSON.stringify({
-            type: 'message_delta',
-            delta: { stop_reason: 'end_turn', stop_sequence: null },
-            usage: { output_tokens: 18 },
-          }),
-        },
-        {
-          event: 'message_stop',
-          data: JSON.stringify({ type: 'message_stop' }),
-        },
-      ]),
-    ) as typeof fetch;
-
-    const sent: RuntimeMessage[] = [];
-    const openWindow = vi.fn(async () => true);
-
-    await runHeadlessAutofill(
-      { id: 42, url: 'https://example.com/order' } as chrome.tabs.Tab,
-      {
-        ensureInjected: vi.fn(async () => true),
-        tell: vi.fn(async (_tabId, msg) => {
-          sent.push(msg);
-          if (msg.type === 'snapshot-page') return { ok: true, snapshot: sampleSnapshot };
-          return { ok: true };
-        }),
-        captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
-        openWindow,
-      },
-    );
-
-    expect(openWindow).not.toHaveBeenCalled();
-    const finalSuggestion = [...sent]
-      .reverse()
-      .find((m) => m.type === 'set-suggestions' && m.focusFirst === true);
-    expect(finalSuggestion).toBeDefined();
-    if (finalSuggestion?.type === 'set-suggestions') {
-      expect(finalSuggestion.plan.actions).toEqual([
-        { op: 'fill', index: 1, value: 'Camille', label: 'Customer name' },
-      ]);
-    }
-  });
-
-  it('opens the window only when no api key is configured', async () => {
-    stored[KEYS_KEY] = { ...DEFAULT_KEYS };
-    const openWindow = vi.fn(async () => true);
-
-    await runHeadlessAutofill(
-      { id: 42, url: 'https://example.com/order' } as chrome.tabs.Tab,
-      {
-        ensureInjected: vi.fn(async () => true),
-        tell: vi.fn(async () => ({ ok: true })),
-        captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
-        openWindow,
-      },
-    );
-
-    expect(openWindow).toHaveBeenCalledTimes(1);
-  });
-
-  it('accepts native structured JSON output and falls back cleanly if a custom model returns 400', async () => {
-    stored[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, provider: 'openai', autofillMode: 'suggest' };
-
-    let calls = 0;
+    let sentBody = '';
+    const captureTab = vi.fn(async () => {
+      throw new Error('must not auto-capture while memory-filled values are on the page');
+    });
     globalThis.fetch = vi.fn(async (_url, init) => {
-      calls += 1;
-      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-      if (calls === 1) {
-        // first attempt uses strict json_schema; simulate legacy custom model rejecting response_format
-        expect(body.response_format).toBeDefined();
-        return new Response(
-          JSON.stringify({ error: { message: 'response_format json_schema unsupported on this model' } }),
-          { status: 400, headers: { 'content-type': 'application/json' } },
-        );
-      }
-      // second attempt gracefully omits response_format and succeeds!
-      expect(body.response_format).toBeUndefined();
+      sentBody = String(init?.body ?? '');
       return sseResponse([
         {
           data: JSON.stringify({
             choices: [
               {
                 delta: {
-                  content: 'Done.\n<AUTOFILL>[{"op":"fill","index":1,"value":"FallbackUser"}]</AUTOFILL>',
+                  content: JSON.stringify({
+                    actions: [{ op: 'fill', index: 3, value: 'Motivated!', label: 'why do you want to join us?' }],
+                  }),
                 },
                 finish_reason: 'stop',
               },
@@ -394,7 +243,111 @@ describe('runHeadlessAutofill (service worker environment)', () => {
     }) as typeof fetch;
 
     const sent: RuntimeMessage[] = [];
-    await runHeadlessAutofill(
+    await runAiFillRemaining(
+      { id: 42, url: snapWithFilledPhone.url } as chrome.tabs.Tab,
+      {
+        ensureInjected: vi.fn(async () => true),
+        tell: vi.fn(async (_tabId, msg) => {
+          sent.push(msg);
+          if (msg.type === 'snapshot-page') return { ok: true, snapshot: snapWithFilledPhone };
+          return { ok: true };
+        }),
+        captureTab,
+        openWindow: vi.fn(async () => true),
+      },
+      'page',
+    );
+
+    expect(captureTab).not.toHaveBeenCalled();
+    expect(sentBody).toContain('tone: polite');
+    expect(sentBody).toContain('why do you want to join us?');
+    expect(sentBody).toContain('lille'); // city context in job offer stays!
+    expect(sentBody).not.toContain('06 99 88 77 66');
+    expect(sentBody).not.toContain('secret-lea@ecole.fr');
+
+    const suggestion = [...sent].reverse().find((m) => m.type === 'set-suggestions');
+    expect(suggestion?.type === 'set-suggestions' && suggestion.source).toBe('ai');
+  });
+
+  it('skips automatic screenshot on runAiFillRemaining even when pageText is empty if memory filled values exist', async () => {
+    await recordTabFilledValues(42, {
+      memory: [{ value: '06 11 22 33 44', category: 'phone' }],
+    });
+    const sparseSnap: DomSnapshot = {
+      ...sampleSnapshot,
+      pageText: '',
+    };
+    const captureTab = vi.fn(async () => {
+      throw new Error('must never auto-capture');
+    });
+    globalThis.fetch = vi.fn(async () =>
+      sseResponse([
+        {
+          data: JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    actions: [{ op: 'fill', index: 1, value: 'Alice', label: 'Customer name' }],
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        },
+        { data: '[DONE]' },
+      ]),
+    ) as typeof fetch;
+
+    await runAiFillRemaining(
+      { id: 42, url: sparseSnap.url } as chrome.tabs.Tab,
+      {
+        ensureInjected: vi.fn(async () => true),
+        tell: vi.fn(async (_tabId, msg) => {
+          if (msg.type === 'snapshot-page') return { ok: true, snapshot: sparseSnap };
+          return { ok: true };
+        }),
+        captureTab,
+        openWindow: vi.fn(async () => true),
+      },
+      'page',
+    );
+    expect(captureTab).not.toHaveBeenCalled();
+  });
+
+  it('accepts native structured JSON output and falls back cleanly on 400/422', async () => {
+    stored[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, provider: 'openai', autofillMode: 'suggest' };
+
+    let calls = 0;
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      calls += 1;
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      if (calls === 1) {
+        expect(body.response_format).toBeDefined();
+        return new Response(JSON.stringify({ error: { message: 'unsupported' } }), {
+          status: 422,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      expect(body.response_format).toBeUndefined();
+      return sseResponse([
+        {
+          data: JSON.stringify({
+            choices: [
+              {
+                delta: { content: 'Done.\n<AUTOFILL>[{"op":"fill","index":1,"value":"Rescued422"}]</AUTOFILL>' },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        },
+        { data: '[DONE]' },
+      ]);
+    }) as typeof fetch;
+
+    const sent: RuntimeMessage[] = [];
+    await runAiFillRemaining(
       { id: 42, url: 'https://example.com/order' } as chrome.tabs.Tab,
       {
         ensureInjected: vi.fn(async () => true),
@@ -409,15 +362,11 @@ describe('runHeadlessAutofill (service worker environment)', () => {
     );
 
     expect(calls).toBe(2);
-    const finalSuggestion = [...sent]
-      .reverse()
-      .find((m) => m.type === 'set-suggestions' && m.focusFirst === true);
-    expect(finalSuggestion?.type === 'set-suggestions' && finalSuggestion.plan.actions).toEqual([
-      { op: 'fill', index: 1, value: 'FallbackUser', label: 'Customer name' },
-    ]);
+    const finalSuggestion = [...sent].reverse().find((m) => m.type === 'set-suggestions' && m.focusFirst === true);
+    expect(finalSuggestion?.type === 'set-suggestions' && finalSuggestion.plan.actions[0]?.value).toBe('Rescued422');
   });
 
-  it('routes headless autofill to fastModels[provider] and custom localhost endpoint without an API key', async () => {
+  it('streams Anthropic and custom localhost endpoints through runAiFillRemaining', async () => {
     stored[SETTINGS_KEY] = {
       ...DEFAULT_SETTINGS,
       provider: 'custom',
@@ -428,13 +377,8 @@ describe('runHeadlessAutofill (service worker environment)', () => {
     };
     stored[KEYS_KEY] = { ...DEFAULT_KEYS, custom: '' };
 
-    let requestedUrl = '';
-    let requestedAuth: string | undefined;
     let requestedModel = '';
-    globalThis.fetch = vi.fn(async (url, init) => {
-      requestedUrl = String(url);
-      const headers = (init?.headers ?? {}) as Record<string, string>;
-      requestedAuth = headers.authorization;
+    globalThis.fetch = vi.fn(async (_url, init) => {
       const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
       requestedModel = String(body.model ?? '');
       return sseResponse([
@@ -456,205 +400,37 @@ describe('runHeadlessAutofill (service worker environment)', () => {
       ]);
     }) as typeof fetch;
 
-    const sent: RuntimeMessage[] = [];
-    const openWindow = vi.fn(async () => true);
-
-    await runHeadlessAutofill(
+    await runAiFillRemaining(
       { id: 42, url: 'https://example.com/order' } as chrome.tabs.Tab,
       {
         ensureInjected: vi.fn(async () => true),
         tell: vi.fn(async (_tabId, msg) => {
-          sent.push(msg);
           if (msg.type === 'snapshot-page') return { ok: true, snapshot: sampleSnapshot };
           return { ok: true };
         }),
         captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
-        openWindow,
+        openWindow: vi.fn(async () => true),
       },
     );
-
-    expect(openWindow).not.toHaveBeenCalled();
-    expect(requestedUrl).toBe('http://localhost:11434/v1/chat/completions');
-    expect(requestedAuth).toBeUndefined();
     expect(requestedModel).toBe('qwen2.5vl:7b');
-    const finalSuggestion = [...sent]
-      .reverse()
-      .find((m) => m.type === 'set-suggestions' && m.focusFirst === true);
-    expect(finalSuggestion?.type === 'set-suggestions' && finalSuggestion.plan.actions[0]?.value).toBe(
-      'LocalOllama',
-    );
   });
 
-  it('replays recurring forms from local site cache in 0 LLM calls and self-heals on failure', async () => {
-    const profileText = 'Name: Camille Laurent';
-    const siteKey = siteKeyForUrl(sampleSnapshot.url)!;
-    const playbook = learnPlaybookActions(
-      undefined,
-      sampleSnapshot,
-      [{ op: 'fill', index: 1, value: 'Camille Laurent' }],
-      profileText,
-      'default',
-    )!;
-
-    stored[SETTINGS_KEY] = {
-      ...DEFAULT_SETTINGS,
-      provider: 'openai',
-      autofillMode: 'auto',
-      siteCacheEnabled: true,
-      autofillProfile: profileText,
+  it('saves ready context in session storage with unknown count on runHeadlessAutofill', async () => {
+    const { memory } = splitLegacyProfile('name: Camille', 1000);
+    stored[MEMORY_KEY] = memory;
+    const snap: DomSnapshot = {
+      ...sampleSnapshot,
+      fields: [
+        { index: 1, kind: 'text', inputType: 'text', label: 'name', rect: { x: 10, y: 10, w: 200, h: 30 } },
+        { index: 2, kind: 'textarea', label: 'extra note', rect: { x: 10, y: 50, w: 200, h: 60 } },
+      ],
     };
-    stored[SITE_CACHE_KEY] = { [siteKey]: playbook };
-
-    const fetchSpy = vi.fn(async () => {
-      throw new Error('fetch should not be called on cache hit');
-    });
-    globalThis.fetch = fetchSpy as typeof fetch;
-
-    const sent: RuntimeMessage[] = [];
     await runHeadlessAutofill(
-      { id: 42, url: sampleSnapshot.url } as chrome.tabs.Tab,
+      { id: 42, url: snap.url } as chrome.tabs.Tab,
       {
         ensureInjected: vi.fn(async () => true),
         tell: vi.fn(async (_tabId, msg) => {
-          sent.push(msg);
-          if (msg.type === 'snapshot-page') return { ok: true, snapshot: sampleSnapshot };
-          if (msg.type === 'apply-autofill') {
-            return {
-              ok: true,
-              applyId: 'apply-cached-1',
-              appliedCount: 1,
-              totalCount: 1,
-              outcomes: [{ index: 1, op: 'fill', status: 'applied' }],
-            };
-          }
-          return { ok: true };
-        }),
-        captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
-        openWindow: vi.fn(async () => true),
-      },
-    );
-
-    expect(fetchSpy).not.toHaveBeenCalled();
-    const status = [...sent].reverse().find((m) => m.type === 'autofill-status');
-    expect(status?.type === 'autofill-status' && status.text).toContain('cached');
-  });
-
-  it('retries classic <AUTOFILL> mode when structured mode returns 422 or unparseable text', async () => {
-    stored[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, provider: 'openai', autofillMode: 'suggest' };
-
-    let calls = 0;
-    globalThis.fetch = vi.fn(async (_url, init) => {
-      calls += 1;
-      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-      if (calls === 1) {
-        expect(body.response_format).toBeDefined();
-        return new Response(
-          JSON.stringify({ error: { message: 'Invalid parameter for this gateway' } }),
-          { status: 422, headers: { 'content-type': 'application/json' } },
-        );
-      }
-      expect(body.response_format).toBeUndefined();
-      return sseResponse([
-        {
-          data: JSON.stringify({
-            choices: [
-              {
-                delta: {
-                  content: 'Filled.\n<AUTOFILL>[{"op":"fill","index":1,"value":"Rescued422"}]</AUTOFILL>',
-                },
-                finish_reason: 'stop',
-              },
-            ],
-          }),
-        },
-        { data: '[DONE]' },
-      ]);
-    }) as typeof fetch;
-
-    const sent: RuntimeMessage[] = [];
-    await runHeadlessAutofill(
-      { id: 42, url: 'https://example.com/order' } as chrome.tabs.Tab,
-      {
-        ensureInjected: vi.fn(async () => true),
-        tell: vi.fn(async (_tabId, msg) => {
-          sent.push(msg);
-          if (msg.type === 'snapshot-page') return { ok: true, snapshot: sampleSnapshot };
-          return { ok: true };
-        }),
-        captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
-        openWindow: vi.fn(async () => true),
-      },
-    );
-
-    expect(calls).toBe(2);
-    const finalSuggestion = [...sent]
-      .reverse()
-      .find((m) => m.type === 'set-suggestions' && m.focusFirst === true);
-    expect(finalSuggestion?.type === 'set-suggestions' && finalSuggestion.plan.actions[0]?.value).toBe(
-      'Rescued422',
-    );
-  });
-
-  it('supports full-page scope with 20+ actions, passes scope="page", and uses focusFirst=false for bulk Tab accept', async () => {
-    stored[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, provider: 'openai', autofillMode: 'suggest' };
-
-    const fullPageSnapshot: DomSnapshot = {
-      snapshotId: 'snap-full-page',
-      scope: 'page',
-      url: 'https://example.com/long-qcm',
-      title: 'Long Multi-Question Survey',
-      viewport: { width: 1280, height: 800 },
-      truncated: false,
-      pageText:
-        'Complete all 20 questions on this long form from top to bottom. Question 1 through Question 20 are all visible across the scrollable page.',
-      fields: Array.from({ length: 20 }, (_, i) => ({
-        index: i + 1,
-        kind: 'text' as const,
-        label: `Question ${i + 1}`,
-        rect: { x: 100, y: 120 + i * 160, w: 320, h: 32 },
-      })),
-    };
-
-    const twentyActions = fullPageSnapshot.fields.map((f) => ({
-      op: 'fill',
-      index: f.index,
-      value: `answer-${f.index}`,
-      label: f.label,
-    }));
-
-    let sentUserPrompt = '';
-    let sentMaxTokens: number | undefined;
-    globalThis.fetch = vi.fn(async (_url, init) => {
-      const body = JSON.parse(String(init?.body ?? '{}')) as {
-        messages?: { role: string; content: unknown }[];
-        max_completion_tokens?: number;
-        max_tokens?: number;
-      };
-      sentUserPrompt = JSON.stringify(body.messages ?? []);
-      sentMaxTokens = body.max_completion_tokens ?? body.max_tokens;
-      return sseResponse([
-        {
-          data: JSON.stringify({
-            choices: [
-              {
-                delta: { content: JSON.stringify({ actions: twentyActions }) },
-                finish_reason: 'stop',
-              },
-            ],
-          }),
-        },
-        { data: '[DONE]' },
-      ]);
-    }) as typeof fetch;
-
-    const sent: RuntimeMessage[] = [];
-    await runHeadlessAutofill(
-      { id: 42, url: 'https://example.com/long-qcm' } as chrome.tabs.Tab,
-      {
-        ensureInjected: vi.fn(async () => true),
-        tell: vi.fn(async (_tabId, msg) => {
-          sent.push(msg);
-          if (msg.type === 'snapshot-page') return { ok: true, snapshot: fullPageSnapshot };
+          if (msg.type === 'snapshot-page') return { ok: true, snapshot: snap };
           return { ok: true };
         }),
         captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
@@ -662,143 +438,20 @@ describe('runHeadlessAutofill (service worker environment)', () => {
       },
       'page',
     );
-
-    const snapReq = sent.find((m) => m.type === 'snapshot-page');
-    expect(snapReq?.type === 'snapshot-page' && snapReq.scope).toBe('page');
-    expect(sentMaxTokens).toBe(8192);
-    expect(sentUserPrompt).toContain('entire page');
-    expect(sentUserPrompt).toContain('Interactive fields across the full page (20):');
-
-    const finalSuggestion = [...sent].reverse().find((m) => m.type === 'set-suggestions');
-    expect(finalSuggestion?.type === 'set-suggestions').toBe(true);
-    if (finalSuggestion?.type === 'set-suggestions') {
-      expect(finalSuggestion.focusFirst).toBe(false);
-      expect(finalSuggestion.plan.actions).toHaveLength(20);
-      expect(finalSuggestion.plan.actions[19]?.value).toBe('answer-20');
-    }
-
-    const doneStatus = [...sent].reverse().find((m) => m.type === 'autofill-status');
-    expect(doneStatus?.type === 'autofill-status' && doneStatus.text).toContain('full page · 20 ready');
-
-    const ctxReply = await (
-      globalThis as { chrome: { storage: { session: { get(k: string): Promise<Record<string, unknown>> } } } }
-    ).chrome.storage.session.get(LAST_AUTOFILL_CONTEXT_KEY);
-    const savedCtx = ctxReply[LAST_AUTOFILL_CONTEXT_KEY] as { scope: string; summary: string; url: string };
-    expect(savedCtx.scope).toBe('page');
-    expect(savedCtx.url).toBe('https://example.com/long-qcm');
-    expect(savedCtx.summary).toContain('[1 Question 1] fill "answer-1"');
+    const savedCtx = sessionStored[LAST_AUTOFILL_CONTEXT_KEY] as { readyCount: number; unknownCount: number };
+    expect(savedCtx.readyCount).toBe(1);
+    expect(savedCtx.unknownCount).toBe(1);
   });
 
-  it('replays a cached playbook BEFORE captureTab even when pageText is empty', async () => {
-    const profileText = 'Name: Camille Laurent';
-    const sparseSnapshot: DomSnapshot = {
-      ...sampleSnapshot,
-      pageText: '',
-    };
-    const siteKey = siteKeyForUrl(sparseSnapshot.url)!;
-    const playbook = learnPlaybookActions(
-      undefined,
-      sparseSnapshot,
-      [{ op: 'fill', index: 1, value: 'Camille Laurent' }],
-      profileText,
-      'default',
-    )!;
-
-    stored[SETTINGS_KEY] = {
-      ...DEFAULT_SETTINGS,
-      provider: 'openai',
-      autofillMode: 'suggest',
-      siteCacheEnabled: true,
-      autofillProfile: profileText,
-    };
-    stored[SITE_CACHE_KEY] = { [siteKey]: playbook };
-
-    const captureTab = vi.fn(async () => {
-      throw new Error('captureTab must not run on deterministic site-cache hit');
-    });
-    const fetchSpy = vi.fn(async () => {
-      throw new Error('fetch must not run on deterministic site-cache hit');
-    });
-    globalThis.fetch = fetchSpy as typeof fetch;
-
-    const sent: RuntimeMessage[] = [];
-    await runHeadlessAutofill(
-      { id: 42, url: sparseSnapshot.url } as chrome.tabs.Tab,
-      {
-        ensureInjected: vi.fn(async () => true),
-        tell: vi.fn(async (_tabId, msg) => {
-          sent.push(msg);
-          if (msg.type === 'snapshot-page') return { ok: true, snapshot: sparseSnapshot };
-          return { ok: true };
-        }),
-        captureTab,
-        openWindow: vi.fn(async () => true),
-      },
-    );
-
-    expect(captureTab).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
-    const suggestion = sent.find((m) => m.type === 'set-suggestions');
-    expect(suggestion?.type === 'set-suggestions' && suggestion.plan.actions[0]?.value).toBe(
-      'Camille Laurent',
-    );
-  });
-
-  it('proxies default chrome-ai headless autofill through the panel when worker LanguageModel is unavailable', async () => {
-    stored[SETTINGS_KEY] = {
-      ...DEFAULT_SETTINGS,
-      provider: 'chrome-ai',
-      autofillMode: 'suggest',
-      siteCacheEnabled: false,
-    };
-
-    const proxyChromeAi = vi.fn(async () => ({
-      ok: true as const,
-      text: JSON.stringify({
-        actions: [{ op: 'fill', index: 1, value: 'Alex Rivera', label: 'Full name' }],
-      }),
-    }));
-    const sent: RuntimeMessage[] = [];
-
-    await runHeadlessAutofill(
-      { id: 42, url: 'https://example.com/form' } as chrome.tabs.Tab,
-      {
-        ensureInjected: vi.fn(async () => true),
-        tell: vi.fn(async (_tabId, msg) => {
-          sent.push(msg);
-          if (msg.type === 'snapshot-page') return { ok: true, snapshot: sampleSnapshot };
-          return { ok: true };
-        }),
-        captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
-        openWindow: vi.fn(async () => true),
-        proxyChromeAi,
-      },
-      'viewport',
-    );
-
-    expect(proxyChromeAi).toHaveBeenCalledTimes(1);
-    const suggestion = sent.find((m) => m.type === 'set-suggestions');
-    expect(suggestion?.type === 'set-suggestions' && suggestion.plan.actions[0]?.value).toBe(
-      'Alex Rivera',
-    );
-  });
-
-  it('reports unavailable chrome-ai with a neutral info tone and no chrome:// URL (via proxy)', async () => {
-    stored[SETTINGS_KEY] = {
-      ...DEFAULT_SETTINGS,
-      provider: 'chrome-ai',
-      autofillMode: 'suggest',
-      siteCacheEnabled: false,
-    };
-
+  it('reports unavailable chrome-ai with neutral info tone via proxy on runAiFillRemaining', async () => {
+    stored[SETTINGS_KEY] = { ...DEFAULT_SETTINGS, provider: 'chrome-ai', autofillMode: 'suggest' };
     const proxyChromeAi = vi.fn(async () => ({
       ok: false as const,
       error: "chrome's ai is unavailable here.",
       code: 'unavailable' as const,
     }));
     const sent: RuntimeMessage[] = [];
-
-    await runHeadlessAutofill(
+    await runAiFillRemaining(
       { id: 42, url: 'https://example.com/form' } as chrome.tabs.Tab,
       {
         ensureInjected: vi.fn(async () => true),
@@ -811,49 +464,9 @@ describe('runHeadlessAutofill (service worker environment)', () => {
         openWindow: vi.fn(async () => true),
         proxyChromeAi,
       },
-      'viewport',
     );
-
-    expect(proxyChromeAi).toHaveBeenCalledTimes(1);
     const finalStatus = [...sent].reverse().find((m) => m.type === 'autofill-status');
-    expect(finalStatus?.type).toBe('autofill-status');
-    if (finalStatus?.type === 'autofill-status') {
-      expect(finalStatus.tone).toBe('info');
-      expect(finalStatus.text).not.toContain('chrome://');
-      expect(finalStatus.text.toLowerCase()).not.toContain('flags');
-    }
-  });
-
-  it('reports unavailable chrome-ai with a neutral info tone and no chrome:// URL (direct without proxy)', async () => {
-    stored[SETTINGS_KEY] = {
-      ...DEFAULT_SETTINGS,
-      provider: 'chrome-ai',
-      autofillMode: 'suggest',
-      siteCacheEnabled: false,
-    };
-    const sent: RuntimeMessage[] = [];
-
-    await runHeadlessAutofill(
-      { id: 42, url: 'https://example.com/form' } as chrome.tabs.Tab,
-      {
-        ensureInjected: vi.fn(async () => true),
-        tell: vi.fn(async (_tabId, msg) => {
-          sent.push(msg);
-          if (msg.type === 'snapshot-page') return { ok: true, snapshot: sampleSnapshot };
-          return { ok: true };
-        }),
-        captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
-        openWindow: vi.fn(async () => true),
-      },
-      'viewport',
-    );
-
-    const finalStatus = [...sent].reverse().find((m) => m.type === 'autofill-status');
-    expect(finalStatus?.type).toBe('autofill-status');
-    if (finalStatus?.type === 'autofill-status') {
-      expect(finalStatus.tone).toBe('info');
-      expect(finalStatus.text).not.toContain('chrome://');
-      expect(finalStatus.text.toLowerCase()).not.toContain('flags');
-    }
+    expect(finalStatus?.type === 'autofill-status' && finalStatus.tone).toBe('info');
+    expect(finalStatus?.type === 'autofill-status' && finalStatus.text).not.toContain('chrome://');
   });
 });

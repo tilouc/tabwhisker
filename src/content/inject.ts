@@ -53,6 +53,7 @@ const SAVE_DELAY_MS = 400;
 declare global {
   interface Window {
     __tabwhiskerInjected?: boolean;
+    __tabwhiskerOwnHost?: HTMLElement;
   }
 }
 
@@ -215,15 +216,16 @@ function setupSubframe(): void {
   const activeField = createActiveFieldTracker();
   const isRuntimeAlive = (): boolean => Boolean(chrome?.runtime?.id);
 
+  let subframeHost: HTMLDivElement | null = null;
   let promoteSubframeHost: (() => void) | null = null;
   const ensureOverlay = (): AutofillOverlayController => {
     if (overlay) {
       promoteSubframeHost?.();
       return overlay;
     }
-    document.getElementById(HOST_ID)?.remove();
     const host = document.createElement('div');
     host.id = HOST_ID;
+    subframeHost = host;
     const shadow = host.attachShadow({ mode: 'closed' });
     const resetStyle = document.createElement('style');
     resetStyle.textContent = ':host { all: initial; pointer-events: none; }';
@@ -283,7 +285,7 @@ function setupSubframe(): void {
     switch (message.type) {
       case 'snapshot-page': {
         try {
-          const snapshot = captureDomSnapshot(HOST_ID, message.scope ?? 'viewport');
+          const snapshot = captureDomSnapshot(subframeHost ?? HOST_ID, message.scope ?? 'viewport');
           sendResponse({ ok: true, snapshot } satisfies SnapshotReply);
         } catch (error) {
           sendResponse({
@@ -307,6 +309,7 @@ function setupSubframe(): void {
       case 'set-suggestions':
         ensureOverlay().setSuggestions(message.plan, message.style, {
           focusFirst: message.focusFirst === true,
+          ...(message.source ? { source: message.source } : {}),
         });
         sendResponse({ ok: true } satisfies AckReply);
         return false;
@@ -340,6 +343,7 @@ function setupSubframe(): void {
           overlay?.clear();
           const result = await executeAutofillActions(message.plan, {
             useCdpFallback: message.useCdpFallback === true,
+            hostEl: subframeHost,
           });
           const appliedIndices = result.outcomes
             .filter((o) => o.status === 'applied' || o.status === 'applied-cdp')
@@ -473,11 +477,12 @@ function setupTopFrame(): void {
   });
   let shortcuts: ShortcutMap = { ...DEFAULT_SHORTCUTS };
 
-  // remove any orphaned host left behind by a previous extension reload.
-  document.getElementById(HOST_ID)?.remove();
+  // remove only our own previous host (isolated-world ref), never a page element with the same id.
+  window.__tabwhiskerOwnHost?.remove();
 
   const host = document.createElement('div');
   host.id = HOST_ID;
+  window.__tabwhiskerOwnHost = host;
   const shadow = host.attachShadow({ mode: 'closed' });
 
   const frame = document.createElement('div');
@@ -1101,7 +1106,7 @@ function setupTopFrame(): void {
 
       case 'snapshot-page': {
         try {
-          const snapshot = captureDomSnapshot(HOST_ID, message.scope ?? 'viewport');
+          const snapshot = captureDomSnapshot(host, message.scope ?? 'viewport');
           sendResponse({ ok: true, snapshot } satisfies SnapshotReply);
         } catch (error) {
           sendResponse({
@@ -1135,6 +1140,7 @@ function setupTopFrame(): void {
         remoteSuggestionsActive = false;
         autofillOverlay.setSuggestions(message.plan, message.style, {
           focusFirst: message.focusFirst === true,
+          ...(message.source ? { source: message.source } : {}),
         });
         sendResponse({ ok: true } satisfies AckReply);
         return false;
@@ -1190,6 +1196,7 @@ function setupTopFrame(): void {
           autofillOverlay.clear();
           const result = await executeAutofillActions(message.plan, {
             useCdpFallback: message.useCdpFallback === true,
+            hostEl: host,
           });
           const appliedIndices = result.outcomes
             .filter((o) => o.status === 'applied' || o.status === 'applied-cdp')

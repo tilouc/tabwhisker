@@ -199,29 +199,25 @@ describe('coerceSettings', () => {
     });
   });
 
-  it('merges legacy multi-profile settings into one text with active profile first and nothing dropped', () => {
-    const legacySingle = coerceSettings({ autofillProfile: 'Name: Alice' });
-    expect(legacySingle.autofillProfile).toBe('Name: Alice');
-    expect('profiles' in legacySingle).toBe(false);
-    expect('activeProfileId' in legacySingle).toBe(false);
-    expect(legacySingle.siteCacheEnabled).toBe(true);
+  it('uses separate aiNotes and removes legacy profile/siteCacheEnabled fields from coerced settings', () => {
+    const clean = coerceSettings({ aiNotes: 'Tone: concise' });
+    expect(clean.aiNotes).toBe('Tone: concise');
+    expect('profiles' in clean).toBe(false);
+    expect('activeProfileId' in clean).toBe(false);
+    expect('siteCacheEnabled' in clean).toBe(false);
+    expect('autofillProfile' in clean).toBe(false);
 
-    const multi = coerceSettings({
-      siteCacheEnabled: false,
-      profiles: [
-        { id: 'personal', name: 'personal', content: 'Email: p@home.org' },
-        { id: 'work', name: 'work', content: 'Email: w@acme.io' },
-        { id: 'dup', name: 'dup', content: 'Email: p@home.org' },
-        { id: 'notes', name: 'notes', content: 'Tone: brief and polite' },
-      ],
+    const legacy = coerceSettings({
+      siteCacheEnabled: true,
+      autofillProfile: 'Name: Alice',
+      profiles: [{ id: 'work', name: 'work', content: 'Email: w@acme.io' }],
       activeProfileId: 'work',
     });
-    expect(multi.siteCacheEnabled).toBe(false);
-    expect(multi.autofillProfile).toBe(
-      'Email: w@acme.io\n\nEmail: p@home.org\n\nTone: brief and polite',
-    );
-    expect('profiles' in multi).toBe(false);
-    expect('activeProfileId' in multi).toBe(false);
+    expect(legacy.aiNotes).toBe('');
+    expect('siteCacheEnabled' in legacy).toBe(false);
+    expect('autofillProfile' in legacy).toBe(false);
+    expect('profiles' in legacy).toBe(false);
+    expect('activeProfileId' in legacy).toBe(false);
   });
 
   it('coerces fastModels and customBaseUrl safely', () => {
@@ -248,23 +244,23 @@ describe('coerceSettings', () => {
     expect(coerceSettings({ uiLanguage: 42 }).uiLanguage).toBe('en');
   });
 
-  it('coerces autofill settings cleanly and caps single profile length', () => {
+  it('coerces autofill settings cleanly and caps aiNotes length', () => {
     const configured = coerceSettings({
       autofillMode: 'auto',
-      autofillProfile: 'Alice — engineer',
+      aiNotes: 'Prefer brief answers',
       trustedInputCdp: true,
     });
     expect(configured.autofillMode).toBe('auto');
-    expect(configured.autofillProfile).toBe('Alice — engineer');
+    expect(configured.aiNotes).toBe('Prefer brief answers');
     expect(configured.trustedInputCdp).toBe(true);
 
     const clamped = coerceSettings({
       autofillMode: 'bogus',
-      autofillProfile: 'x'.repeat(MAX_PROFILE_CHARS + 500),
+      aiNotes: 'x'.repeat(MAX_PROFILE_CHARS + 500),
       trustedInputCdp: 'true',
     });
     expect(clamped.autofillMode).toBe(DEFAULT_SETTINGS.autofillMode);
-    expect(clamped.autofillProfile).toHaveLength(MAX_PROFILE_CHARS);
+    expect(clamped.aiNotes).toHaveLength(MAX_PROFILE_CHARS);
     expect(clamped.trustedInputCdp).toBe(false);
   });
 

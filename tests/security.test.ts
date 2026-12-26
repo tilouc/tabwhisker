@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { linkHost, safeMarkdownHref, textNamesHost, toCsv } from '~/app/components/markdown';
 import { isLocalBaseUrl, normalizeBaseUrl } from '~/llm/models';
 import { createSseParser, describeHttpError, redactSecrets } from '~/llm/sse';
-import { isSensitiveField, type DomSnapshot } from '~/shared/autofill';
+import { isSensitiveField } from '~/shared/autofill';
 import {
   FRAME_CHANNEL,
   isFrameMessage,
@@ -14,11 +14,12 @@ import {
 } from '~/shared/protocol';
 import { coerceSettings, DEFAULT_SETTINGS } from '~/shared/settings';
 import {
-  buildCachedPlan,
-  coerceSiteCache,
-  learnPlaybookActions,
+  coerceMemoryStore,
+  emptyMemoryStore,
   looksLikeSensitiveValue,
-} from '~/shared/site-cache';
+  matchFieldFromMemory,
+  upsertMemoryAnswer,
+} from '~/shared/memory';
 
 describe('security: endpoint SSRF & TLS enforcement', () => {
   it('blocks cleartext http:// for remote hosts, credentials-in-URL, 0.0.0.0, and cloud metadata IPs', () => {
@@ -149,7 +150,7 @@ describe('security: protocol message & settings coercion validation', () => {
   });
 });
 
-describe('security: expanded sensitive field, destructive button & site-cache guards', () => {
+describe('security: expanded sensitive field, destructive button & memory guards', () => {
   it('blocks crypto keys, API tokens, French financial/health fields, and sensitive sections', () => {
     expect(isSensitiveField({ tagName: 'textarea', label: 'Recovery phrase (12 words)' })).toBe(true);
     expect(isSensitiveField({ tagName: 'input', inputType: 'text', label: 'Mnemonic seed phrase' })).toBe(true);
@@ -174,69 +175,34 @@ describe('security: expanded sensitive field, destructive button & site-cache gu
     expect(isSensitiveField({ tagName: 'button', label: 'Confirmer' })).toBe(false);
   });
 
-  it('refuses to cache card numbers, API keys, JWTs, sensitive sections, or prototype-pollution keys', () => {
+  it('refuses to store card numbers, API keys, JWTs, sensitive fields, or prototype-pollution keys in memory', () => {
     expect(looksLikeSensitiveValue('4532 0151 1283 0366')).toBe(true); // valid Luhn Visa test card
     expect(looksLikeSensitiveValue('sk-ant-api03-abcdef1234567890')).toBe(true);
     expect(looksLikeSensitiveValue('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.signature1234')).toBe(true);
     expect(looksLikeSensitiveValue('Ada Lovelace')).toBe(false);
     expect(looksLikeSensitiveValue('+33 6 12 34 56 78')).toBe(false);
 
-    const snapshot: DomSnapshot = {
-      snapshotId: 'snap-sec',
-      url: 'https://shop.example.com/checkout',
-      title: 'Checkout',
-      viewport: { width: 1280, height: 800 },
-      truncated: false,
-      fields: [
-        {
-          index: 1,
-          kind: 'text',
-          label: 'Number',
-          section: 'Credit Card Details',
-          rect: { x: 10, y: 10, w: 200, h: 30 },
-        },
-        {
-          index: 2,
-          kind: 'text',
-          label: 'Notes',
-          rect: { x: 10, y: 50, w: 200, h: 30 },
-        },
-      ],
-    };
-
-    const learned = learnPlaybookActions(
-      undefined,
-      snapshot,
-      [
-        { op: 'fill', index: 1, value: '1234' },
-        { op: 'fill', index: 2, value: '4532 0151 1283 0366' },
-      ],
-      '',
-      'default',
-    );
-    expect(learned).toBeNull();
+    let store = emptyMemoryStore();
+    store = upsertMemoryAnswer(store, { label: 'Number', value: '1234', personScope: 'self' });
+    store = upsertMemoryAnswer(store, { label: 'Notes', value: '4532 0151 1283 0366', personScope: 'self' });
+    store = upsertMemoryAnswer(store, { label: 'Password', value: 'secretpass', personScope: 'self' });
+    store = upsertMemoryAnswer(store, { label: 'API key', value: 'sk-ant-api03-abcdef1234567890', personScope: 'self' });
+    expect(store.entries['self:notes']).toBeUndefined();
+    expect(store.entries['self:password']).toBeUndefined();
+    expect(store.entries['self:api key']).toBeUndefined();
 
     const poisonedStorage = JSON.parse(
-      '{"__proto__":{"siteKey":"__proto__","rules":{}},"https://a.example/":{"siteKey":"https://a.example/","rules":{"__proto__":{"op":"fill","value":"x","updatedAt":1},"text|||name":{"op":"fill","value":"sk-ant-secret123456789","updatedAt":1}},"updatedAt":1,"hits":0}}',
+      '{"entries":{"__proto__":{"questionKey":"__proto__","displayLabel":"bad","personScope":"self","answers":[{"id":"a1","value":"evil","updatedAt":1}]},"self:name":{"questionKey":"self:name","displayLabel":"name","personScope":"self","answers":[{"id":"a2","value":"sk-ant-secret123456789","updatedAt":1}]}},"sitePreferences":{},"ignoredSites":[]}',
     );
-    const cleaned = coerceSiteCache(poisonedStorage);
-    expect(Object.prototype.hasOwnProperty.call(cleaned, '__proto__')).toBe(false);
-    expect(cleaned['https://a.example/']?.rules['text|||name']?.value).toBeUndefined();
+    const cleaned = coerceMemoryStore(poisonedStorage);
+    expect(Object.prototype.hasOwnProperty.call(cleaned.entries, '__proto__')).toBe(false);
+    expect(cleaned.entries['self:name']).toBeUndefined();
 
-    // buildCachedPlan never replays sensitive section fields
-    const replayed = buildCachedPlan(
-      {
-        siteKey: 'https://shop.example.com/checkout',
-        rules: {
-          'text|credit card details||number': { op: 'fill', value: '9999', updatedAt: 1 },
-        },
-        updatedAt: 1,
-        hits: 0,
-      },
-      snapshot,
-      '',
-      'default',
+    const match = matchFieldFromMemory(
+      { kind: 'text', inputType: 'text', label: 'Number', section: 'Credit Card Details' },
+      store,
+      { topLevelDomain: 'shop.example.com', allowMemory: true },
     );
-    expect(replayed).toBeNull();
+    expect(match).toBeNull();
   });
 });

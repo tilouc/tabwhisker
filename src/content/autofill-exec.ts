@@ -18,6 +18,7 @@ import {
   findRemountedStepButton,
   getAccessibleShadowRoot,
   getVisualRect,
+  isElementVisiblyFillableDom,
   resolveSnapshotElement,
   type ResolvedElement,
 } from './snapshot';
@@ -687,7 +688,11 @@ function waitForDomSettle(idleMs = 45, maxWaitMs = 180, hostId = 'tabwhisker-hos
 
 export async function executeAutofillActions(
   plan: AutofillPlan,
-  options: { useCdpFallback?: boolean; onBeforeAction?: (index: number) => void } = {},
+  options: {
+    useCdpFallback?: boolean;
+    onBeforeAction?: (index: number) => void;
+    hostEl?: Element | null;
+  } = {},
 ): Promise<AutofillResult> {
   const outcomes: AutofillActionOutcome[] = [];
   const undoRecords: UndoRecord[] = [];
@@ -713,9 +718,17 @@ export async function executeAutofillActions(
       continue;
     }
 
-    // defense-in-depth: re-check sensitivity at execution time.
+    // defense-in-depth: re-check sensitivity and real visibility at execution time.
     if (isSensitiveField(extractSafetyMeta(resolved.element, action.label))) {
       outcomes.push({ index: action.index, op: action.op, status: 'blocked', detail: 'sensitive field skipped' });
+      continue;
+    }
+    if (
+      action.op === 'fill' &&
+      (resolved.element instanceof HTMLInputElement || resolved.element instanceof HTMLTextAreaElement) &&
+      !isElementVisiblyFillableDom(resolved.element, options.hostEl ?? null)
+    ) {
+      outcomes.push({ index: action.index, op: action.op, status: 'blocked', detail: 'hidden or covered field skipped' });
       continue;
     }
 

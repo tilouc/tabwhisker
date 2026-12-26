@@ -11,7 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
-import { Button, Note } from '~/app/components/bits';
+import { Button, INPUT_CLASSES, Note } from '~/app/components/bits';
 import {
   IconChat,
   IconClose,
@@ -21,11 +21,13 @@ import {
   IconSun,
 } from '~/app/components/icons';
 import { ChatTab, type ChatSeed, type SolveHandle } from '~/app/tabs/chat';
+import { useMemory } from '~/app/state/memory';
 import { preloadSettingsAndKeys, SettingsProvider, useSettings } from '~/app/state/settings';
 import { BUILD_ID, isStaleWorkerBuild } from '~/shared/build-id';
 import { quoteSelection } from '~/llm/prompts';
 import { providerReadiness } from '~/llm/models';
 import { t, type I18nKey, type UiLanguage } from '~/shared/i18n';
+import { countMemoryAnswers } from '~/shared/memory';
 import { loadSettings } from '~/shared/settings';
 import { formatShortcutDisplay, matchesShortcut } from '~/shared/shortcuts';
 import {
@@ -331,6 +333,134 @@ export function App(): JSX.Element {
   );
 }
 
+function MemoryWelcomeCard({
+  lang,
+  aiReady,
+  showAddKey,
+  onOpenMemory,
+  onAddKey,
+}: {
+  lang: UiLanguage;
+  aiReady: boolean;
+  showAddKey: boolean;
+  onOpenMemory: () => void;
+  onAddKey: () => void;
+}): JSX.Element {
+  const mem = useMemory();
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [city, setCity] = useState('');
+  const count = countMemoryAnswers(mem.memory);
+
+  if (!mem.hydrated) return <></>;
+
+  if (count > 0) {
+    return (
+      <div className="shrink-0 px-3 pt-2" data-memory-summary>
+        <Note tone="good" className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-2xs">
+          <span>
+            {t(lang, count === 1 ? 'memory.readySummaryOne' : 'memory.readySummary', { count })}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button tone="plain" size="sm" data-action="open-memory" onClick={onOpenMemory}>
+              {t(lang, 'memory.editLink')}
+            </Button>
+            {!aiReady && showAddKey ? (
+              <Button tone="quiet" size="sm" data-action="add-key" onClick={onAddKey}>
+                {t(lang, 'memory.addKeyOptional')}
+              </Button>
+            ) : null}
+          </div>
+        </Note>
+      </div>
+    );
+  }
+
+  const canSave = [firstName, lastName, email, phone, city].some((v) => v.trim().length >= 2);
+
+  return (
+    <div className="shrink-0 px-3 pt-2" data-memory-welcome>
+      <div className="flex flex-col gap-2 rounded-md border border-border bg-elevated p-2.5">
+        <div className="flex flex-col gap-0.5">
+          <div className="text-xs font-medium text-foreground">
+            {t(lang, 'memory.firstTitle')}
+          </div>
+          <div className="text-2xs text-muted">
+            {t(lang, 'memory.firstBody')}
+          </div>
+        </div>
+        <form
+          className="grid grid-cols-2 gap-1.5"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (!canSave) return;
+            void mem.saveBasics({ firstName, lastName, email, phone, city });
+          }}
+        >
+          <input
+            type="text"
+            data-basics-first-name
+            value={firstName}
+            onChange={(e) => setFirstName(e.target.value)}
+            placeholder={t(lang, 'memory.fieldFirstName')}
+            className={`${INPUT_CLASSES} h-7 text-xs`}
+          />
+          <input
+            type="text"
+            data-basics-last-name
+            value={lastName}
+            onChange={(e) => setLastName(e.target.value)}
+            placeholder={t(lang, 'memory.fieldLastName')}
+            className={`${INPUT_CLASSES} h-7 text-xs`}
+          />
+          <input
+            type="email"
+            data-basics-email
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            placeholder={t(lang, 'memory.fieldEmail')}
+            className={`${INPUT_CLASSES} col-span-2 h-7 text-xs`}
+          />
+          <input
+            type="tel"
+            data-basics-phone
+            value={phone}
+            onChange={(e) => setPhone(e.target.value)}
+            placeholder={t(lang, 'memory.fieldPhone')}
+            className={`${INPUT_CLASSES} h-7 text-xs`}
+          />
+          <input
+            type="text"
+            data-basics-city
+            value={city}
+            onChange={(e) => setCity(e.target.value)}
+            placeholder={t(lang, 'memory.fieldCity')}
+            className={`${INPUT_CLASSES} h-7 text-xs`}
+          />
+          <div className="col-span-2 flex items-center justify-between gap-2 pt-0.5">
+            <Button
+              tone="accent"
+              size="sm"
+              type="submit"
+              data-action="save-basics"
+              disabled={!canSave}
+            >
+              {t(lang, 'memory.saveBasics')}
+            </Button>
+            {!aiReady && showAddKey ? (
+              <Button tone="quiet" size="sm" data-action="add-key" onClick={onAddKey}>
+                {t(lang, 'memory.addKeyOptional')}
+              </Button>
+            ) : null}
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 function TabwhiskerShell({
   isFramed,
   initialPending,
@@ -524,7 +654,6 @@ function TabwhiskerShell({
   const readiness = loaded
     ? providerReadiness(keys, settings.provider, settings.customBaseUrl, chromeAiStatus)
     : null;
-  const needsKeyDot = Boolean(readiness && readiness.notice === 'add-key');
   const blockedCategoryLabel = pageGuard
     ? t(lang, `blockedCat.${pageGuard.blockedCategory ?? 'prohibited'}` as I18nKey)
     : '';
@@ -627,15 +756,6 @@ function TabwhiskerShell({
                   onKeyDown={(event) => onTabKeyDown(event, index)}
                 >
                   {entry.id === 'chat' ? <IconChat size={14} /> : <IconSettings size={14} />}
-                  {entry.id === 'settings' && needsKeyDot ? (
-                    <>
-                      <span
-                        className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-accent"
-                        aria-hidden="true"
-                      />
-                      <span className="sr-only">{t(lang, 'header.apiKeyRequiredSr')}</span>
-                    </>
-                  ) : null}
                 </button>
               );
             })}
@@ -711,30 +831,6 @@ function TabwhiskerShell({
               </div>
             ) : null}
 
-            {readiness?.notice === 'add-key' && tab !== 'settings' ? (
-              <div className="shrink-0 px-3 pt-2" data-setup-note>
-                <Note tone="info" className="flex items-center justify-between gap-2 py-1.5 text-2xs">
-                  <span>
-                    {t(
-                      lang,
-                      settings.provider === 'chrome-ai'
-                        ? 'header.chromeAiUnavailable'
-                        : 'header.noKeyPrefix',
-                    )}
-                  </span>
-                  <Button
-                    tone="accent"
-                    size="sm"
-                    data-action="add-key"
-                    onClick={() => selectTab('settings')}
-                  >
-                    {t(lang, 'header.addKeyLink')}
-                  </Button>
-                </Note>
-              </div>
-            ) : null}
-
-            {/* chat stays mounted so switching to settings never drops runs, screenshots, or messages. */}
             <div
               id="panel-chat"
               role="tabpanel"
@@ -750,6 +846,15 @@ function TabwhiskerShell({
                 onThinkingChange={setModelThinking}
                 onOpenSettings={() => selectTab('settings')}
                 register={register}
+                headerCard={
+                  <MemoryWelcomeCard
+                    lang={lang}
+                    aiReady={readiness?.status === 'ready'}
+                    showAddKey={Boolean(readiness && readiness.status !== 'checking')}
+                    onOpenMemory={() => selectTab('settings')}
+                    onAddKey={() => selectTab('settings')}
+                  />
+                }
               />
             </div>
             {tab === 'settings' ? (

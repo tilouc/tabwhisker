@@ -52,7 +52,7 @@ import {
   checkChromeAiAvailability,
   CHROME_AI_DOWNLOAD_MESSAGE,
 } from '~/llm/chrome-ai';
-import { fastModelFor, modelFor, supportsEffort } from '~/llm/models';
+import { fastModelFor, modelFor, providerReadiness, supportsEffort } from '~/llm/models';
 import {
   AUTOFILL_FULL_PAGE_WITHOUT_NOTE,
   AUTOFILL_WITHOUT_NOTE,
@@ -77,14 +77,25 @@ import { t } from '~/shared/i18n';
 import {
   LAST_AUTOFILL_CONTEXT_KEY,
   type ChromeAiProxyReply,
+  type FilledValuesReply,
   type LastAutofillContext,
   type RuntimeMessage,
   type TabContext,
+  type TopDomainReply,
   type UiCommand,
 } from '~/shared/protocol';
-import { activeProfileText } from '~/shared/settings';
+import {
+  buildMemoryPlan,
+  emptyTabFilledValues,
+  loadMemory,
+  redactSnapshotForAi,
+  stripMemoryMatchedFields,
+  topLevelDomain,
+  type TabFilledValues,
+} from '~/shared/memory';
+import { aiNotesText } from '~/shared/settings';
 import { formatShortcutDisplay } from '~/shared/shortcuts';
-import { detectAbusiveUserPrompt } from '~/shared/site-guard';
+import { detectAbusiveUserPrompt, evaluatePageSafety } from '~/shared/site-guard';
 import {
   emptySolveSession,
   patchTabSession,
@@ -142,6 +153,7 @@ export function ChatTab({
   onThinkingChange,
   onOpenSettings,
   register,
+  headerCard,
 }: {
   active?: boolean;
   tabId?: number | null;
@@ -150,6 +162,7 @@ export function ChatTab({
   onThinkingChange?: (thinking: boolean) => void;
   onOpenSettings?: () => void;
   register?(handle: SolveHandle | null): void;
+  headerCard?: React.ReactNode;
 }): JSX.Element {
   const { settings, keys, chromeAiStatus, update } = useSettings();
   const lang = settings.uiLanguage;
@@ -161,6 +174,13 @@ export function ChatTab({
   const shots = useShots(lang, initialState?.shots);
   const run = useRun();
   const autofill = useAutofill(settings);
+  const readiness = providerReadiness(
+    keys,
+    settings.provider,
+    settings.provider === 'custom' ? settings.customBaseUrl : undefined,
+    chromeAiStatus,
+  );
+  const aiReady = readiness.status === 'ready';
   const [answer, setAnswer] = useState(() => initialState?.answer ?? '');
   const [entries, setEntries] = useState<SolveEntry[]>(() => {
     const initial = initialState?.entries ?? [];
@@ -369,9 +389,47 @@ export function ChatTab({
   const {
     presentPlan,
     previewPlan,
+    showMessage: showAutofillMessage,
     apply: applyAutofill,
     reset: resetAutofill,
   } = autofill;
+
+  const fetchTabFilledValues = useCallback(async (): Promise<TabFilledValues> => {
+    try {
+      const reply = (await chrome.runtime.sendMessage({
+        type: 'get-filled-values',
+      } satisfies RuntimeMessage)) as FilledValuesReply | undefined;
+      return reply?.ok ? reply.filled : emptyTabFilledValues();
+    } catch {
+      return emptyTabFilledValues();
+    }
+  }, []);
+
+  const fetchTopDomain = useCallback(async (fallbackUrl?: string): Promise<string | null> => {
+    try {
+      const reply = (await chrome.runtime.sendMessage({
+        type: 'get-top-domain',
+      } satisfies RuntimeMessage)) as TopDomainReply | undefined;
+      if (reply?.ok && reply.domain) return reply.domain;
+    } catch {
+      // fall through
+    }
+    return topLevelDomain(fallbackUrl);
+  }, []);
+
+  const formatMemoryStatus = useCallback(
+    (readyCount: number, unknownCount: number): string => {
+      if (readyCount <= 0) return t(lang, 'memory.nothingFound');
+      if (unknownCount > 0) {
+        return t(lang, readyCount === 1 ? 'memory.readyOneUnknown' : 'memory.readyUnknown', {
+          count: readyCount,
+          unknown: unknownCount,
+        });
+      }
+      return t(lang, readyCount === 1 ? 'memory.readyOne' : 'memory.ready', { count: readyCount });
+    },
+    [lang],
+  );
 
   const appendEntries = useCallback((...items: Omit<SolveEntry, 'id'>[]): SolveEntry[] => {
     const created = items.map((item) => ({ ...item, id: (nextSolveEntryId += 1) }));
@@ -610,10 +668,83 @@ export function ChatTab({
       .catch(() => setCircling(false));
   }, [circling, settings.accent]);
 
+  const runMemoryFill = useCallback(async () => {
+    if (isSolveRunning || shots.busy || autofill.busy) return;
+    setChatError(null);
+    resetAutofill();
+    lastMarksSig.current = '';
+    chrome.runtime.sendMessage({ type: 'clear-guidance' } satisfies RuntimeMessage).catch(() => {});
+
+    if (settings.autofillMode === 'off') {
+      showAutofillMessage(t(lang, 'settings.modeHint.off'), 'info', 0);
+      return;
+    }
+
+    const liveSnap = await fetchLiveSnapshot('page');
+    if (!liveSnap) {
+      showAutofillMessage(t(lang, 'memory.nothingFound'), 'info', 0);
+      return;
+    }
+
+    const safety = evaluatePageSafety({
+      url: liveSnap.url,
+      title: liveSnap.title,
+      pageText: liveSnap.pageText,
+      fields: liveSnap.fields,
+      hasCaptchaFrame: liveSnap.hasCaptchaFrame,
+      hasPasswordOnlyForm: liveSnap.hasPasswordOnlyForm,
+      blockedDomains: settings.blockedDomains,
+    });
+    if (!safety.allowAutofill) {
+      showAutofillMessage(safety.reason ?? t(lang, 'header.protectedFallback'), 'bad', 0);
+      return;
+    }
+
+    const [freshMemory, domain] = await Promise.all([
+      loadMemory(),
+      fetchTopDomain(liveSnap.url),
+    ]);
+    const result = buildMemoryPlan(liveSnap, freshMemory, {
+      topLevelDomain: domain,
+      allowMemory: safety.allowSiteCache,
+    });
+
+    const status = formatMemoryStatus(result.readyCount, result.unknownCount);
+    if (result.readyCount === 0 || !result.plan) {
+      showAutofillMessage(status, 'info', result.unknownCount);
+      return;
+    }
+
+    setMode('autofill');
+    void presentPlan(result.plan, {
+      source: 'memory',
+      focusFirst: false,
+      status,
+      statusTone: 'good',
+      unknownCount: result.unknownCount,
+    });
+  }, [
+    isSolveRunning,
+    shots.busy,
+    autofill.busy,
+    settings.autofillMode,
+    settings.blockedDomains,
+    resetAutofill,
+    showAutofillMessage,
+    fetchTopDomain,
+    formatMemoryStatus,
+    presentPlan,
+    lang,
+  ]);
+
   const runSolveTask = useCallback(
-    async (trigger: 'solve' | 'autofill' = 'solve') => {
+    async (trigger: 'solve' | 'autofill' | 'autofill-ai' = 'solve') => {
+      if (trigger === 'autofill') {
+        await runMemoryFill();
+        return;
+      }
       if (isSolveRunning || shots.busy) return;
-      const isAutofill = trigger === 'autofill';
+      const isAutofill = trigger === 'autofill-ai';
       const scope: AutofillScope = isAutofill ? 'page' : 'viewport';
       const isFullPage = isAutofill;
       const wantSnapshot =
@@ -625,6 +756,12 @@ export function ChatTab({
         return;
       }
 
+      const [freshMemory, filledValues] = await Promise.all([
+        loadMemory(),
+        fetchTabFilledValues(),
+      ]);
+      const hasMemoryFilledValues = filledValues.memory.length > 0;
+
       let activeShots: Shot[] = shots.shots;
       let activeSnapshot: DomSnapshot | null = wantSnapshot ? latestSnapshot() : null;
       let domOnlyFast = false;
@@ -635,6 +772,17 @@ export function ChatTab({
           if (liveSnap && liveSnap.fields.length > 0 && (liveSnap.pageText?.length ?? 0) >= 40) {
             activeSnapshot = liveSnap;
             domOnlyFast = true;
+          }
+        }
+        // Never take an automatic screenshot while memory-filled values are on the page.
+        if (!domOnlyFast && hasMemoryFilledValues) {
+          const liveSnap = activeSnapshot ?? (await fetchLiveSnapshot(scope));
+          if (liveSnap) {
+            activeSnapshot = liveSnap;
+            domOnlyFast = true;
+          } else {
+            showAutofillMessage(t(lang, 'memory.nothingFound'), 'info', 0);
+            return;
           }
         }
         if (!domOnlyFast) {
@@ -650,16 +798,30 @@ export function ChatTab({
         activeSnapshot = await fetchLiveSnapshot(scope);
       }
 
-      setMode(trigger);
+      setMode(isAutofill ? 'autofill' : 'solve');
       setChatError(null);
       resetAutofill();
       lastMarksSig.current = '';
       chrome.runtime.sendMessage({ type: 'clear-guidance' } satisfies RuntimeMessage).catch(() => {});
 
-      const includeAutofill = Boolean(activeSnapshot?.fields.length) && wantSnapshot;
+      const domain = await fetchTopDomain(activeSnapshot?.url);
+      const safeSnapshot = activeSnapshot
+        ? redactSnapshotForAi(
+            isAutofill
+              ? stripMemoryMatchedFields(activeSnapshot, freshMemory, {
+                  topLevelDomain: domain,
+                  allowMemory: true,
+                })
+              : activeSnapshot,
+            freshMemory,
+            filledValues,
+          )
+        : null;
+
+      const includeAutofill = Boolean(safeSnapshot?.fields.length) && wantSnapshot;
       const hasFullViewportShot = activeShots.some((s) => !s.cropped);
       const includeSpatial = !isAutofill && hasFullViewportShot;
-      const profile = includeAutofill ? activeProfileText(settings) : '';
+      const notesForAi = includeAutofill ? aiNotesText(settings) : '';
 
       const snappedContext = activeShots
         .map((s) => s.snappedText)
@@ -679,10 +841,10 @@ export function ChatTab({
       const needPageTextForChromeAi = settings.provider === 'chrome-ai';
       const userText = withFieldSnapshot(
         instructionWithTabs,
-        includeAutofill || needPageTextForChromeAi ? activeSnapshot : null,
+        includeAutofill || needPageTextForChromeAi ? safeSnapshot : null,
         {
           includePageText: domOnlyFast || isFullPage || needPageTextForChromeAi,
-          profile,
+          profile: notesForAi,
         },
       );
 
@@ -691,14 +853,13 @@ export function ChatTab({
         : '';
       const visibleUserText =
         (typedNote ||
-          t(lang, isAutofill ? 'chat.autofillFullPage' : 'chat.solvePage')) + tabSuffix;
+          t(lang, isAutofill ? 'memory.fillRestWithAi' : 'chat.solvePage')) + tabSuffix;
 
       const priorHistory: Turn[] = entriesRef.current.map((entry) => ({
         role: entry.role,
         parts: [textPart(entry.modelText ?? entry.text)],
       }));
 
-      // Checked right before the AI call so future non-AI profile fills are never blocked.
       if (settings.provider === 'chrome-ai' && chromeAiStatus === 'unavailable') {
         onOpenSettings?.();
         return;
@@ -745,12 +906,12 @@ export function ChatTab({
         onRawText(rawText) {
           pushMarksIfChanged(rawText, includeSpatial);
           if (!includeAutofill) return;
-          const partial = extractPartialAutofillPlan(rawText, activeSnapshot);
-          if (partial) previewPlan(partial, { force: isAutofill });
+          const partial = extractPartialAutofillPlan(rawText, safeSnapshot);
+          if (partial) previewPlan(partial, { force: isAutofill, source: 'ai' });
         },
         onFinish(result) {
           const guidance = extractGuidance(result.rawText);
-          const extracted = extractAutofillPlan(result.rawText, activeSnapshot);
+          const extracted = extractAutofillPlan(result.rawText, safeSnapshot);
           const planContext = formatAutofillPlanContext(extracted.plan);
           const displayText =
             guidance.displayText ||
@@ -784,6 +945,7 @@ export function ChatTab({
           void presentPlan(extracted.plan, {
             force: isAutofill,
             focusFirst: isFullPage && (extracted.plan?.actions.length ?? 0) > 1 ? false : isAutofill,
+            source: 'ai',
           }).then((appliedResult) => {
             if (appliedResult && assistantEntry) {
               patchEntryModelText(
@@ -796,6 +958,7 @@ export function ChatTab({
       });
     },
     [
+      runMemoryFill,
       isSolveRunning,
       shots.busy,
       shots.shots,
@@ -805,6 +968,9 @@ export function ChatTab({
       latestSnapshot,
       captureShot,
       resetAutofill,
+      showAutofillMessage,
+      fetchTabFilledValues,
+      fetchTopDomain,
       attachedTabs,
       appendEntries,
       patchEntryModelText,
@@ -863,6 +1029,11 @@ export function ChatTab({
         return;
       }
 
+      const [freshMemory, filledValues] = await Promise.all([
+        loadMemory(),
+        fetchTabFilledValues(),
+      ]);
+
       const prepared = await prepareChatFollowUp({
         text,
         activeShots,
@@ -873,6 +1044,8 @@ export function ChatTab({
         mode,
         activeAutofillScope: 'page',
         settings,
+        memory: freshMemory,
+        filledValues,
         latestSnapshot,
         fetchSnapshot: fetchLiveSnapshot,
         lang,
@@ -905,7 +1078,7 @@ export function ChatTab({
           pushMarksIfChanged(rawText, prepared.includeSpatial);
           if (!prepared.includeAutofill) return;
           const partial = extractPartialAutofillPlan(rawText, prepared.activeSnapshot);
-          if (partial) previewPlan(partial, { force: mode === 'autofill' });
+          if (partial) previewPlan(partial, { force: mode === 'autofill', source: 'ai' });
         },
         onFinish(result) {
           const guidance = extractGuidance(result.rawText);
@@ -943,6 +1116,7 @@ export function ChatTab({
             void presentPlan(extracted.plan, {
               force: mode === 'autofill' || settings.autofillMode !== 'off',
               focusFirst: prepared.isFullPage && extracted.plan.actions.length > 1 ? false : true,
+              source: 'ai',
             }).then((appliedResult) => {
               if (appliedResult && assistantEntry) {
                 patchEntryModelText(
@@ -1123,6 +1297,7 @@ export function ChatTab({
       }`}
     >
       <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+      {headerCard}
       {/* Main conversation + solve answers timeline */}
       <div
         ref={bodyRef}
@@ -1278,12 +1453,16 @@ export function ChatTab({
         </div>
       ) : null}
 
-      {autofill.plan || autofill.canUndo ? (
+      {autofill.plan || autofill.status || autofill.canUndo ? (
         <div className="shrink-0 px-3 pb-1.5">
           <AutofillBar
             autofill={autofill}
             acceptShortcut={settings.shortcuts.acceptSuggestion}
             uiLanguage={lang}
+            aiReady={aiReady}
+            onFillRestWithAi={() => void runSolveTask('autofill-ai')}
+            onOpenMemory={onOpenSettings}
+            onAddKey={onOpenSettings}
           />
         </div>
       ) : null}
@@ -1356,6 +1535,11 @@ export function ChatTab({
             placeholder={t(lang, hasAnyContent ? 'chat.placeholderSteer' : 'chat.placeholder')}
             className="max-h-28 min-h-[40px] w-full resize-none border-0 bg-transparent p-0 text-sm leading-[1.55] text-foreground outline-none placeholder:text-subtle"
           />
+          {!aiReady && readiness.status !== 'checking' ? (
+            <p className="m-0 pt-1 text-2xs text-subtle" data-chat-no-ai-hint>
+              {t(lang, 'memory.chatHintNoAi')}
+            </p>
+          ) : null}
 
           <div className="mt-2 flex items-center gap-1">
             <button

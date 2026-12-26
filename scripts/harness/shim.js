@@ -191,6 +191,27 @@
         return { ok: true };
       case 'cdp-trusted-input':
         return { ok: false, error: 'cdp unavailable in harness' };
+      case 'get-top-domain': {
+        try {
+          const parsed = new URL(location.href);
+          return { ok: true, domain: parsed.hostname.toLowerCase().replace(/^www\./, '') };
+        } catch {
+          return { ok: true, domain: null };
+        }
+      }
+      case 'record-filled-values': {
+        const prev = (await area('session:').get('filled-values:1'))['filled-values:1'] ?? { memory: [], ai: [] };
+        const next = {
+          memory: [...(prev.memory ?? []), ...(message.memory ?? [])],
+          ai: [...(prev.ai ?? []), ...(message.ai ?? [])],
+        };
+        await area('session:').set({ 'filled-values:1': next });
+        return { ok: true };
+      }
+      case 'get-filled-values': {
+        const stored = await area('session:').get('filled-values:1');
+        return { ok: true, filled: stored['filled-values:1'] ?? { memory: [], ai: [] } };
+      }
       case 'close-window':
         await area('session:').set({ 'window-open': false });
         return { ok: true };

@@ -18,6 +18,7 @@ import {
   type SnapshotField,
   type SnapshotOption,
 } from '~/shared/autofill';
+import { isFieldVisiblyFillable } from '~/shared/memory';
 import { classifyPageCategory } from '~/shared/site-guard';
 
 export interface ResolvedElement {
@@ -823,6 +824,8 @@ interface CollectedCandidate {
   visualTarget: HTMLElement;
   frameElement: HTMLIFrameElement | null;
   kind: FieldKind;
+  inputType?: string;
+  autocomplete?: string;
   label: string;
   section?: string;
   group?: string;
@@ -833,6 +836,163 @@ interface CollectedCandidate {
   rect: DOMRect;
   inViewport: boolean;
   priority: number;
+}
+
+let activeSnapshotHostEl: Element | null = null;
+
+function isClipHiddenStyle(style: CSSStyleDeclaration): boolean {
+  const clip = (style.clip ?? '').replace(/\s+/g, '');
+  if (clip === 'rect(0px,0px,0px,0px)' || clip === 'rect(0,0,0,0)') return true;
+  const clipPath = (style.clipPath ?? '').replace(/\s+/g, '').toLowerCase();
+  if (
+    clipPath.includes('inset(100%') ||
+    clipPath.includes('inset(50%') ||
+    clipPath.startsWith('circle(0')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function collectOwnLabelElements(el: HTMLElement): Set<Element> {
+  const labels = new Set<Element>();
+  const assoc = findAssociatedLabel(el);
+  if (assoc) labels.add(assoc);
+  const enclosing = el.closest('label');
+  if (enclosing) labels.add(enclosing);
+  const labelledBy = el.getAttribute('aria-labelledby');
+  if (labelledBy) {
+    const doc = el.ownerDocument;
+    for (const id of labelledBy.split(/\s+/)) {
+      if (!id) continue;
+      const node = doc.getElementById(id);
+      if (node) labels.add(node);
+    }
+  }
+  return labels;
+}
+
+/**
+ * Checks whether a text/textarea field is truly visible and uncovered on the page.
+ * Ignores our own floating window ONLY by exact element reference (`hostEl`), never
+ * by `id="tabwhisker-host"`, and ignores the field's own `<label>` / `aria-labelledby`.
+ * Normal fields further down a scrollable page stay allowed.
+ */
+export function isElementVisiblyFillableDom(
+  el: HTMLElement,
+  hostEl: Element | null = null,
+): boolean {
+  const doc = el.ownerDocument;
+  const win = doc.defaultView ?? window;
+  const ownStyle = win.getComputedStyle(el);
+  if (!ownStyle) return false;
+
+  let minOpacity = 1;
+  let clipHidden = false;
+  let hasHiddenAttr = false;
+  let cursor: Element | null = el;
+  while (cursor) {
+    if (cursor.hasAttribute('hidden')) {
+      hasHiddenAttr = true;
+      break;
+    }
+    const cs = cursor === el ? ownStyle : win.getComputedStyle(cursor);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') {
+      return false;
+    }
+    const op = Number.parseFloat(cs.opacity);
+    if (Number.isFinite(op)) {
+      minOpacity = Math.min(minOpacity, op);
+    }
+    if (isClipHiddenStyle(cs)) {
+      clipHidden = true;
+      break;
+    }
+    cursor = cursor.parentElement;
+  }
+
+  const rect = el.getBoundingClientRect();
+  const scrollX = win.scrollX || doc.documentElement.scrollLeft || 0;
+  const scrollY = win.scrollY || doc.documentElement.scrollTop || 0;
+  const documentWidth = Math.max(
+    doc.documentElement.scrollWidth || 0,
+    doc.body?.scrollWidth || 0,
+  );
+  const documentHeight = Math.max(
+    doc.documentElement.scrollHeight || 0,
+    doc.body?.scrollHeight || 0,
+  );
+  const viewportWidth = Math.max(1, win.innerWidth);
+  const viewportHeight = Math.max(1, win.innerHeight);
+
+  let coveredByOtherElement = false;
+  const inViewport =
+    rect.bottom > 0 &&
+    rect.top < viewportHeight &&
+    rect.right > 0 &&
+    rect.left < viewportWidth;
+
+  if (inViewport && rect.width >= 2 && rect.height >= 2 && !hasHiddenAttr && !clipHidden && minOpacity >= 0.05) {
+    const cx = Math.max(0, Math.min(viewportWidth - 1, rect.left + rect.width / 2));
+    const cy = Math.max(0, Math.min(viewportHeight - 1, rect.top + rect.height / 2));
+    const rootNode = el.getRootNode();
+    const hitFn =
+      rootNode instanceof ShadowRoot && typeof rootNode.elementsFromPoint === 'function'
+        ? (x: number, y: number) => rootNode.elementsFromPoint(x, y)
+        : typeof doc.elementsFromPoint === 'function'
+          ? (x: number, y: number) => doc.elementsFromPoint(x, y)
+          : null;
+    if (hitFn) {
+      const ownLabels = collectOwnLabelElements(el);
+      const hits = hitFn(cx, cy);
+      for (const hit of hits) {
+        // Ignore our own window/cat/bubble strictly by element reference, never by id.
+        if (hostEl && (hit === hostEl || hostEl.contains(hit))) continue;
+        // Check the field itself BEFORE own-label containment (since <label><input></label>
+        // wraps the input inside its own label element).
+        if (hit === el || el.contains(hit)) {
+          coveredByOtherElement = false;
+          break;
+        }
+        // Ignore the field's own label when drawn inside or over the field.
+        let isOwnLabel = ownLabels.has(hit);
+        if (!isOwnLabel) {
+          for (const lbl of ownLabels) {
+            if (lbl.contains(hit)) {
+              isOwnLabel = true;
+              break;
+            }
+          }
+        }
+        if (isOwnLabel) continue;
+        coveredByOtherElement = true;
+        break;
+      }
+    }
+  }
+
+  return isFieldVisiblyFillable({
+    hasHiddenAttr,
+    display: ownStyle.display,
+    visibility: ownStyle.visibility,
+    opacity: minOpacity,
+    rect: {
+      left: rect.left,
+      top: rect.top,
+      right: rect.right,
+      bottom: rect.bottom,
+      width: rect.width,
+      height: rect.height,
+    },
+    scrollX,
+    scrollY,
+    documentWidth,
+    documentHeight,
+    viewportWidth,
+    viewportHeight,
+    clipHidden,
+    coveredByOtherElement,
+  });
 }
 
 function isReasonableControlSize(
@@ -861,7 +1021,11 @@ function tryAddCandidate(
   out: CollectedCandidate[],
 ): void {
   if (seen.has(node) || seenVisuals.has(node)) return;
-  if (node.id === hostId || node.closest(`#${hostId}`)) return;
+  if (activeSnapshotHostEl) {
+    if (node === activeSnapshotHostEl || activeSnapshotHostEl.contains(node)) return;
+  } else if (node.id === hostId || node.closest(`#${hostId}`)) {
+    return;
+  }
 
   const disabled = isDisabledOrReadOnly(node);
   let kind: FieldKind = initialKind;
@@ -872,7 +1036,12 @@ function tryAddCandidate(
     if (comboBox) visualTarget = comboBox;
   }
 
-  if (isElementHidden(visualTarget)) {
+  if (kind === 'text' || kind === 'textarea') {
+    const isSameOriginTop = frameElement === null;
+    if (!isElementVisiblyFillableDom(node, isSameOriginTop ? activeSnapshotHostEl : null)) {
+      return;
+    }
+  } else if (isElementHidden(visualTarget)) {
     // visually hidden native radios/checkboxes (sr-only) are common in modern
     // UI libraries — fall back to their visible <label>, or editor container.
     if (kind === 'radio' || kind === 'checkbox') {
@@ -972,11 +1141,15 @@ function tryAddCandidate(
   }
 
   const basePriority = computeCandidatePriority(node, kind, label);
+  const inputType = isInputEl(node) ? node.type.toLowerCase() : undefined;
+  const autocomplete = node.getAttribute('autocomplete') ?? undefined;
   out.push({
     element: node,
     visualTarget,
     frameElement,
     kind,
+    ...(inputType ? { inputType } : {}),
+    ...(autocomplete ? { autocomplete } : {}),
     label,
     ...(section ? { section } : {}),
     group,
@@ -1322,9 +1495,14 @@ function extractVisiblePageText(
 }
 
 export function captureDomSnapshot(
-  hostId = 'tabwhisker-host',
+  hostOrId: Element | string = 'tabwhisker-host',
   scope: AutofillScope = 'viewport',
 ): DomSnapshot {
+  const hostEl = typeof hostOrId === 'string' ? null : hostOrId;
+  const hostId = typeof hostOrId === 'string' ? hostOrId : hostOrId.id || 'tabwhisker-host';
+  const prevHostEl = activeSnapshotHostEl;
+  activeSnapshotHostEl = hostEl;
+  try {
   const viewport = {
     width: Math.max(1, window.innerWidth),
     height: Math.max(1, window.innerHeight),
@@ -1443,6 +1621,8 @@ export function captureDomSnapshot(
         h: toNorm(item.rect.height, viewport.height),
       },
     };
+    if (item.inputType) field.inputType = item.inputType;
+    if (item.autocomplete) field.autocomplete = item.autocomplete;
     if (item.section) field.section = item.section;
     if (item.group) field.group = item.group;
     if (typeof item.value === 'string' && item.value.length > 0) field.value = item.value;
@@ -1498,6 +1678,9 @@ export function captureDomSnapshot(
     ...(hasPasswordOnlyForm ? { hasPasswordOnlyForm: true } : {}),
     ...(pageText ? { pageText } : {}),
   };
+  } finally {
+    activeSnapshotHostEl = prevHostEl;
+  }
 }
 
 function serializeVisibleTable(

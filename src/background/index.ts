@@ -23,6 +23,17 @@ import type {
   DomSnapshot,
 } from '~/shared/autofill';
 import {
+  clearTabFilledValues,
+  detectPersonScope,
+  loadTabFilledValues,
+  questionKeyForLabel,
+  recordTabFilledValues,
+  runOneTimeLegacyUpgrade,
+  slotCategoryForKey,
+  topLevelDomain,
+  type FilledValueRecord,
+} from '~/shared/memory';
+import {
   EMPTY_PENDING,
   isInjectable,
   isValidAutofillScope,
@@ -36,6 +47,7 @@ import {
   type AutofillResult,
   type CaptureReply,
   type ContentReadyReply,
+  type FilledValuesReply,
   type PageContextReply,
   type PageStatusReply,
   type PanelReadyReply,
@@ -46,19 +58,18 @@ import {
   type TabContextReply,
   type TabsListReply,
   type TabSummary,
+  type TopDomainReply,
   type TriggeredShortcutAction,
   type UiCommand,
   type UndoResult,
 } from '~/shared/protocol';
 import {
-  activeProfileText,
   coerceSettings,
   DEFAULT_OVERLAY_OPACITY,
   loadSettings,
   saveSettings,
   SETTINGS_KEY,
 } from '~/shared/settings';
-import { recordSitePlaybookLearning } from '~/shared/site-cache';
 import { evaluatePageSafety } from '~/shared/site-guard';
 import { clearTabSession, tabSessionStorageKey } from '~/shared/tab-session';
 import { BUILD_ID } from '~/shared/build-id';
@@ -335,10 +346,11 @@ interface TabFrameState {
   lastInjectedAt: number;
   /** merged snapshotId -> (globalIndex -> owning frame + local index). */
   snapshotRoutes: Map<string, Map<number, FrameFieldRoute>>;
-  /** recent DomSnapshots kept in memory so successful applies can teach the local site cache. */
+  /** recent DomSnapshots kept in memory so applied memory fills can classify field categories. */
   snapshots: Map<string, DomSnapshot>;
-  /** most recent suggestion plan sent to this tab (for learning after page-side Tab acceptance). */
+  /** most recent suggestion plan sent to this tab. */
   lastSuggestedPlan?: AutofillPlan;
+  lastSuggestedSource?: 'memory' | 'ai';
   /** raw per-frame snapshotId -> owning frameId (for remainingPlan after Tab accept). */
   frameSnapshotOwners: Map<string, number>;
   /** frames currently displaying suggestion overlays. */
@@ -378,29 +390,41 @@ function getTabFrameState(tabId: number): TabFrameState {
   return state;
 }
 
-async function learnAppliedToSiteCache(
+function recordAppliedValuesForSession(
+  tabId: number,
   state: TabFrameState,
   plan: AutofillPlan | undefined,
   result: AutofillResult,
-): Promise<void> {
-  if (!plan || result.appliedCount <= 0 || result.verification?.validationErrors?.length) return;
-  const snapshot = state.snapshots.get(plan.snapshotId);
-  if (!snapshot) return;
-  const settings = await loadSettings();
-  if (!settings.siteCacheEnabled) return;
+  source: 'memory' | 'ai' | undefined,
+): void {
+  if (!plan || result.appliedCount <= 0 || !source) return;
   const appliedSet = new Set(
     result.outcomes
       .filter((o) => o.status === 'applied' || o.status === 'applied-cdp')
       .map((o) => o.index),
   );
-  const appliedActions = plan.actions.filter((a) => appliedSet.has(a.index));
+  const appliedActions = plan.actions.filter((a) => a.op === 'fill' && appliedSet.has(a.index));
   if (!appliedActions.length) return;
-  await recordSitePlaybookLearning(
-    snapshot,
-    appliedActions,
-    activeProfileText(settings),
-    'default',
-  );
+  if (source === 'ai') {
+    const aiVals = appliedActions
+      .map((a) => (a.value ?? '').trim())
+      .filter(Boolean);
+    if (aiVals.length > 0) void recordTabFilledValues(tabId, { ai: aiVals });
+    return;
+  }
+  const snapshot = state.snapshots.get(plan.snapshotId);
+  const fieldsByIndex = new Map((snapshot?.fields ?? []).map((f) => [f.index, f]));
+  const memoryRecs: FilledValueRecord[] = [];
+  for (const action of appliedActions) {
+    const val = (action.value ?? '').trim();
+    if (!val) continue;
+    const field = fieldsByIndex.get(action.index);
+    const label = field?.label ?? action.label ?? '';
+    const scope = detectPersonScope(label, field?.section, field?.group);
+    const qKey = questionKeyForLabel(label, scope) ?? `${scope}:other`;
+    memoryRecs.push({ value: val, category: slotCategoryForKey(qKey, val) });
+  }
+  if (memoryRecs.length > 0) void recordTabFilledValues(tabId, { memory: memoryRecs });
 }
 
 function recordTabFrameIds(tabId: number, ids: number[]): void {
@@ -625,6 +649,7 @@ async function routeSetSuggestions(
 ): Promise<AckReply> {
   const state = getTabFrameState(tabId);
   state.lastSuggestedPlan = message.plan;
+  state.lastSuggestedSource = message.source;
   const routes = state.snapshotRoutes.get(message.plan.snapshotId);
   const ownerFrame = state.frameSnapshotOwners.get(message.plan.snapshotId);
 
@@ -654,6 +679,7 @@ async function routeSetSuggestions(
         plan: framePlan,
         style: message.style,
         focusFirst: shouldFocus,
+        ...(message.source ? { source: message.source } : {}),
       });
     }),
   );
@@ -719,7 +745,7 @@ async function routeApplyAutofill(
         else break;
       }
     }
-    void learnAppliedToSiteCache(state, message.plan, reply);
+    recordAppliedValuesForSession(tabId, state, message.plan, reply, message.source);
     return reply;
   }
 
@@ -820,7 +846,7 @@ async function routeApplyAutofill(
     outcomes,
     ...(verification ? { verification } : {}),
   };
-  void learnAppliedToSiteCache(state, message.plan, finalResult);
+  recordAppliedValuesForSession(tabId, state, message.plan, finalResult, message.source);
   return finalResult;
 }
 
@@ -1173,9 +1199,11 @@ async function ensureChromeAiDefaultOnce(): Promise<void> {
 }
 
 void ensureChromeAiDefaultOnce();
+void runOneTimeLegacyUpgrade();
 
 chrome.runtime.onInstalled.addListener(() => {
   void ensureChromeAiDefaultOnce();
+  void runOneTimeLegacyUpgrade();
   const menuTitle = (key: string, fallback: string): string =>
     chrome.i18n?.getMessage?.(key) || fallback;
   chrome.contextMenus.removeAll(() => {
@@ -1614,11 +1642,62 @@ chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse)
             void tellFrame(tabId, 0, { type: 'set-remote-suggestions', active: false });
           }
         }
-        if (state.lastSuggestedPlan) {
-          void learnAppliedToSiteCache(state, state.lastSuggestedPlan, message.result);
+        const effectiveSource = message.source ?? state.lastSuggestedSource;
+        if (message.appliedFills?.length && effectiveSource) {
+          if (effectiveSource === 'ai') {
+            void recordTabFilledValues(tabId, {
+              ai: message.appliedFills.map((f) => f.value).filter(Boolean),
+            });
+          } else {
+            const memoryRecs: FilledValueRecord[] = message.appliedFills.map((f) => {
+              const scope = detectPersonScope(f.label);
+              const qKey = questionKeyForLabel(f.label, scope) ?? `${scope}:other`;
+              return { value: f.value, category: slotCategoryForKey(qKey, f.value) };
+            });
+            void recordTabFilledValues(tabId, { memory: memoryRecs });
+          }
+        } else if (state.lastSuggestedPlan) {
+          recordAppliedValuesForSession(
+            tabId,
+            state,
+            state.lastSuggestedPlan,
+            message.result,
+            effectiveSource,
+          );
         }
       }
       return false;
+    }
+
+    case 'get-top-domain': {
+      const domain = topLevelDomain(sender.tab?.url);
+      sendResponse({ ok: true, domain } satisfies TopDomainReply);
+      return false;
+    }
+
+    case 'record-filled-values': {
+      const tabId = sender.tab?.id;
+      if (tabId !== undefined) {
+        void recordTabFilledValues(tabId, {
+          ...(message.memory ? { memory: message.memory } : {}),
+          ...(message.ai ? { ai: message.ai } : {}),
+        }).then(() => sendResponse({ ok: true } satisfies AckReply));
+        return true;
+      }
+      sendResponse({ ok: false, error: 'no tab id' } satisfies AckReply);
+      return false;
+    }
+
+    case 'get-filled-values': {
+      void (async () => {
+        const current = await resolveTargetTab(sender);
+        const filled =
+          current?.id !== undefined
+            ? await loadTabFilledValues(current.id)
+            : { memory: [], ai: [] };
+        sendResponse({ ok: true, filled } satisfies FilledValuesReply);
+      })();
+      return true;
     }
 
     case 'list-tabs': {
@@ -1918,6 +1997,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
       state.suggestionCdpEnabled = false;
       state.cdpActiveApplyFrames.clear();
     }
+    void clearTabFilledValues(tabId);
     return;
   }
   if (info.status !== 'complete') return;
@@ -1940,4 +2020,5 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void clearPanelAuthForTab(tabId);
   void setOpenForTab(tabId, false);
   void clearTabSession(tabId);
+  void clearTabFilledValues(tabId);
 });

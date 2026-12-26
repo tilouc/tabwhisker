@@ -14,6 +14,7 @@ import type {
   UndoResult,
 } from './autofill';
 import type { GuidanceMark } from './guidance';
+import type { FilledValueRecord, TabFilledValues } from './memory';
 import type { Geometry } from './settings';
 import type { PageGuardDecision } from './site-guard';
 import type { Request } from './types';
@@ -178,7 +179,13 @@ export type RuntimeMessage =
   | { type: 'register-panel-mount'; nonce: string }
   | { type: 'window-state'; open: boolean }
   | { type: 'cdp-trusted-input'; request: CdpInputRequest }
-  | { type: 'autofill-applied'; result: AutofillResult; remainingPlan: AutofillPlan | null }
+  | {
+      type: 'autofill-applied';
+      result: AutofillResult;
+      remainingPlan: AutofillPlan | null;
+      source?: 'memory' | 'ai';
+      appliedFills?: { label: string; value: string }[];
+    }
   | { type: 'suggestions-dismissed' }
   | { type: 'guidance-state'; count: number }
   | {
@@ -190,13 +197,16 @@ export type RuntimeMessage =
   | { type: 'shortcut-triggered'; action: TriggeredShortcutAction }
   | { type: 'remote-suggestion-key'; action: 'accept' | 'dismiss' }
   | { type: 'frame-alive' }
+  | { type: 'get-top-domain' }
+  | { type: 'record-filled-values'; memory?: FilledValueRecord[]; ai?: string[] }
+  | { type: 'get-filled-values' }
   // ui -> service worker
   | { type: 'panel-ready'; mountNonce?: string }
   | { type: 'page-status' }
   | { type: 'capture-tab'; includeSnapshot?: boolean; snapshotScope?: AutofillScope }
   | { type: 'close-window' }
   | { type: 'open-chrome-shortcuts' }
-  | { type: 'set-suggestions'; plan: AutofillPlan; style: SuggestionStyle; focusFirst?: boolean }
+  | { type: 'set-suggestions'; plan: AutofillPlan; style: SuggestionStyle; focusFirst?: boolean; source?: 'memory' | 'ai' }
   | { type: 'update-suggestion-style'; style: SuggestionStyle }
   | { type: 'clear-suggestions' }
   | { type: 'set-guidance'; marks: GuidanceMark[]; accent: string }
@@ -207,7 +217,7 @@ export type RuntimeMessage =
   | { type: 'replace-active-field'; value: string }
   | { type: 'list-tabs' }
   | { type: 'read-tab-context'; tabId?: number }
-  | { type: 'apply-autofill'; plan: AutofillPlan; useCdpFallback?: boolean }
+  | { type: 'apply-autofill'; plan: AutofillPlan; useCdpFallback?: boolean; source?: 'memory' | 'ai' }
   | { type: 'undo-autofill'; applyId?: string }
   // service worker -> content script
   | { type: 'show-window' }
@@ -256,6 +266,8 @@ export type TabContextReply = { ok: true; tab: TabContext } | { ok: false; error
 export type PageContextReply =
   | { ok: true; text: string; title: string; url: string }
   | { ok: false; error: string };
+export type TopDomainReply = { ok: true; domain: string | null } | { ok: false; error: string };
+export type FilledValuesReply = { ok: true; filled: TabFilledValues } | { ok: false; error: string };
 export type AckReply = { ok: boolean; error?: string };
 export type { AutofillResult, UndoResult };
 
@@ -266,9 +278,12 @@ export interface LastAutofillContext {
   scope: AutofillScope;
   mode: 'auto' | 'suggest';
   status: string;
-  tone: 'good' | 'bad';
+  tone: 'good' | 'bad' | 'info';
   summary: string;
   plan: AutofillPlan | null;
+  readyCount?: number;
+  unknownCount?: number;
+  unknownFieldIndices?: number[];
   at: number;
 }
 

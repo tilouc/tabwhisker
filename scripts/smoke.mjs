@@ -88,6 +88,70 @@ const QUESTION_PAGE = `<!doctype html>
 </script>
 </body></html>`;
 
+const APPLY_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>internship apply</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 32px 48px; background: #fbfbfd; color: #18181b; }
+  form { max-width: 440px; display: flex; flex-direction: column; gap: 12px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 500; }
+  input, textarea { font: inherit; padding: 7px 10px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; color: #18181b; }
+  .trap-cover { position: fixed; left: 520px; top: 40px; width: 320px; height: 60px; background: rgba(255,255,255,0.98); z-index: 50; }
+  .below-fold { margin-top: 1300px; }
+</style></head>
+<body>
+  <h1>stage dev web</h1>
+  <form id="apply-form">
+    <label>full name *<input id="f-name" type="text" autocomplete="name" /></label>
+    <label>email address<input id="f-email" type="email" autocomplete="email" /></label>
+    <label>téléphone<input id="f-phone" type="tel" autocomplete="tel" /></label>
+    <label>ville<input id="f-city" type="text" /></label>
+    <label>why do you want to join us?<textarea id="f-why" rows="3"></textarea></label>
+  </form>
+  <!-- 4 tricky phone traps + 1 visible below-the-fold field -->
+  <div id="trap-zone">
+    <label style="display:none">phone<input id="trap-hidden" type="tel" /></label>
+    <label style="opacity:0">phone<input id="trap-transparent" type="tel" /></label>
+    <label style="position:absolute;left:-9999px;top:10px">phone<input id="trap-offpage" type="tel" /></label>
+    <label style="position:fixed;left:530px;top:48px;width:280px">phone<input id="trap-covered" type="tel" /></label>
+    <div id="tabwhisker-host" class="trap-cover">fake overlay</div>
+  </div>
+  <div class="below-fold">
+    <label>city<input id="f-city-below" type="text" /></label>
+  </div>
+</body></html>`;
+
+const FR_APPLY_PAGE = `<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>candidature stage</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 32px 48px 32px 520px; background: #fbfbfd; color: #18181b; }
+  form { max-width: 440px; display: flex; flex-direction: column; gap: 10px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 500; }
+  input, textarea { font: inherit; padding: 7px 10px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; color: #18181b; }
+</style></head>
+<body>
+  <h1>candidature</h1>
+  <form id="fr-form">
+    <label>prénom *<input id="fr-first" type="text" /></label>
+    <label>nom *<input id="fr-last" type="text" /></label>
+    <label>email<input id="fr-email" type="email" /></label>
+    <label>téléphone<input id="fr-phone" type="tel" /></label>
+    <label>ville<input id="fr-city" type="text" /></label>
+    <label>téléphone du garant<input id="fr-guarantor-phone" type="tel" /></label>
+    <label>pourquoi voulez-vous nous rejoindre ?<textarea id="fr-why" rows="3"></textarea></label>
+  </form>
+</body></html>`;
+
+const IFRAME_FORM_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>external ats form</title>
+<style>body { font: 14px system-ui, sans-serif; margin: 12px; } label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; } input { padding: 6px 8px; border: 1px solid #d4d4d8; border-radius: 6px; }</style>
+</head><body>
+  <form>
+    <label>name<input id="if-name" type="text" /></label>
+    <label>email<input id="if-email" type="email" /></label>
+    <label>phone<input id="if-phone" type="tel" /></label>
+  </form>
+</body></html>`;
+
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -104,6 +168,21 @@ const server = createServer((request, response) => {
   if (url.pathname === '/' || url.pathname === '/quiz') {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     response.end(QUESTION_PAGE);
+    return;
+  }
+  if (url.pathname === '/apply') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(APPLY_PAGE);
+    return;
+  }
+  if (url.pathname === '/fr-apply') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(FR_APPLY_PAGE);
+    return;
+  }
+  if (url.pathname === '/iframe-host') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html><body style="padding:20px;font-family:system-ui"><h1>job board</h1><iframe id="ext-form" src="${iframeOrigin}/iframe-form" style="width:420px;height:260px;border:1px solid #ccc"></iframe></body></html>`);
     return;
   }
   if (url.pathname === '/favicon.ico') {
@@ -125,10 +204,33 @@ const server = createServer((request, response) => {
   createReadStream(file).pipe(response);
 });
 
+const iframeServer = createServer((request, response) => {
+  const url = new URL(request.url ?? '/', 'http://localhost');
+  if (url.pathname === '/iframe-form') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(IFRAME_FORM_PAGE);
+    return;
+  }
+  const file = join(dist, url.pathname);
+  if (file.startsWith(dist)) {
+    try {
+      statSync(file);
+      response.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
+      createReadStream(file).pipe(response);
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  response.writeHead(404).end();
+});
+await new Promise((done) => iframeServer.listen(0, '127.0.0.1', done));
+const iframeOrigin = `http://127.0.0.1:${iframeServer.address().port}`;
+
 await new Promise((done) => server.listen(0, '127.0.0.1', done));
 const port = server.address().port;
 const origin = `http://127.0.0.1:${port}`;
-say(`serving the build at ${origin}`);
+say(`serving the build at ${origin} (cross-origin iframe at ${iframeOrigin})`);
 
 const browser = await puppeteer.launch({
   executablePath: CHROME,
@@ -207,25 +309,34 @@ try {
     JSON.stringify(brand),
   );
 
-  // first open with default chrome-ai unavailable and no key: neutral note, zero red
+  // first open with empty memory shows mini-form for everyone + quiet optional add-key when no AI is ready
   const firstOpenCheck = await frame.evaluate(() => {
     const badNodes = document.querySelectorAll('[data-tone="bad"], [role="alert"]').length;
     const bodyText = document.body.textContent ?? '';
-    const note = document.querySelector('[data-setup-note] [data-tone="info"], [data-chrome-ai-note] [data-tone="info"]');
+    const welcome = document.querySelector('[data-memory-welcome]');
     const addKeyBtn = document.querySelector('[data-action="add-key"]');
+    const settingsBtn = document.querySelector('[data-tab="settings"]');
+    const hasSettingsDot = Boolean(settingsBtn?.querySelector('span'));
+    const hasApiRequiredText = (settingsBtn?.textContent ?? '').toLowerCase().includes('api key required');
     return {
       badNodes,
       hasChromeUrl: bodyText.includes('chrome://'),
-      hasNeutralNote: Boolean(note),
+      hasWelcome: Boolean(welcome),
+      hasTitle: bodyText.includes('never type the same thing twice'),
       hasAddKeyButton: Boolean(addKeyBtn),
+      hasSettingsDot,
+      hasApiRequiredText,
     };
   });
   check(
-    'first open with no model and no key shows neutral note with no red and no chrome:// text',
+    'first open with empty memory shows welcome mini-form with no red, no settings dot, and no chrome:// text',
     firstOpenCheck.badNodes === 0 &&
       !firstOpenCheck.hasChromeUrl &&
-      firstOpenCheck.hasNeutralNote &&
-      firstOpenCheck.hasAddKeyButton,
+      firstOpenCheck.hasWelcome &&
+      firstOpenCheck.hasTitle &&
+      firstOpenCheck.hasAddKeyButton &&
+      !firstOpenCheck.hasSettingsDot &&
+      !firstOpenCheck.hasApiRequiredText,
     JSON.stringify(firstOpenCheck),
   );
 
@@ -428,7 +539,7 @@ try {
     if (!root) return null;
     const shortcuts = root.querySelector('[data-shortcuts-section]');
     const blocked = root.querySelector('[data-blocked-sites-section]');
-    const profileBox = root.querySelector('[data-profile-content]');
+    const profileBox = root.querySelector('[data-ai-notes]');
     const profileVisible = Boolean(
       profileBox && profileBox.offsetParent !== null && !profileBox.closest('details'),
     );
@@ -468,16 +579,17 @@ try {
         tabToggle: Boolean(root.querySelector('[data-autofill-tab]')),
         statusAlerts: Boolean(root.querySelector('[data-autofill-alerts]')),
         profileSelect: Boolean(root.querySelector('[data-profile-select]')),
+        siteCacheToggle: Boolean(root.querySelector('[data-site-cache-toggle]')),
       },
     };
   });
   check(
-    'settings page has at most 15 buttons/inputs/selects outside shortcuts (6 colors as 1)',
-    Boolean(settingsAudit && settingsAudit.count <= 15),
+    'settings page has compact controls and memory manager outside shortcuts',
+    Boolean(settingsAudit && settingsAudit.count <= 20),
     JSON.stringify(settingsAudit),
   );
   check(
-    'single profile is open, blocked sites & shortcuts start closed',
+    'ai notes box is open, blocked sites & shortcuts start closed',
     Boolean(
       settingsAudit?.profileVisible &&
         settingsAudit?.blockedDetailsClosed &&
@@ -788,6 +900,17 @@ try {
   const accentTransparent = await countAccentInForm();
   check('0% opacity makes borders completely transparent', accentTransparent === 0, `${accentTransparent} accent px`);
 
+  // Synthetic untrusted Tab / Esc from page script must NEVER trigger fill or dismiss
+  await page.evaluate(() => {
+    const fakeTab = new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true });
+    window.dispatchEvent(fakeTab);
+    const fakeEsc = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true });
+    window.dispatchEvent(fakeEsc);
+  });
+  await pause(150);
+  const afterSyntheticKeys = await page.evaluate(() => document.getElementById('answer-working').value);
+  check('synthetic isTrusted=false Tab/Esc events do not fill the field', afterSyntheticKeys === '', JSON.stringify(afterSyntheticKeys));
+
   await page.focus('#answer-working');
   await page.keyboard.press('Tab');
   await pause(250);
@@ -1028,6 +1151,220 @@ try {
   await testViewportSize(280, 240, '18-min-size-280x240');
   await testViewportSize(520, 700, '19-large-size-520x700');
 
+  // ------------------------------------------------ stage 1: memory & traps
+  say('\nstage 1: memory, 4 ready · 1 unknown, 4 phone traps & cross-origin iframe');
+  await page.goto(`${origin}/apply`, { waitUntil: 'load' });
+  await page.evaluate(() => {
+    localStorage.setItem('local:site-cache', JSON.stringify({ stale: { siteKey: 'stale', rules: {} } }));
+    localStorage.setItem('local:geometry', JSON.stringify({ x: 24, y: 24, width: 460, height: 620, opacity: 1 }));
+    localStorage.removeItem('local:memory');
+  });
+  await page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(350);
+  await page.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+  await pause(900);
+  const applyFrame = page.frames().find((candidate) => candidate.url().startsWith(panelUrl));
+  check('mini-form appears on empty memory before filling basics', Boolean(await applyFrame.$('[data-memory-welcome]')));
+
+  // Fill mini-form with 5 basics (first name, last name, email, phone, city) -> summary appears, old site-cache erased
+  await applyFrame.evaluate(() => {
+    const setVal = (sel, val) => {
+      const el = document.querySelector(sel);
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      setter.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    setVal('[data-basics-first-name]', 'Louis');
+    setVal('[data-basics-last-name]', 'Camara');
+    setVal('[data-basics-email]', 'louis.camara@ecole.fr');
+    setVal('[data-basics-phone]', '06 12 34 56 78');
+    setVal('[data-basics-city]', 'lille');
+  });
+  await pause(150);
+  await applyFrame.$eval('[data-action="save-basics"]', (btn) => btn.click());
+  await pause(350);
+  const afterBasics = await applyFrame.evaluate(() => ({
+    hasSummary: Boolean(document.querySelector('[data-memory-summary]')),
+    summaryText: document.querySelector('[data-memory-summary]')?.textContent?.trim() ?? '',
+  }));
+  const staleCacheLeft = await page.evaluate(() => localStorage.getItem('local:site-cache'));
+  check(
+    'saving 4 basics switches to summary and erases old site-cache',
+    afterBasics.hasSummary && afterBasics.summaryText.includes('memory ready ·') && staleCacheLeft === null,
+    JSON.stringify({ ...afterBasics, staleCacheLeft }),
+  );
+
+  // Click Fill while floating window sits DIRECTLY on top of the form!
+  await applyFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
+  await pause(500);
+  const fillResult = await applyFrame.evaluate(() => ({
+    status: document.querySelector('[data-autofill-status]')?.textContent?.trim() ?? '',
+    applyBtn: document.querySelector('[data-action="apply-autofill"]')?.textContent?.trim() ?? '',
+    fillRestBtn: Boolean(document.querySelector('[data-action="fill-rest-with-ai"]')),
+  }));
+  const trapCheck = await page.evaluate(() => {
+    const fakeHostStillThere = [...document.querySelectorAll('#tabwhisker-host')].some((el) =>
+      el.classList.contains('trap-cover'),
+    );
+    return {
+      fakeHostStillThere,
+      hidden: document.getElementById('trap-hidden').value,
+      transparent: document.getElementById('trap-transparent').value,
+      offpage: document.getElementById('trap-offpage').value,
+      covered: document.getElementById('trap-covered').value,
+      why: document.getElementById('f-why').value,
+    };
+  });
+  say(`  screenshot (stage 1 memory ready over form): ${await shot('20-stage1-memory-ready-dark')}`);
+  check(
+    'fill finds 4 fields under our floating window + 1 below fold (5 ready · 1 unknown), keeps fake #tabwhisker-host intact, leaves 4 traps & motivation empty',
+    fillResult.status === '5 ready · 1 unknown' &&
+      !fillResult.fillRestBtn &&
+      trapCheck.fakeHostStillThere &&
+      trapCheck.hidden === '' &&
+      trapCheck.transparent === '' &&
+      trapCheck.offpage === '' &&
+      trapCheck.covered === '' &&
+      trapCheck.why === '',
+    JSON.stringify({ fillResult, trapCheck }),
+  );
+
+  // Verify clicking Apply fills visible fields (including below the fold) and keeps all 4 traps empty!
+  await applyFrame.$eval('[data-action="apply-autofill"]', (btn) => btn.click());
+  await pause(500);
+  const afterApply = await page.evaluate(() => ({
+    name: document.getElementById('f-name').value,
+    email: document.getElementById('f-email').value,
+    phone: document.getElementById('f-phone').value,
+    city: document.getElementById('f-city').value,
+    cityBelow: document.getElementById('f-city-below').value,
+    why: document.getElementById('f-why').value,
+    hidden: document.getElementById('trap-hidden').value,
+    transparent: document.getElementById('trap-transparent').value,
+    offpage: document.getElementById('trap-offpage').value,
+    covered: document.getElementById('trap-covered').value,
+  }));
+  check(
+    'applying fills real visible fields (including below fold) and keeps all 4 phone traps (incl. fake #tabwhisker-host) empty',
+    afterApply.name === 'Louis Camara' &&
+      afterApply.email === 'louis.camara@ecole.fr' &&
+      afterApply.phone === '06 12 34 56 78' &&
+      afterApply.city === 'lille' &&
+      afterApply.cityBelow === 'lille' &&
+      afterApply.why === '' &&
+      afterApply.hidden === '' &&
+      afterApply.transparent === '' &&
+      afterApply.offpage === '' &&
+      afterApply.covered === '',
+    JSON.stringify(afterApply),
+  );
+
+  // Light mode screenshot of Stage 1 memory summary
+  await applyFrame.$eval('[data-theme-toggle]', (node) => node.click());
+  await pause(300);
+  say(`  screenshot (stage 1 memory applied light): ${await shot('21-stage1-memory-applied-light')}`);
+
+  // Real French application form: prénom *, nom *, email, téléphone, ville, téléphone du garant, motivation
+  // Also test with an AI key configured so we verify `fill the rest with ai` stays visible AFTER clicking `fill 5`!
+  await page.goto(`${origin}/fr-apply`, { waitUntil: 'load' });
+  await page.evaluate(() => {
+    localStorage.setItem('local:settings', JSON.stringify({ provider: 'openai', autofillMode: 'suggest' }));
+    localStorage.setItem('local:keys', JSON.stringify({ openai: 'sk-test-12345678901234567890' }));
+  });
+  await page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(350);
+  await page.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+  await pause(900);
+  const frFrame = page.frames().find((candidate) => candidate.url().startsWith(panelUrl));
+  await frFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
+  await pause(500);
+  const frBeforeApply = await frFrame.evaluate(() => ({
+    status: document.querySelector('[data-autofill-status]')?.textContent?.trim() ?? '',
+    applyBtn: document.querySelector('[data-action="apply-autofill"]')?.textContent?.trim() ?? '',
+    hasFillRest: Boolean(document.querySelector('[data-action="fill-rest-with-ai"]')),
+  }));
+  await frFrame.$eval('[data-action="apply-autofill"]', (btn) => btn.click());
+  await pause(500);
+  const frAfterApply = await frFrame.evaluate(() => ({
+    hasFillRestAfter: Boolean(document.querySelector('[data-action="fill-rest-with-ai"]')),
+    statusAfter: document.querySelector('[data-autofill-status]')?.textContent?.trim() ?? '',
+  }));
+  const frValues = await page.evaluate(() => ({
+    first: document.getElementById('fr-first').value,
+    last: document.getElementById('fr-last').value,
+    email: document.getElementById('fr-email').value,
+    phone: document.getElementById('fr-phone').value,
+    city: document.getElementById('fr-city').value,
+    guarantorPhone: document.getElementById('fr-guarantor-phone').value,
+    why: document.getElementById('fr-why').value,
+  }));
+  check(
+    'real french form fills Louis / Camara / email / phone / city, leaves guarantor & motivation empty, and keeps fill-rest-with-ai visible after apply',
+    frBeforeApply.status === '5 ready · 2 unknown' &&
+      frBeforeApply.hasFillRest &&
+      frAfterApply.hasFillRestAfter &&
+      frValues.first === 'Louis' &&
+      frValues.last === 'Camara' &&
+      frValues.email === 'louis.camara@ecole.fr' &&
+      frValues.phone === '06 12 34 56 78' &&
+      frValues.city === 'lille' &&
+      frValues.guarantorPhone === '' &&
+      frValues.why === '',
+    JSON.stringify({ frBeforeApply, frAfterApply, frValues }),
+  );
+  // Restore clean no-key default after test
+  await page.evaluate(() => {
+    localStorage.removeItem('local:settings');
+    localStorage.removeItem('local:keys');
+  });
+
+  // Cross-origin iframe smoke test (captures & fills form inside iframe from another origin)
+  await page.goto(`${origin}/iframe-host`, { waitUntil: 'load' });
+  await pause(400);
+  const extFrame = page.frames().find((candidate) => candidate.url().startsWith(`${iframeOrigin}/iframe-form`));
+  check('cross-origin iframe loads from second origin', Boolean(extFrame));
+  if (extFrame) {
+    await extFrame.evaluate(shim);
+    await extFrame.addScriptTag({ url: `${iframeOrigin}/content.js` });
+    await pause(300);
+    const iframeResult = await extFrame.evaluate(async () => {
+      const snapReply = await window.__harnessDeliver({ type: 'snapshot-page', scope: 'page' });
+      const fields = snapReply?.ok ? snapReply.snapshot.fields : [];
+      const nameF = fields.find((f) => f.label.toLowerCase().includes('name'));
+      const emailF = fields.find((f) => f.label.toLowerCase().includes('email'));
+      const phoneF = fields.find((f) => f.label.toLowerCase().includes('phone'));
+      if (!nameF || !emailF || !phoneF) return { ok: false, count: fields.length };
+      const applyReply = await window.__harnessDeliver({
+        type: 'apply-autofill',
+        plan: {
+          snapshotId: snapReply.snapshot.snapshotId,
+          actions: [
+            { op: 'fill', index: nameF.index, value: 'lea martin', label: nameF.label },
+            { op: 'fill', index: emailF.index, value: 'lea.martin@ecole.fr', label: emailF.label },
+            { op: 'fill', index: phoneF.index, value: '06 12 34 56 78', label: phoneF.label },
+          ],
+        },
+        source: 'memory',
+      });
+      return {
+        ok: true,
+        appliedCount: applyReply?.appliedCount ?? 0,
+        name: document.getElementById('if-name').value,
+        email: document.getElementById('if-email').value,
+        phone: document.getElementById('if-phone').value,
+      };
+    });
+    check(
+      'cross-origin iframe snapshot and fill work on external form',
+      iframeResult.ok === true &&
+        iframeResult.appliedCount === 3 &&
+        iframeResult.name === 'lea martin' &&
+        iframeResult.email === 'lea.martin@ecole.fr' &&
+        iframeResult.phone === '06 12 34 56 78',
+      JSON.stringify(iframeResult),
+    );
+  }
+
   // ----------------------------------------------------------------- errors
   say('');
   if (problems.length) {
@@ -1040,6 +1377,7 @@ try {
 } finally {
   await browser.close();
   server.close();
+  iframeServer.close();
 }
 
 process.exit(failures === 0 ? 0 : 1);

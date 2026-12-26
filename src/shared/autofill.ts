@@ -50,6 +50,10 @@ export interface NormalizedRect {
 export interface SnapshotField {
   index: number;
   kind: FieldKind;
+  /** HTML input type when applicable (`text`, `email`, `tel`, `url`, etc.). */
+  inputType?: string;
+  /** HTML autocomplete attribute token(s) when present. */
+  autocomplete?: string;
   label: string;
   /** nearest semantic section heading (e.g. "Shipping Address" vs "Billing Address"). */
   section?: string;

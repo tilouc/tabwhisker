@@ -39,10 +39,8 @@ export interface Settings {
   accent: string;
   /** `suggest` shows borders + Tab/button accept; `auto` fills immediately; `off` disables DOM snapshots. */
   autofillMode: AutofillMode;
-  /** learn & replay non-sensitive form field mappings locally (0 ms / 0 token) with LLM self-healing. */
-  siteCacheEnabled: boolean;
-  /** single local user profile/memory used to fill forms. */
-  autofillProfile: string;
+  /** separate free-text notes sent ONLY when the user calls the AI; never populates memory rows automatically. */
+  aiNotes: string;
   /** opt-in chrome.debugger CDP fallback for inputs that reject synthetic DOM events (local CDP build). */
   trustedInputCdp: boolean;
   /** user-editable keyboard shortcuts for direct page actions and overlay controls. */
@@ -83,8 +81,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
   accent: DEFAULT_ACCENT,
   autofillMode: 'suggest',
-  siteCacheEnabled: true,
-  autofillProfile: '',
+  aiNotes: '',
   trustedInputCdp: false,
   shortcuts: { ...DEFAULT_SHORTCUTS },
   blockedDomains: [],
@@ -98,9 +95,9 @@ export const DEFAULT_KEYS: Keys = {
   'chrome-ai': '',
 };
 
-/** returns the single local user profile text. */
-export function activeProfileText(settings: Pick<Settings, 'autofillProfile'>): string {
-  return settings.autofillProfile ?? '';
+/** returns the separate notes sent only when the user calls the AI (never memory rows). */
+export function aiNotesText(settings: Pick<Settings, 'aiNotes'>): string {
+  return settings.aiNotes ?? '';
 }
 
 export const DEFAULT_GEOMETRY: Geometry = {
@@ -138,42 +135,10 @@ export function coerceSettings(raw: unknown): Settings {
     typeof input.customBaseUrl === 'string' ? input.customBaseUrl : undefined,
   );
 
-  const legacyProfile =
-    typeof input.autofillProfile === 'string'
-      ? input.autofillProfile.slice(0, MAX_PROFILE_CHARS)
-      : DEFAULT_SETTINGS.autofillProfile;
-
-  let mergedProfile = legacyProfile;
-  if (Array.isArray(rawInput.profiles)) {
-    const legacyProfiles: { id: string; content: string }[] = [];
-    for (const rawProfile of rawInput.profiles.slice(0, 12)) {
-      if (!rawProfile || typeof rawProfile !== 'object') continue;
-      const p = rawProfile as { id?: unknown; content?: unknown };
-      const id = typeof p.id === 'string' ? p.id.trim() : '';
-      const content = typeof p.content === 'string' ? p.content.trim() : '';
-      legacyProfiles.push({ id, content });
-    }
-    if (legacyProfiles.length > 0) {
-      const activeId =
-        typeof rawInput.activeProfileId === 'string' ? rawInput.activeProfileId.trim() : '';
-      const activeIdx = legacyProfiles.findIndex((p) => p.id && p.id === activeId);
-      const activeEntry = activeIdx >= 0 ? legacyProfiles[activeIdx]! : legacyProfiles[0]!;
-      const parts: string[] = [];
-      const seen = new Set<string>();
-      const pushUnique = (value: string) => {
-        const trimmed = value.trim();
-        if (!trimmed || seen.has(trimmed)) return;
-        seen.add(trimmed);
-        parts.push(trimmed);
-      };
-      pushUnique(activeEntry.content || legacyProfile);
-      for (let i = 0; i < legacyProfiles.length; i += 1) {
-        if (i === (activeIdx >= 0 ? activeIdx : 0)) continue;
-        pushUnique(legacyProfiles[i]!.content);
-      }
-      mergedProfile = parts.join('\n\n').slice(0, MAX_PROFILE_CHARS);
-    }
-  }
+  const aiNotes =
+    typeof rawInput.aiNotes === 'string'
+      ? rawInput.aiNotes.slice(0, MAX_PROFILE_CHARS)
+      : DEFAULT_SETTINGS.aiNotes;
 
   return {
     provider: isProviderId(input.provider) ? input.provider : DEFAULT_SETTINGS.provider,
@@ -195,8 +160,7 @@ export function coerceSettings(raw: unknown): Settings {
     autofillMode: isAutofillMode(input.autofillMode)
       ? input.autofillMode
       : DEFAULT_SETTINGS.autofillMode,
-    siteCacheEnabled: bool(input.siteCacheEnabled, DEFAULT_SETTINGS.siteCacheEnabled),
-    autofillProfile: mergedProfile,
+    aiNotes,
     trustedInputCdp: bool(input.trustedInputCdp, DEFAULT_SETTINGS.trustedInputCdp),
     shortcuts: coerceShortcuts(input.shortcuts),
     blockedDomains: sanitizeBlockedDomains(input.blockedDomains),

@@ -13,25 +13,34 @@ import { DEFAULT_OVERLAY_OPACITY, type Settings } from '~/shared/settings';
 
 export interface AutofillController {
   plan: AutofillPlan | null;
+  source: 'memory' | 'ai' | undefined;
+  unknownCount: number;
   busy: boolean;
   status: string | null;
   statusTone: 'info' | 'good' | 'bad';
   canUndo: boolean;
   presentPlan(
     nextPlan: AutofillPlan | null,
-    options?: { force?: boolean; focusFirst?: boolean },
+    options?: {
+      force?: boolean;
+      focusFirst?: boolean;
+      source?: 'memory' | 'ai';
+      status?: string | null;
+      statusTone?: 'info' | 'good' | 'bad';
+      unknownCount?: number;
+    },
   ): Promise<AutofillResult | null>;
-  /** incrementally previews suggestions while streaming (suggest mode only, never auto-executes). */
-  previewPlan(partialPlan: AutofillPlan | null, options?: { force?: boolean }): void;
+  previewPlan(
+    partialPlan: AutofillPlan | null,
+    options?: { force?: boolean; source?: 'memory' | 'ai' },
+  ): void;
+  showMessage(text: string, tone?: 'info' | 'good' | 'bad', unknownCount?: number): void;
   apply(overridePlan?: AutofillPlan): Promise<AutofillResult | null>;
   undo(): Promise<void>;
   dismiss(): void;
   reset(): void;
 }
 
-// solve and chat both stay mounted; track which controller currently owns the
-// page-level overlay so sibling tabs never steal page-side Tab events or send
-// redundant style updates.
 let nextControllerId = 0;
 let activeOwnerId: number | null = null;
 const ownerClearCallbacks = new Map<number, () => void>();
@@ -50,19 +59,24 @@ export function useAutofill(settings: Settings): AutofillController {
   }
 
   const [plan, setPlan] = useState<AutofillPlan | null>(null);
+  const [source, setSource] = useState<'memory' | 'ai' | undefined>(undefined);
+  const [unknownCount, setUnknownCount] = useState(0);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
   const [statusTone, setStatusTone] = useState<'info' | 'good' | 'bad'>('info');
   const [undoStack, setUndoStack] = useState<string[]>([]);
 
   const planRef = useRef<AutofillPlan | null>(null);
+  const sourceRef = useRef<'memory' | 'ai' | undefined>(undefined);
   const previewSignature = useRef<string>('');
 
   useEffect(() => {
     const id = controllerId.current;
     ownerClearCallbacks.set(id, () => {
       planRef.current = null;
+      sourceRef.current = undefined;
       setPlan(null);
+      setSource(undefined);
     });
     return () => {
       ownerClearCallbacks.delete(id);
@@ -87,7 +101,6 @@ export function useAutofill(settings: Settings): AutofillController {
     ],
   );
 
-  // keep active suggestion borders synchronized when the user tweaks opacity, accent, or Tab toggle.
   useEffect(() => {
     if (activeOwnerId !== controllerId.current || !planRef.current) return;
     chrome.runtime
@@ -98,7 +111,6 @@ export function useAutofill(settings: Settings): AutofillController {
       .catch(() => {});
   }, [buildStyle]);
 
-  // listen for page-side Tab acceptance or Esc dismissal coming from the content script.
   useEffect(() => {
     const id = controllerId.current;
     const onMessage = (message: RuntimeMessage): undefined => {
@@ -121,7 +133,9 @@ export function useAutofill(settings: Settings): AutofillController {
         setStatusTone(message.result.appliedCount > 0 && !hasValidationErr ? 'good' : 'bad');
       } else if (message.type === 'suggestions-dismissed') {
         planRef.current = null;
+        sourceRef.current = undefined;
         setPlan(null);
+        setSource(undefined);
       }
       return undefined;
     };
@@ -141,6 +155,7 @@ export function useAutofill(settings: Settings): AutofillController {
           type: 'apply-autofill',
           plan: target,
           useCdpFallback: settings.trustedInputCdp,
+          ...(sourceRef.current ? { source: sourceRef.current } : {}),
         } satisfies RuntimeMessage)) as AutofillResult | undefined;
 
         if (!result) {
@@ -150,7 +165,9 @@ export function useAutofill(settings: Settings): AutofillController {
         }
 
         planRef.current = null;
+        sourceRef.current = undefined;
         setPlan(null);
+        setSource(undefined);
         if (result.applyId) {
           const appliedId = result.applyId;
           setUndoStack((current) => [...current.slice(-4), appliedId]);
@@ -171,7 +188,10 @@ export function useAutofill(settings: Settings): AutofillController {
   );
 
   const previewPlan = useCallback(
-    (partialPlan: AutofillPlan | null, options?: { force?: boolean }): void => {
+    (
+      partialPlan: AutofillPlan | null,
+      options?: { force?: boolean; source?: 'memory' | 'ai' },
+    ): void => {
       if (!partialPlan || !partialPlan.actions.length) return;
       if (settings.autofillMode === 'auto') return;
       if (settings.autofillMode === 'off' && !options?.force) return;
@@ -184,32 +204,64 @@ export function useAutofill(settings: Settings): AutofillController {
 
       claimOwnership(controllerId.current);
       planRef.current = partialPlan;
+      sourceRef.current = options?.source;
       setPlan(partialPlan);
+      setSource(options?.source);
       chrome.runtime
         .sendMessage({
           type: 'set-suggestions',
           plan: partialPlan,
           style: buildStyle(),
           focusFirst: false,
+          ...(options?.source ? { source: options.source } : {}),
         } satisfies RuntimeMessage)
         .catch(() => {});
     },
     [buildStyle, settings.autofillMode],
   );
 
+  const showMessage = useCallback(
+    (text: string, tone: 'info' | 'good' | 'bad' = 'info', nextUnknown = 0): void => {
+      planRef.current = null;
+      sourceRef.current = undefined;
+      setPlan(null);
+      setSource(undefined);
+      setUnknownCount(nextUnknown);
+      setStatus(text);
+      setStatusTone(tone);
+      if (activeOwnerId === controllerId.current) {
+        chrome.runtime
+          .sendMessage({ type: 'clear-suggestions' } satisfies RuntimeMessage)
+          .catch(() => {});
+      }
+    },
+    [],
+  );
+
   const presentPlan = useCallback(
     async (
       nextPlan: AutofillPlan | null,
-      options?: { force?: boolean; focusFirst?: boolean },
+      options?: {
+        force?: boolean;
+        focusFirst?: boolean;
+        source?: 'memory' | 'ai';
+        status?: string | null;
+        statusTone?: 'info' | 'good' | 'bad';
+        unknownCount?: number;
+      },
     ): Promise<AutofillResult | null> => {
-      setStatus(null);
+      setStatus(options?.status ?? null);
+      setStatusTone(options?.statusTone ?? 'info');
+      setUnknownCount(options?.unknownCount ?? 0);
       setUndoStack([]);
       previewSignature.current = '';
 
       const suppressed = settings.autofillMode === 'off' && !options?.force;
       if (!nextPlan || !nextPlan.actions.length || suppressed) {
         planRef.current = null;
+        sourceRef.current = undefined;
         setPlan(null);
+        setSource(undefined);
         if (activeOwnerId === controllerId.current) {
           chrome.runtime
             .sendMessage({ type: 'clear-suggestions' } satisfies RuntimeMessage)
@@ -219,8 +271,10 @@ export function useAutofill(settings: Settings): AutofillController {
       }
 
       claimOwnership(controllerId.current);
+      sourceRef.current = options?.source;
+      setSource(options?.source);
 
-      if (settings.autofillMode === 'auto') {
+      if (settings.autofillMode === 'auto' && options?.source !== 'memory') {
         planRef.current = nextPlan;
         setPlan(nextPlan);
         return apply(nextPlan);
@@ -234,6 +288,7 @@ export function useAutofill(settings: Settings): AutofillController {
           plan: nextPlan,
           style: buildStyle(),
           focusFirst: options?.focusFirst === true,
+          ...(options?.source ? { source: options.source } : {}),
         } satisfies RuntimeMessage)
         .catch(() => {});
       return null;
@@ -268,7 +323,10 @@ export function useAutofill(settings: Settings): AutofillController {
 
   const dismiss = useCallback(() => {
     planRef.current = null;
+    sourceRef.current = undefined;
     setPlan(null);
+    setSource(undefined);
+    setUnknownCount(0);
     if (activeOwnerId === controllerId.current) {
       chrome.runtime
         .sendMessage({ type: 'clear-suggestions' } satisfies RuntimeMessage)
@@ -278,8 +336,11 @@ export function useAutofill(settings: Settings): AutofillController {
 
   const reset = useCallback(() => {
     planRef.current = null;
+    sourceRef.current = undefined;
     previewSignature.current = '';
     setPlan(null);
+    setSource(undefined);
+    setUnknownCount(0);
     setStatus(null);
     setUndoStack([]);
     if (activeOwnerId === controllerId.current) {
@@ -291,12 +352,15 @@ export function useAutofill(settings: Settings): AutofillController {
 
   return {
     plan,
+    source,
+    unknownCount,
     busy,
     status,
     statusTone,
     canUndo: undoStack.length > 0,
     presentPlan,
     previewPlan,
+    showMessage,
     apply,
     undo,
     dismiss,

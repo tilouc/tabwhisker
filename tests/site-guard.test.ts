@@ -8,7 +8,7 @@ import {
   KEYS_KEY,
   SETTINGS_KEY,
 } from '~/shared/settings';
-import { learnPlaybookActions, coerceSiteCache } from '~/shared/site-cache';
+import { emptyMemoryStore, matchFieldFromMemory, upsertMemoryAnswer } from '~/shared/memory';
 import {
   canonicalizeHost,
   classifyPageCategory,
@@ -137,57 +137,56 @@ describe('evaluatePageSafety (site-level security guard)', () => {
   });
 });
 
-describe('site-cache categorization & safety enforcement', () => {
-  it('tags learned form playbooks with category and refuses to cache quizzes or blocked sites', () => {
-    const formSnap: DomSnapshot = {
-      snapshotId: 's1',
+describe('memory safety enforcement on quizzes, emails, and blocked sites', () => {
+  it('allows matching on forms and refuses on quizzes, emails, and blocked banking pages', () => {
+    const store = upsertMemoryAnswer(emptyMemoryStore(), {
+      label: 'Email',
+      value: 'camille@example.com',
+      personScope: 'self',
+    });
+
+    const formDecision = evaluatePageSafety({
       url: 'https://jobs.greenhouse.io/company/apply',
       title: 'Apply Form',
-      viewport: { width: 1280, height: 800 },
-      truncated: false,
-      fields: [{ index: 1, kind: 'text', label: 'Email', rect: { x: 0, y: 0, w: 100, h: 30 } }],
-    };
-    const book = learnPlaybookActions(
-      undefined,
-      formSnap,
-      [{ op: 'fill', index: 1, value: 'camille@example.com' }],
-      'Email: camille@example.com',
-      'default',
-    );
-    expect(book?.category).toBe('forms');
-
-    const coerced = coerceSiteCache({
-      'https://jobs.greenhouse.io/company/apply': {
-        siteKey: 'https://jobs.greenhouse.io/company/apply',
-        rules: {},
-        updatedAt: 1,
-        hits: 1,
-      },
+      fields: [{ kind: 'text', label: 'Email' }],
     });
-    expect(coerced['https://jobs.greenhouse.io/company/apply']?.category).toBe('forms');
+    expect(formDecision.category).toBe('forms');
+    expect(formDecision.allowSiteCache).toBe(true);
+    expect(
+      matchFieldFromMemory(
+        { kind: 'text', inputType: 'email', label: 'Email' },
+        store,
+        { topLevelDomain: 'greenhouse.io', allowMemory: formDecision.allowSiteCache },
+      )?.value,
+    ).toBe('camille@example.com');
 
-    const quizSnap: DomSnapshot = {
-      snapshotId: 's2',
+    const quizDecision = evaluatePageSafety({
       url: 'https://task.sulitest.org/exam/1',
       title: 'TASK Quiz',
-      viewport: { width: 1280, height: 800 },
-      truncated: false,
-      fields: [{ index: 1, kind: 'radio', label: 'Option A', rect: { x: 0, y: 0, w: 100, h: 30 } }],
-    };
+      fields: [{ kind: 'radio', label: 'Option A' }],
+    });
+    expect(quizDecision.allowSiteCache).toBe(false);
     expect(
-      learnPlaybookActions(undefined, quizSnap, [{ op: 'check', index: 1 }], '', 'default'),
+      matchFieldFromMemory(
+        { kind: 'text', inputType: 'email', label: 'Email' },
+        store,
+        { topLevelDomain: 'sulitest.org', allowMemory: quizDecision.allowSiteCache },
+      ),
     ).toBeNull();
 
-    const bankSnap: DomSnapshot = {
-      snapshotId: 's3',
+    const bankDecision = evaluatePageSafety({
       url: 'https://mabanque.bnpparibas/virement',
       title: 'Virement',
-      viewport: { width: 1280, height: 800 },
-      truncated: false,
-      fields: [{ index: 1, kind: 'text', label: 'Beneficiary', rect: { x: 0, y: 0, w: 100, h: 30 } }],
-    };
+      fields: [{ kind: 'text', label: 'Email' }],
+    });
+    expect(bankDecision.allowSiteCache).toBe(false);
+    expect(bankDecision.allowAutofill).toBe(false);
     expect(
-      learnPlaybookActions(undefined, bankSnap, [{ op: 'fill', index: 1, value: 'Alice' }], '', 'default'),
+      matchFieldFromMemory(
+        { kind: 'text', inputType: 'email', label: 'Email' },
+        store,
+        { topLevelDomain: 'mabanque.bnpparibas', allowMemory: bankDecision.allowSiteCache },
+      ),
     ).toBeNull();
   });
 });

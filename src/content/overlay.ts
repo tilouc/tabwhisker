@@ -30,7 +30,7 @@ export interface AutofillOverlayController {
   setSuggestions(
     plan: AutofillPlan,
     style: SuggestionStyle,
-    options?: { focusFirst?: boolean },
+    options?: { focusFirst?: boolean; source?: 'memory' | 'ai' },
   ): void;
   updateStyle(style: SuggestionStyle): void;
   setTheme(theme: ThemeMode, accent: string): void;
@@ -267,6 +267,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
   }
 
   let activePlan: AutofillPlan | null = null;
+  let activeSource: 'memory' | 'ai' | undefined = undefined;
   let currentTheme: ThemeMode = 'dark';
   let currentAccent: string = DEFAULT_ACCENT;
   let style: SuggestionStyle = { ...DEFAULT_STYLE };
@@ -578,7 +579,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
       );
       const result: AutofillResult = await executeAutofillActions(
         { snapshotId: currentPlan.snapshotId, actions: batch },
-        { useCdpFallback: style.useCdpFallback === true },
+        { useCdpFallback: style.useCdpFallback === true, hostEl: shadow.host },
       );
 
       const remainingPlan: AutofillPlan | null = remainingActions.length
@@ -590,9 +591,14 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
       const appliedIndices = result.outcomes
         .filter((o) => o.status === 'applied' || o.status === 'applied-cdp')
         .map((o) => o.index);
+      const appliedSet = new Set(appliedIndices);
+      const appliedFills = batch
+        .filter((a) => a.op === 'fill' && appliedSet.has(a.index) && (a.value ?? '').trim())
+        .map((a) => ({ label: a.label ?? '', value: (a.value ?? '').trim() }));
+      const sourceForReport = activeSource;
 
       if (remainingPlan) {
-        setSuggestions(remainingPlan, style);
+        setSuggestions(remainingPlan, style, { source: sourceForReport });
         // advance focus to the next suggested element for smooth Cursor-Tab stepping.
         const nextAction = remainingPlan.actions[0]!;
         const nextResolved = resolveActionElement(remainingPlan.snapshotId, nextAction);
@@ -617,6 +623,8 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
           type: 'autofill-applied',
           result,
           remainingPlan,
+          ...(sourceForReport ? { source: sourceForReport } : {}),
+          ...(appliedFills.length > 0 ? { appliedFills } : {}),
         } satisfies RuntimeMessage)
         .catch(() => {});
     } finally {
@@ -681,6 +689,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
 
   const clear = (): void => {
     activePlan = null;
+    activeSource = undefined;
     detachListeners();
     if (flashTimer !== null) {
       clearTimeout(flashTimer);
@@ -696,7 +705,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
   const setSuggestions = (
     plan: AutofillPlan,
     nextStyle: SuggestionStyle,
-    options?: { focusFirst?: boolean },
+    options?: { focusFirst?: boolean; source?: 'memory' | 'ai' },
   ): void => {
     clear();
     style = { ...nextStyle };
@@ -704,6 +713,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
 
     if (!plan.actions.length) return;
     activePlan = plan;
+    activeSource = options?.source;
     layer.dataset.active = 'true';
 
     observer = new ResizeObserver(() => scheduleReposition());

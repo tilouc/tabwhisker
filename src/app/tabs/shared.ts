@@ -6,7 +6,16 @@ import { chatPrompt, withAttachedTabs, withFieldSnapshot } from '~/llm/prompts';
 import type { AutofillScope, DomSnapshot } from '~/shared/autofill';
 import { t, type UiLanguage } from '~/shared/i18n';
 import type { RuntimeMessage, SnapshotReply, TabContext } from '~/shared/protocol';
-import { activeProfileText, type Settings } from '~/shared/settings';
+import {
+  emptyMemoryStore,
+  emptyTabFilledValues,
+  redactSnapshotForAi,
+  stripMemoryMatchedFields,
+  topLevelDomain,
+  type MemoryStore,
+  type TabFilledValues,
+} from '~/shared/memory';
+import { aiNotesText, type Settings } from '~/shared/settings';
 import { evaluatePageSafety } from '~/shared/site-guard';
 import type { PersistedQueuedShot } from '~/shared/tab-session';
 import { textPart, type Part, type Turn } from '~/shared/types';
@@ -95,8 +104,10 @@ export async function prepareChatFollowUp(input: {
     | 'autofillMode'
     | 'blockedDomains'
     | 'replyLanguage'
-    | 'autofillProfile'
+    | 'aiNotes'
   >;
+  memory?: MemoryStore;
+  filledValues?: TabFilledValues;
   latestSnapshot: () => DomSnapshot | null;
   fetchSnapshot: (scope: AutofillScope) => Promise<DomSnapshot | null>;
   lang: UiLanguage;
@@ -180,18 +191,28 @@ export async function prepareChatFollowUp(input: {
   const promptWithFiles = filesBlock ? `${promptWithSnap}\n\n${filesBlock}` : promptWithSnap;
   const promptWithTabs = withAttachedTabs(promptWithFiles, activeTabs);
 
-  const profile = includeAutofill ? activeProfileText(settings) : '';
-  const snapshotForPrompt = activeSnapshot
-    ? includeAutofill
-      ? activeSnapshot
-      : { ...activeSnapshot, fields: [] }
+  const notesForAi = includeAutofill ? aiNotesText(settings) : '';
+  const memory = input.memory ?? emptyMemoryStore();
+  const filledValues = input.filledValues ?? emptyTabFilledValues();
+  const domain = topLevelDomain(activeSnapshot?.url);
+  const redactedSnapshot = activeSnapshot
+    ? redactSnapshotForAi(
+        includeAutofill
+          ? stripMemoryMatchedFields(activeSnapshot, memory, {
+              topLevelDomain: domain,
+              allowMemory: true,
+            })
+          : { ...activeSnapshot, fields: [] },
+        memory,
+        filledValues,
+      )
     : null;
   const promptText = withFieldSnapshot(
     promptWithTabs,
-    !options?.skipAutofill ? snapshotForPrompt : null,
+    !options?.skipAutofill ? redactedSnapshot : null,
     {
       includePageText: !options?.skipAutofill,
-      profile,
+      profile: notesForAi,
     },
   );
 
@@ -220,7 +241,7 @@ export async function prepareChatFollowUp(input: {
     visibleUserText,
     system,
     turns,
-    activeSnapshot,
+    activeSnapshot: redactedSnapshot ?? activeSnapshot,
     includeAutofill,
     includeSpatial,
     isFullPage,

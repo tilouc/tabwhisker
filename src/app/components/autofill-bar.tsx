@@ -11,15 +11,27 @@ export function AutofillBar({
   autofill,
   acceptShortcut = DEFAULT_SHORTCUTS.acceptSuggestion,
   uiLanguage = 'en',
+  aiReady = false,
+  onFillRestWithAi,
+  onOpenMemory,
+  onAddKey,
 }: {
   autofill: AutofillController;
   acceptShortcut?: string;
   uiLanguage?: UiLanguage;
+  aiReady?: boolean;
+  onFillRestWithAi?: () => void;
+  onOpenMemory?: () => void;
+  onAddKey?: () => void;
 }): JSX.Element | null {
   const count = autofill.plan?.actions.length ?? 0;
-  if (!count && !autofill.status && !autofill.canUndo) return null;
+  const hasUnknown = autofill.unknownCount > 0;
+  if (!count && !autofill.status && !autofill.canUndo && !hasUnknown) return null;
 
   const acceptLabel = formatShortcutDisplay(acceptShortcut);
+  const showNothingFoundActions =
+    count === 0 && autofill.status === t(uiLanguage, 'memory.nothingFound');
+  const showFillRest = hasUnknown && aiReady && Boolean(onFillRestWithAi);
 
   return (
     <div
@@ -77,12 +89,35 @@ export function AutofillBar({
         </>
       ) : null}
 
-      {autofill.status || autofill.canUndo ? (
-        <div className="flex items-center gap-2">
+      {autofill.status || autofill.canUndo || showFillRest ? (
+        <div className="flex flex-wrap items-center gap-2">
           {autofill.status ? (
-            <Note tone={autofill.statusTone} className="flex-1 py-1 text-2xs">
-              {autofill.status}
-            </Note>
+            <div data-autofill-status className="flex-1">
+              <Note tone={autofill.statusTone} className="py-1 text-2xs">
+                {autofill.status}
+              </Note>
+            </div>
+          ) : null}
+          {showFillRest ? (
+            <Button
+              tone="plain"
+              size="sm"
+              data-action="fill-rest-with-ai"
+              onClick={onFillRestWithAi}
+              disabled={autofill.busy}
+            >
+              {t(uiLanguage, 'memory.fillRestWithAi')}
+            </Button>
+          ) : null}
+          {showNothingFoundActions && onOpenMemory ? (
+            <Button tone="plain" size="sm" data-action="open-memory" onClick={onOpenMemory}>
+              {t(uiLanguage, 'memory.editLink')}
+            </Button>
+          ) : null}
+          {showNothingFoundActions && !aiReady && onAddKey ? (
+            <Button tone="quiet" size="sm" data-action="add-key" onClick={onAddKey}>
+              {t(uiLanguage, 'memory.addKeyOptional')}
+            </Button>
           ) : null}
           {autofill.canUndo ? (
             <Button
