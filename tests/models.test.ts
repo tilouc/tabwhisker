@@ -12,6 +12,7 @@ import {
   MODEL_SUGGESTIONS,
   normalizeBaseUrl,
   PROVIDER_LABELS,
+  providerReadiness,
   supportsEffort,
 } from '~/llm/models';
 import { findPrice } from '~/shared/pricing';
@@ -147,5 +148,64 @@ describe('maskKey', () => {
     expect(maskKey('')).toBe('');
     expect(maskKey('  ')).toBe('');
     expect(maskKey('sk-abc')).toBe('••••••');
+  });
+});
+
+describe('providerReadiness', () => {
+  it('keeps hasKey unchanged while reporting real chrome-ai states', () => {
+    expect(hasKey({}, 'chrome-ai')).toBe(true);
+    expect(providerReadiness({}, 'chrome-ai', undefined, 'available')).toEqual({
+      status: 'ready',
+      showConnectedDot: true,
+      notice: 'none',
+    });
+    expect(providerReadiness({}, 'chrome-ai', undefined, 'downloadable')).toEqual({
+      status: 'download',
+      showConnectedDot: false,
+      notice: 'download-chrome-ai',
+    });
+    expect(providerReadiness({}, 'chrome-ai', undefined, 'downloading')).toEqual({
+      status: 'download',
+      showConnectedDot: false,
+      notice: 'download-chrome-ai',
+    });
+    expect(providerReadiness({}, 'chrome-ai', undefined, 'unavailable')).toEqual({
+      status: 'unavailable',
+      showConnectedDot: false,
+      notice: 'add-key',
+    });
+    expect(providerReadiness({}, 'chrome-ai', undefined, null)).toEqual({
+      status: 'checking',
+      showConnectedDot: false,
+      notice: 'none',
+    });
+    expect(providerReadiness({}, 'chrome-ai')).toEqual({
+      status: 'checking',
+      showConnectedDot: false,
+      notice: 'none',
+    });
+  });
+
+  it('reports needs-key and ready states for api-key and local custom providers', () => {
+    expect(providerReadiness({ openai: '' }, 'openai')).toEqual({
+      status: 'needs-key',
+      showConnectedDot: false,
+      notice: 'add-key',
+    });
+    expect(providerReadiness({ openai: 'sk-test' }, 'openai')).toEqual({
+      status: 'ready',
+      showConnectedDot: true,
+      notice: 'none',
+    });
+    expect(providerReadiness({ custom: '' }, 'custom', 'http://localhost:11434/v1')).toEqual({
+      status: 'ready',
+      showConnectedDot: true,
+      notice: 'none',
+    });
+    expect(providerReadiness({ custom: '' }, 'custom', 'https://openrouter.ai/api/v1')).toEqual({
+      status: 'needs-key',
+      showConnectedDot: false,
+      notice: 'add-key',
+    });
   });
 });

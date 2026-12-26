@@ -2,6 +2,7 @@
 // should travel with. the model field is free text everywhere; the lists below
 // are only the datalist the settings tab offers.
 
+import type { ChromeAiStatus } from './chrome-ai';
 import type { ProviderId } from '~/shared/types';
 
 export const PROVIDER_LABELS: Record<ProviderId, string> = {
@@ -178,6 +179,45 @@ export function hasKey(
   if (keyFor(keys, provider).length > 0) return true;
   if (provider === 'custom' && isLocalBaseUrl(customBaseUrl)) return true;
   return false;
+}
+
+export type ProviderReadinessStatus =
+  | 'ready'
+  | 'needs-key'
+  | 'checking'
+  | 'download'
+  | 'unavailable';
+
+export type ProviderNotice = 'none' | 'add-key' | 'download-chrome-ai';
+
+export interface ProviderReadiness {
+  status: ProviderReadinessStatus;
+  showConnectedDot: boolean;
+  notice: ProviderNotice;
+}
+
+export function providerReadiness(
+  keys: Partial<Record<ProviderId, string>>,
+  provider: ProviderId,
+  customBaseUrl?: string,
+  chromeAiStatus?: ChromeAiStatus | null,
+): ProviderReadiness {
+  if (provider === 'chrome-ai') {
+    if (chromeAiStatus === 'available') {
+      return { status: 'ready', showConnectedDot: true, notice: 'none' };
+    }
+    if (chromeAiStatus === 'downloadable' || chromeAiStatus === 'downloading') {
+      return { status: 'download', showConnectedDot: false, notice: 'download-chrome-ai' };
+    }
+    if (chromeAiStatus === 'unavailable') {
+      return { status: 'unavailable', showConnectedDot: false, notice: 'add-key' };
+    }
+    return { status: 'checking', showConnectedDot: false, notice: 'none' };
+  }
+  if (hasKey(keys, provider, customBaseUrl)) {
+    return { status: 'ready', showConnectedDot: true, notice: 'none' };
+  }
+  return { status: 'needs-key', showConnectedDot: false, notice: 'add-key' };
 }
 
 /**

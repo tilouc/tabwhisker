@@ -301,6 +301,61 @@ export function resizeGeometry(
   return clampToViewport({ ...base, x, y, width, height }, viewport);
 }
 
+export interface WindowGeometryController {
+  readonly preferred: Geometry;
+  readonly displayed: Geometry;
+  hydrate(raw: unknown, viewport: Viewport): Geometry;
+  fit(viewport: Viewport): Geometry;
+  moveTo(x: number, y: number, viewport: Viewport): Geometry;
+  resizeTo(next: Geometry, viewport: Viewport): Geometry;
+  commit(): void;
+}
+
+/**
+ * Keeps the user's chosen window size/position separate from the viewport-clamped
+ * displayed box. Resizing Chrome only calls `fit()`, so the chosen size returns
+ * intact once Chrome grows again. Moving while Chrome is small updates only x/y.
+ */
+export function createWindowGeometry(
+  initial?: unknown,
+  onSave?: (preferred: Geometry) => void,
+): WindowGeometryController {
+  let preferred = coerceGeometry(initial);
+  let displayed = { ...preferred };
+
+  return {
+    get preferred(): Geometry {
+      return { ...preferred };
+    },
+    get displayed(): Geometry {
+      return { ...displayed };
+    },
+    hydrate(raw: unknown, viewport: Viewport): Geometry {
+      preferred = coerceGeometry(raw);
+      displayed = clampToViewport(preferred, viewport);
+      return { ...displayed };
+    },
+    fit(viewport: Viewport): Geometry {
+      displayed = clampToViewport(preferred, viewport);
+      return { ...displayed };
+    },
+    moveTo(x: number, y: number, viewport: Viewport): Geometry {
+      displayed = clampToViewport({ ...preferred, x, y }, viewport);
+      preferred = { ...preferred, x: displayed.x, y: displayed.y };
+      return { ...displayed };
+    },
+    resizeTo(next: Geometry, viewport: Viewport): Geometry {
+      const clamped = clampToViewport(next, viewport);
+      preferred = clamped;
+      displayed = clamped;
+      return { ...displayed };
+    },
+    commit(): void {
+      onSave?.({ ...preferred });
+    },
+  };
+}
+
 let cachedSettings: Settings | null = null;
 let cachedKeys: Keys | null = null;
 let cachedGeometry: Geometry | null = null;

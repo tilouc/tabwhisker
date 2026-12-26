@@ -192,11 +192,14 @@ async function* iterateStreamChunks(
   }
 }
 
-const UNAVAILABLE_MESSAGE =
-  'chrome built-in ai (gemini nano) is unavailable in this browser. enable chrome://flags/#prompt-api-for-gemini-nano or pick another provider with an api key in settings.';
+export const CHROME_AI_UNAVAILABLE_MESSAGE = "chrome's ai is unavailable here.";
 
-const NOT_ALLOWED_MESSAGE =
-  'chrome needs a click inside tabwhisker (or Settings -> check gemini nano) once to start downloading gemini nano.';
+export const CHROME_AI_DOWNLOAD_MESSAGE = 'chrome needs to download its ai once.';
+
+export function isChromeAiUnavailableMessage(message: string): boolean {
+  const lower = message.trim().toLowerCase();
+  return lower === CHROME_AI_UNAVAILABLE_MESSAGE || /unavailable/i.test(lower);
+}
 
 function isNotAllowedError(err: unknown): boolean {
   if (!err) return false;
@@ -206,7 +209,7 @@ function isNotAllowedError(err: unknown): boolean {
 }
 
 function normalizeCreateError(err: unknown): Error {
-  if (isNotAllowedError(err)) return new Error(NOT_ALLOWED_MESSAGE);
+  if (isNotAllowedError(err)) return new Error(CHROME_AI_DOWNLOAD_MESSAGE);
   return err instanceof Error ? err : new Error(String(err));
 }
 
@@ -307,7 +310,7 @@ export async function* streamChromeAi(request: Request): AsyncGenerator<StreamEv
   const api = getLanguageModelApi();
   const status = await checkChromeAiAvailability();
   if (!api || status === 'unavailable') {
-    yield { type: 'error', message: UNAVAILABLE_MESSAGE };
+    yield { type: 'error', message: CHROME_AI_UNAVAILABLE_MESSAGE };
     return;
   }
 
@@ -370,7 +373,7 @@ export async function verifyChromeAi(
   const api = getLanguageModelApi();
   const status = await checkChromeAiAvailability();
   if (!api || status === 'unavailable') {
-    throw new Error(UNAVAILABLE_MESSAGE);
+    throw new Error(CHROME_AI_UNAVAILABLE_MESSAGE);
   }
   if ((status === 'downloadable' || status === 'downloading') && onProgress) {
     const createOptions: Record<string, unknown> = {};

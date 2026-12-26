@@ -3,7 +3,11 @@
 // tabwhisker window.
 
 import { capabilitiesFor } from '~/llm/anthropic';
-import { checkChromeAiAvailability } from '~/llm/chrome-ai';
+import {
+  checkChromeAiAvailability,
+  CHROME_AI_DOWNLOAD_MESSAGE,
+  isChromeAiUnavailableMessage,
+} from '~/llm/chrome-ai';
 import { fastModelFor, hasKey, keyFor } from '~/llm/models';
 import {
   AUTOFILL_FULL_PAGE_WITHOUT_NOTE,
@@ -64,7 +68,10 @@ export interface HeadlessDeps {
   proxyChromeAi?(
     request: Omit<Request, 'signal'>,
     signal: AbortSignal,
-  ): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
+  ): Promise<
+    | { ok: true; text: string }
+    | { ok: false; error: string; code?: 'unavailable' | 'downloadable' }
+  >;
 }
 
 const activeRuns = new Map<number, AbortController>();
@@ -80,20 +87,32 @@ const PREVIEW_PARSE_INTERVAL_MS = 65;
 export const LAST_AUTOFILL_STATUS_KEY = 'last-autofill-status';
 export { LAST_AUTOFILL_CONTEXT_KEY, type LastAutofillContext };
 
-function updateToolbarBadge(tabId: number, text: string, tone: 'busy' | 'good' | 'bad'): void {
+function updateToolbarBadge(
+  tabId: number,
+  text: string,
+  tone: 'busy' | 'good' | 'bad' | 'info',
+): void {
   try {
     const prevTimer = badgeClearTimers.get(tabId);
     if (prevTimer) {
       clearTimeout(prevTimer);
       badgeClearTimers.delete(tabId);
     }
-    const badgeText = tone === 'busy' ? '…' : tone === 'good' ? '✓' : '!';
-    const badgeColor = tone === 'busy' ? '#2563eb' : tone === 'good' ? '#16a34a' : '#dc2626';
+    const badgeText =
+      tone === 'busy' ? '…' : tone === 'good' ? '✓' : tone === 'info' ? 'i' : '!';
+    const badgeColor =
+      tone === 'busy'
+        ? '#2563eb'
+        : tone === 'good'
+          ? '#16a34a'
+          : tone === 'info'
+            ? '#71717a'
+            : '#dc2626';
     void chrome.action?.setBadgeText?.({ tabId, text: badgeText })?.catch?.(() => {});
     void chrome.action?.setBadgeBackgroundColor?.({ tabId, color: badgeColor })?.catch?.(() => {});
     void chrome.action?.setTitle?.({ tabId, title: `tabwhisker — ${text}` })?.catch?.(() => {});
     if (tone !== 'busy') {
-      const clearMs = tone === 'bad' ? 5000 : 2800;
+      const clearMs = tone === 'bad' ? 5000 : tone === 'info' ? 4000 : 2800;
       const timer = setTimeout(() => {
         badgeClearTimers.delete(tabId);
         void chrome.action?.setBadgeText?.({ tabId, text: '' })?.catch?.(() => {});
@@ -105,7 +124,7 @@ function updateToolbarBadge(tabId: number, text: string, tone: 'busy' | 'good' |
   }
 }
 
-function recordLastStatus(text: string, tone: 'busy' | 'good' | 'bad'): void {
+function recordLastStatus(text: string, tone: 'busy' | 'good' | 'bad' | 'info'): void {
   try {
     void chrome.storage?.session
       ?.set?.({ [LAST_AUTOFILL_STATUS_KEY]: { text, tone, at: Date.now() } })
@@ -126,8 +145,11 @@ function recordLastContext(context: Omit<LastAutofillContext, 'at'>): void {
 }
 
 function isFatalProviderError(message: string): boolean {
-  return /\b(401|403|429)\b|unauthorized|invalid.*api.?key|authentication|rate.?limit|quota|credit|billing|network|failed to fetch|unavailable in this browser/i.test(
-    message,
+  return (
+    isChromeAiUnavailableMessage(message) ||
+    /\b(401|403|429)\b|unauthorized|invalid.*api.?key|authentication|rate.?limit|quota|credit|billing|network|failed to fetch|unavailable in this browser/i.test(
+      message,
+    )
   );
 }
 
@@ -156,7 +178,7 @@ export async function runHeadlessAutofill(
   activeRuns.set(tabId, controller);
 
   const [settings, keys] = await Promise.all([loadSettings(), loadKeys()]);
-  const sendStatus = (text: string, tone: 'busy' | 'good' | 'bad') => {
+  const sendStatus = (text: string, tone: 'busy' | 'good' | 'bad' | 'info') => {
     updateToolbarBadge(tabId, text, tone);
     recordLastStatus(text, tone);
     void deps.tell(tabId, {
@@ -395,7 +417,11 @@ export async function runHeadlessAutofill(
 
     const runAttempt = async (
       useStructured: boolean,
-    ): Promise<{ rawText: string; streamError: string | null }> => {
+    ): Promise<{
+      rawText: string;
+      streamError: string | null;
+      streamCode?: 'unavailable' | 'downloadable';
+    }> => {
       const system = autofillPrompt({
         replyLanguage: settings.replyLanguage,
         includeAutofill: true,
@@ -428,7 +454,11 @@ export async function runHeadlessAutofill(
           if (proxied.ok) {
             return { rawText: proxied.text, streamError: null };
           }
-          return { rawText: '', streamError: proxied.error };
+          return {
+            rawText: '',
+            streamError: proxied.error,
+            ...(proxied.code ? { streamCode: proxied.code } : {}),
+          };
         }
       }
 
@@ -488,7 +518,7 @@ export async function runHeadlessAutofill(
     // Anthropic models outside CAPABILITIES lack `output_config.format`, so use classic <AUTOFILL>.
     const preferStructured = provider !== 'anthropic' || capabilitiesFor(model).effort;
     let usedStructured = preferStructured;
-    let { rawText, streamError } = await runAttempt(usedStructured);
+    let { rawText, streamError, streamCode } = await runAttempt(usedStructured);
 
     let extracted = extractAutofillPlan(rawText, snapshot, { allowRawJson: usedStructured });
 
@@ -502,15 +532,25 @@ export async function runHeadlessAutofill(
 
     if (shouldRetryClassic) {
       usedStructured = false;
-      ({ rawText, streamError } = await runAttempt(false));
+      ({ rawText, streamError, streamCode } = await runAttempt(false));
       extracted = extractAutofillPlan(rawText, snapshot, { allowRawJson: false });
     }
 
     if (controller.signal.aborted) return;
     if (streamError && !rawText.trim()) {
       const safeErr = redactSecrets(streamError, [keyFor(keys, provider)]);
-      console.warn('[tabwhisker autofill]', safeErr);
-      sendStatus(safeErr, 'bad');
+      const isNeutralChromeAi =
+        provider === 'chrome-ai' &&
+        (streamCode === 'unavailable' ||
+          streamCode === 'downloadable' ||
+          isChromeAiUnavailableMessage(streamError) ||
+          streamError === CHROME_AI_DOWNLOAD_MESSAGE);
+      if (isNeutralChromeAi) {
+        sendStatus(safeErr, 'info');
+      } else {
+        console.warn('[tabwhisker autofill]', safeErr);
+        sendStatus(safeErr, 'bad');
+      }
       return;
     }
 

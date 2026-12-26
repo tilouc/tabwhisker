@@ -192,9 +192,65 @@ try {
     `${Math.round(opened.width)}×${Math.round(opened.height)}`,
   );
 
-  const hasBrandText = Boolean(await frame.$('[data-brand-name]'));
-  const hasBrandMark = Boolean(await frame.$('[data-brand-mark]'));
-  check('header omits logo mark and tabwhisker name', !hasBrandMark && !hasBrandText);
+  const brand = await frame.evaluate(() => {
+    const mark = document.querySelector('[data-brand-mark]');
+    const img = mark?.querySelector('img');
+    const name = document.querySelector('[data-brand-name]');
+    return {
+      hasMark: Boolean(mark && img),
+      nameText: name?.textContent?.trim() ?? '',
+    };
+  });
+  check(
+    'header shows logo mark and tabwhisker name',
+    brand.hasMark && brand.nameText === 'tabwhisker',
+    JSON.stringify(brand),
+  );
+
+  // first open with default chrome-ai unavailable and no key: neutral note, zero red
+  const firstOpenCheck = await frame.evaluate(() => {
+    const badNodes = document.querySelectorAll('[data-tone="bad"], [role="alert"]').length;
+    const bodyText = document.body.textContent ?? '';
+    const note = document.querySelector('[data-setup-note] [data-tone="info"], [data-chrome-ai-note] [data-tone="info"]');
+    const addKeyBtn = document.querySelector('[data-action="add-key"]');
+    return {
+      badNodes,
+      hasChromeUrl: bodyText.includes('chrome://'),
+      hasNeutralNote: Boolean(note),
+      hasAddKeyButton: Boolean(addKeyBtn),
+    };
+  });
+  check(
+    'first open with no model and no key shows neutral note with no red and no chrome:// text',
+    firstOpenCheck.badNodes === 0 &&
+      !firstOpenCheck.hasChromeUrl &&
+      firstOpenCheck.hasNeutralNote &&
+      firstOpenCheck.hasAddKeyButton,
+    JSON.stringify(firstOpenCheck),
+  );
+
+  // shrinking chrome viewport clamps display without saving over the chosen size
+  await page.setViewport({ width: 1280, height: 420 });
+  await pause(300);
+  const shrunkBox = await windowBox();
+  const savedWhileShrunk = await page.evaluate(
+    async () => (await chrome.storage.local.get('geometry')).geometry ?? null,
+  );
+  await page.setViewport({ width: 1280, height: 860 });
+  await pause(300);
+  const restoredBox = await windowBox();
+  check(
+    'shrinking then growing chrome restores chosen size without saving in between',
+    Math.round(shrunkBox.height) === 420 &&
+      savedWhileShrunk === null &&
+      Math.round(restoredBox.width) === 460 &&
+      Math.round(restoredBox.height) === 620,
+    JSON.stringify({
+      shrunkH: Math.round(shrunkBox.height),
+      savedWhileShrunk,
+      restored: `${Math.round(restoredBox.width)}×${Math.round(restoredBox.height)}`,
+    }),
+  );
 
   const tabs = await frame.$$eval('[data-titlebar] [role="tab"]', (nodes) =>
     nodes.map((n) => n.dataset.tab || n.getAttribute('aria-label') || ''),
@@ -282,6 +338,10 @@ try {
   await pause(200);
   const hasCodeDark = Boolean(await frame.$('pre code.hljs'));
   check('seeded fenced code block renders with hljs', hasCodeDark);
+  const copyLabel = await frame.$eval('[data-action="copy-answer"]', (node) =>
+    node.textContent?.trim(),
+  );
+  check('copy button shows quiet copy label next to icon', copyLabel === 'copy', String(copyLabel));
   say(`  screenshot (seeded dark): ${await shot('04-thread-code-dark')}`);
 
   await frame.$eval('[data-theme-toggle]', (node) => node.click());
@@ -357,6 +417,11 @@ try {
   const modelField = '[data-model-input]';
   const defaultModel = await frame.$eval(modelField, (node) => node.value);
   check('chrome ai (gemini-nano) is the default model', defaultModel === 'gemini-nano', defaultModel);
+  const hasGreenDotUnavailable = Boolean(await frame.$('[data-connected-dot]'));
+  check(
+    'settings hides green connected dot when chrome ai is unavailable',
+    !hasGreenDotUnavailable,
+  );
 
   const settingsAudit = await frame.evaluate(() => {
     const root = document.querySelector('[data-settings]');
@@ -908,6 +973,23 @@ try {
           const docOverflow =
             document.documentElement.scrollWidth > document.documentElement.clientWidth;
           const bar = document.querySelector('[data-titlebar]')?.getBoundingClientRect();
+          const mark = document.querySelector('[data-brand-mark]')?.getBoundingClientRect();
+          const name = document.querySelector('[data-brand-name]')?.getBoundingClientRect();
+          const headerButtons = [...document.querySelectorAll('[data-titlebar] button')].map((el) =>
+            el.getBoundingClientRect(),
+          );
+          const minBtnLeft = headerButtons.length
+            ? Math.min(...headerButtons.map((r) => r.left))
+            : window.innerWidth;
+          const headerNoOverlap = Boolean(
+            mark &&
+              name &&
+              mark.width > 0 &&
+              name.width > 0 &&
+              mark.right <= name.left + 1 &&
+              name.right <= minBtnLeft + 1 &&
+              headerButtons.every((r) => r.right <= window.innerWidth + 1),
+          );
           const input = document.querySelector('[data-chat-input]')?.getBoundingClientRect();
           const send = document.querySelector('[data-chat-send]')?.getBoundingClientRect();
           return {
@@ -915,6 +997,7 @@ try {
             innerW: window.innerWidth,
             innerH: window.innerHeight,
             barOk: Boolean(bar && bar.height > 0 && bar.right <= window.innerWidth + 1),
+            headerNoOverlap,
             composerOk: Boolean(
               input &&
                 send &&
@@ -927,13 +1010,14 @@ try {
         })
       : null;
     check(
-      `layout holds at ${w}×${h} without horizontal overflow or clipped composer`,
+      `layout holds at ${w}×${h} without horizontal overflow, header overlap, or clipped composer`,
       Boolean(
         layout &&
           Math.round(layout.innerW) === w &&
           Math.round(layout.innerH) === h &&
           !layout.docOverflow &&
           layout.barOk &&
+          layout.headerNoOverlap &&
           layout.composerOk,
       ),
       JSON.stringify(layout),

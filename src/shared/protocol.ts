@@ -223,7 +223,7 @@ export type RuntimeMessage =
   | {
       type: 'autofill-status';
       text: string;
-      tone: 'busy' | 'good' | 'bad';
+      tone: 'busy' | 'good' | 'bad' | 'info';
       overlayOpacity: number;
       accent: string;
       enabled?: boolean;
@@ -242,7 +242,7 @@ export type RuntimeMessage =
 
 export type ChromeAiProxyReply =
   | { ok: true; text: string }
-  | { ok: false; error: string };
+  | { ok: false; error: string; code?: 'unavailable' | 'downloadable' };
 
 export type CaptureReply =
   | { ok: true; dataUrl: string; snapshot?: DomSnapshot | null }

@@ -8,9 +8,8 @@
 
 import { DEFAULT_ACCENT, themePalette } from '~/shared/accent';
 import {
-  clampToViewport,
-  coerceGeometry,
   coerceSettings,
+  createWindowGeometry,
   resizeGeometry,
   SETTINGS_KEY,
   type Geometry,
@@ -460,7 +459,18 @@ function mountPopoverHost(host: HTMLDivElement): () => void {
 function setupTopFrame(): void {
   // initialize synchronously with defaults so chrome.runtime.onMessage and
   // keyboard shortcuts are live immediately before storage finishes hydrating.
-  let geometry = coerceGeometry(undefined);
+  let saveTimer: number | undefined;
+  const isRuntimeAlive = (): boolean => Boolean(chrome?.runtime?.id);
+  const currentViewport = () => ({ width: window.innerWidth, height: window.innerHeight });
+
+  const geom = createWindowGeometry(undefined, (preferred) => {
+    if (saveTimer !== undefined) clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(() => {
+      saveTimer = undefined;
+      if (!isRuntimeAlive()) return;
+      void chrome.storage.local.set({ [GEOMETRY_KEY]: preferred });
+    }, SAVE_DELAY_MS);
+  });
   let shortcuts: ShortcutMap = { ...DEFAULT_SHORTCUTS };
 
   // remove any orphaned host left behind by a previous extension reload.
@@ -662,33 +672,13 @@ function setupTopFrame(): void {
 
   // ------------------------------------------------------------- geometry
 
-  let saveTimer: number | undefined;
-
-  const fitHere = (value: Geometry): Geometry =>
-    clampToViewport(value, { width: window.innerWidth, height: window.innerHeight });
-
   const paint = (): void => {
-    frame.style.left = `${geometry.x}px`;
-    frame.style.top = `${geometry.y}px`;
-    frame.style.width = `${geometry.width}px`;
-    frame.style.height = `${geometry.height}px`;
-    frame.style.setProperty('--tw-win-opacity', String(geometry.opacity));
-  };
-
-  const isRuntimeAlive = (): boolean => Boolean(chrome?.runtime?.id);
-
-  const save = (): void => {
-    if (saveTimer !== undefined) clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(() => {
-      if (!isRuntimeAlive()) return;
-      void chrome.storage.local.set({ [GEOMETRY_KEY]: geometry });
-    }, SAVE_DELAY_MS);
-  };
-
-  const apply = (next: Geometry, persist = true): void => {
-    geometry = fitHere(next);
-    paint();
-    if (persist) save();
+    const shown = geom.displayed;
+    frame.style.left = `${shown.x}px`;
+    frame.style.top = `${shown.y}px`;
+    frame.style.width = `${shown.width}px`;
+    frame.style.height = `${shown.height}px`;
+    frame.style.setProperty('--tw-win-opacity', String(shown.opacity));
   };
 
   const applyWindowTheme = (theme: ThemeMode, accent: string): void => {
@@ -729,7 +719,8 @@ function setupTopFrame(): void {
       const pointerId = event.pointerId;
       const originX = event.screenX;
       const originY = event.screenY;
-      const startGeom = geometry;
+      const startGeom = geom.displayed;
+      let moved = false;
       try {
         handle.setPointerCapture(pointerId);
       } catch {
@@ -740,16 +731,11 @@ function setupTopFrame(): void {
 
       const onMove = (move: PointerEvent): void => {
         if (move.pointerId !== pointerId) return;
-        apply(
-          resizeGeometry(
-            startGeom,
-            edge,
-            move.screenX - originX,
-            move.screenY - originY,
-            { width: window.innerWidth, height: window.innerHeight },
-          ),
-          false,
-        );
+        const dx = move.screenX - originX;
+        const dy = move.screenY - originY;
+        if (dx !== 0 || dy !== 0) moved = true;
+        geom.resizeTo(resizeGeometry(startGeom, edge, dx, dy, currentViewport()), currentViewport());
+        paint();
       };
 
       const onDone = (end: PointerEvent): void => {
@@ -759,8 +745,8 @@ function setupTopFrame(): void {
         handle.removeEventListener('pointercancel', onDone);
         delete sheet.dataset.active;
         sheet.style.cursor = '';
-        save();
-        tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry });
+        if (moved) geom.commit();
+        tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry: geom.displayed });
       };
 
       handle.addEventListener('pointermove', onMove);
@@ -770,7 +756,8 @@ function setupTopFrame(): void {
     frame.append(handle);
   }
 
-  apply(geometry, false);
+  geom.fit(currentViewport());
+  paint();
 
   const syncOpenState = (): void => {
     if (!isRuntimeAlive()) return;
@@ -797,8 +784,9 @@ function setupTopFrame(): void {
       : Promise.resolve(undefined),
   ]).then(([stored, readyReply]) => {
     if (stored[GEOMETRY_KEY]) {
-      apply(coerceGeometry(stored[GEOMETRY_KEY]), false);
-      tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry });
+      geom.hydrate(stored[GEOMETRY_KEY], currentViewport());
+      paint();
+      tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry: geom.displayed });
     }
     if (stored[SETTINGS_KEY]) {
       const coerced = coerceSettings(stored[SETTINGS_KEY]);
@@ -860,8 +848,9 @@ function setupTopFrame(): void {
     if (open) {
       ensureIframe();
       promoteHostToTopLayer();
-      apply(geometry, false);
-      tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry });
+      geom.fit(currentViewport());
+      paint();
+      tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry: geom.displayed });
       const alreadyVisible = frame.dataset.mounted === 'true' && frame.dataset.open === 'true';
       frame.dataset.mounted = 'true';
       if (!alreadyVisible) {
@@ -905,28 +894,27 @@ function setupTopFrame(): void {
   // ------------------------------------------------------- drag and resize
 
   let mode: GestureMode | null = null;
-  let base: Geometry = geometry;
+  let base: Geometry = geom.displayed;
+  let gestureMoved = false;
 
   const beginGesture = (next: GestureMode): void => {
     mode = next;
-    base = geometry;
+    base = geom.displayed;
+    gestureMoved = false;
     sheet.dataset.active = 'true';
     sheet.dataset.mode = next;
   };
 
   const moveGesture = (dx: number, dy: number): void => {
     if (!mode) return;
+    if (dx !== 0 || dy !== 0) gestureMoved = true;
+    const viewport = currentViewport();
     if (mode === 'move') {
-      apply({ ...base, x: base.x + dx, y: base.y + dy }, false);
+      geom.moveTo(base.x + dx, base.y + dy, viewport);
     } else {
-      apply(
-        resizeGeometry(base, 'se', dx, dy, {
-          width: window.innerWidth,
-          height: window.innerHeight,
-        }),
-        false,
-      );
+      geom.resizeTo(resizeGeometry(base, 'se', dx, dy, viewport), viewport);
     }
+    paint();
   };
 
   const endGesture = (): void => {
@@ -934,12 +922,16 @@ function setupTopFrame(): void {
     mode = null;
     delete sheet.dataset.active;
     delete sheet.dataset.mode;
-    save();
-    tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry });
+    if (gestureMoved) geom.commit();
+    tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry: geom.displayed });
   };
 
   window.addEventListener('resize', () => {
-    if (isOpen()) apply(geometry);
+    if (isOpen()) {
+      geom.fit(currentViewport());
+      paint();
+      tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry: geom.displayed });
+    }
   });
 
   // ---------------------------------------------- user-editable page shortcuts
@@ -1040,7 +1032,7 @@ function setupTopFrame(): void {
           tellFrame({
             channel: FRAME_CHANNEL,
             type: 'geometry',
-            geometry,
+            geometry: geom.displayed,
             mountNonce: nonceToSend,
           });
         })();
@@ -1258,8 +1250,12 @@ function setupTopFrame(): void {
     autofillOverlay.clear();
     guidanceLayer.clear();
     circleSelect.cancel(false);
-    if (saveTimer !== undefined) clearTimeout(saveTimer);
-    if (!isRuntimeAlive()) return;
-    void chrome.storage.local.set({ [GEOMETRY_KEY]: geometry });
+    if (saveTimer !== undefined) {
+      clearTimeout(saveTimer);
+      saveTimer = undefined;
+      if (isRuntimeAlive()) {
+        void chrome.storage.local.set({ [GEOMETRY_KEY]: geom.preferred });
+      }
+    }
   });
 }

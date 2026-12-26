@@ -24,7 +24,7 @@ import { ChatTab, type ChatSeed, type SolveHandle } from '~/app/tabs/chat';
 import { preloadSettingsAndKeys, SettingsProvider, useSettings } from '~/app/state/settings';
 import { BUILD_ID, isStaleWorkerBuild } from '~/shared/build-id';
 import { quoteSelection } from '~/llm/prompts';
-import { hasKey } from '~/llm/models';
+import { providerReadiness } from '~/llm/models';
 import { t, type I18nKey, type UiLanguage } from '~/shared/i18n';
 import { loadSettings } from '~/shared/settings';
 import { formatShortcutDisplay, matchesShortcut } from '~/shared/shortcuts';
@@ -342,13 +342,22 @@ function TabwhiskerShell({
   tabId: number | null;
   initialSession: TabSessionState;
 }): JSX.Element {
-  const { settings, keys, loaded, setTheme } = useSettings();
+  const {
+    settings,
+    keys,
+    loaded,
+    chromeAiStatus,
+    chromeAiChecking,
+    startChromeAiCheck,
+    setTheme,
+  } = useSettings();
   const [tab, setTab] = useState<TabId>(() =>
     initialSession.tab === 'settings' ? 'settings' : 'chat',
   );
   const [guidanceCount, setGuidanceCount] = useState(0);
   const [pageGuard, setPageGuard] = useState<PageGuardDecision | null>(null);
   const [chatSeed, setChatSeed] = useState<ChatSeed>({ prompt: '', nonce: 0 });
+  const [modelThinking, setModelThinking] = useState(false);
   const solveRef = useRef<SolveHandle | null>(null);
   const consumedInitialRef = useRef(false);
   const tabRefs = useRef<Record<TabId, HTMLButtonElement | null>>({
@@ -512,7 +521,10 @@ function TabwhiskerShell({
   const toggleTheme = useCallback(() => {
     setTheme(isLight ? 'dark' : 'light');
   }, [isLight, setTheme]);
-  const needsKey = loaded && !hasKey(keys, settings.provider, settings.customBaseUrl);
+  const readiness = loaded
+    ? providerReadiness(keys, settings.provider, settings.customBaseUrl, chromeAiStatus)
+    : null;
+  const needsKeyDot = Boolean(readiness && readiness.notice === 'add-key');
   const blockedCategoryLabel = pageGuard
     ? t(lang, `blockedCat.${pageGuard.blockedCategory ?? 'prohibited'}` as I18nKey)
     : '';
@@ -532,7 +544,27 @@ function TabwhiskerShell({
           startGesture(event, 'move');
         }}
       >
-        <div className="flex min-w-0 flex-1 items-center justify-start gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center justify-start gap-1.5 overflow-hidden">
+          <span
+            data-brand-mark
+            aria-hidden="true"
+            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-[5px] border border-border bg-white p-0.5"
+          >
+            <img
+              src="icons/logo-mark.png"
+              alt=""
+              width={16}
+              height={16}
+              className={`h-4 w-4 object-contain${modelThinking ? ' tw-cat-peek' : ''}`}
+            />
+          </span>
+          <span
+            data-brand-name
+            className="tw-display truncate text-sm font-semibold leading-none text-header-ink"
+          >
+            tabwhisker
+          </span>
+
           {pageGuard && !pageGuard.allowed ? (
             <span
               data-page-blocked={pageGuard.blockedCategory ?? 'prohibited'}
@@ -595,7 +627,7 @@ function TabwhiskerShell({
                   onKeyDown={(event) => onTabKeyDown(event, index)}
                 >
                   {entry.id === 'chat' ? <IconChat size={14} /> : <IconSettings size={14} />}
-                  {entry.id === 'settings' && needsKey ? (
+                  {entry.id === 'settings' && needsKeyDot ? (
                     <>
                       <span
                         className="absolute top-1 right-1 h-1.5 w-1.5 rounded-full bg-accent"
@@ -659,10 +691,37 @@ function TabwhiskerShell({
               </div>
             ) : null}
 
-            {needsKey && tab !== 'settings' ? (
-              <div className="shrink-0 px-3 pt-2">
+            {readiness?.notice === 'download-chrome-ai' && tab !== 'settings' ? (
+              <div className="shrink-0 px-3 pt-2" data-chrome-ai-note="download">
                 <Note tone="info" className="flex items-center justify-between gap-2 py-1.5 text-2xs">
-                  <span>{t(lang, 'header.noKeyPrefix')}</span>
+                  <span>{t(lang, 'header.chromeAiDownload')}</span>
+                  <Button
+                    tone="accent"
+                    size="sm"
+                    data-action="download-chrome-ai"
+                    disabled={chromeAiChecking}
+                    onClick={() => {
+                      void startChromeAiCheck();
+                      selectTab('settings');
+                    }}
+                  >
+                    {t(lang, 'header.chromeAiDownloadAction')}
+                  </Button>
+                </Note>
+              </div>
+            ) : null}
+
+            {readiness?.notice === 'add-key' && tab !== 'settings' ? (
+              <div className="shrink-0 px-3 pt-2" data-setup-note>
+                <Note tone="info" className="flex items-center justify-between gap-2 py-1.5 text-2xs">
+                  <span>
+                    {t(
+                      lang,
+                      settings.provider === 'chrome-ai'
+                        ? 'header.chromeAiUnavailable'
+                        : 'header.noKeyPrefix',
+                    )}
+                  </span>
                   <Button
                     tone="accent"
                     size="sm"
@@ -688,6 +747,8 @@ function TabwhiskerShell({
                 tabId={tabId}
                 seed={chatSeed}
                 initialState={initialSession.solve}
+                onThinkingChange={setModelThinking}
+                onOpenSettings={() => selectTab('settings')}
                 register={register}
               />
             </div>

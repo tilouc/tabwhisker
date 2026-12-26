@@ -384,6 +384,29 @@ describe('runStream', () => {
 
       delete g.LanguageModel;
       await expect(verifyChromeAi()).rejects.toThrow(/unavailable/i);
+      const errMessage = await verifyChromeAi().then(
+        () => '',
+        (err: unknown) => (err instanceof Error ? err.message : String(err)),
+      );
+      expect(errMessage).not.toContain('chrome://');
+      expect(errMessage.toLowerCase()).not.toContain('flags');
+
+      const events: string[] = [];
+      for await (const ev of runStream({
+        provider: 'chrome-ai',
+        model: 'gemini-nano',
+        apiKey: '',
+        system: '',
+        turns: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }],
+        effort: 'low',
+        maxTokens: 100,
+      })) {
+        if (ev.type === 'error') events.push(ev.message);
+      }
+      expect(events).toHaveLength(1);
+      expect(events[0]).toMatch(/unavailable/i);
+      expect(events[0]).not.toContain('chrome://');
+      expect(events[0]!.toLowerCase()).not.toContain('flags');
     } finally {
       delete g.LanguageModel;
     }
@@ -604,7 +627,7 @@ describe('streamAnthropic error redaction & streamChromeAi resiliency', () => {
     }
   });
 
-  it('turns NotAllowedError from LanguageModel.create into an actionable click message', async () => {
+  it('turns NotAllowedError from LanguageModel.create into a neutral download message', async () => {
     vi.stubGlobal('LanguageModel', {
       availability: vi.fn(async () => 'downloadable'),
       create: vi.fn(async () => {
@@ -615,7 +638,7 @@ describe('streamAnthropic error redaction & streamChromeAi resiliency', () => {
     try {
       await expect(
         collect(streamChromeAi(request({ provider: 'chrome-ai', model: 'gemini-nano', apiKey: '' }))),
-      ).rejects.toThrow(/click inside tabwhisker/i);
+      ).rejects.toThrow(/download its ai once/i);
     } finally {
       vi.unstubAllGlobals();
     }

@@ -11,6 +11,12 @@ import {
   type ReactNode,
 } from 'react';
 import { flushSync } from 'react-dom';
+import {
+  checkChromeAiAvailability,
+  CHROME_AI_UNAVAILABLE_MESSAGE,
+  verifyChromeAi,
+  type ChromeAiStatus,
+} from '~/llm/chrome-ai';
 import { themePalette } from '~/shared/accent';
 import {
   coerceKeys,
@@ -44,6 +50,10 @@ interface SettingsStore {
   settings: Settings;
   keys: Keys;
   loaded: boolean;
+  chromeAiStatus: ChromeAiStatus | null;
+  chromeAiChecking: boolean;
+  chromeAiProgress: number | null;
+  startChromeAiCheck(): Promise<{ status: ChromeAiStatus; error?: string }>;
   update(patch: Partial<Settings>): void;
   setTheme(theme: ThemeMode): void;
   setKey(provider: keyof Keys, value: string): void;
@@ -154,6 +164,91 @@ export function SettingsProvider({ children }: { children: ReactNode }): JSX.Ele
   const [settings, setSettings] = useState<Settings>(() => initialSettings ?? DEFAULT_SETTINGS);
   const [keys, setKeys] = useState<Keys>(() => initialKeys ?? DEFAULT_KEYS);
   const [loaded, setLoaded] = useState(() => Boolean(initialSettings && initialKeys));
+  const [chromeAiStatus, setChromeAiStatus] = useState<ChromeAiStatus | null>(null);
+  const [chromeAiChecking, setChromeAiChecking] = useState(false);
+  const [chromeAiProgress, setChromeAiProgress] = useState<number | null>(null);
+  const chromeAiAbortRef = useRef<AbortController | null>(null);
+  const liveRef = useRef(true);
+
+  useEffect(() => {
+    liveRef.current = true;
+    return () => {
+      liveRef.current = false;
+      chromeAiAbortRef.current?.abort();
+      chromeAiAbortRef.current = null;
+    };
+  }, []);
+
+  const refreshChromeAiStatus = useCallback(async () => {
+    try {
+      const next = await checkChromeAiAvailability();
+      if (liveRef.current) setChromeAiStatus(next);
+    } catch {
+      if (liveRef.current) setChromeAiStatus('unavailable');
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshChromeAiStatus();
+  }, [refreshChromeAiStatus]);
+
+  useEffect(() => {
+    if (settings.provider !== 'chrome-ai' || chromeAiStatus === 'available') return;
+    const onFocus = (): void => {
+      if (!chromeAiAbortRef.current) void refreshChromeAiStatus();
+    };
+    const onVis = (): void => {
+      if (document.visibilityState === 'visible' && !chromeAiAbortRef.current) {
+        void refreshChromeAiStatus();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, [chromeAiStatus, refreshChromeAiStatus, settings.provider]);
+
+  const startChromeAiCheck = useCallback(async (): Promise<{
+    status: ChromeAiStatus;
+    error?: string;
+  }> => {
+    chromeAiAbortRef.current?.abort();
+    const controller = new AbortController();
+    chromeAiAbortRef.current = controller;
+    if (liveRef.current) {
+      setChromeAiChecking(true);
+      setChromeAiProgress(null);
+    }
+    try {
+      const status = await verifyChromeAi(controller.signal, (progress) => {
+        if (!controller.signal.aborted && liveRef.current) {
+          setChromeAiProgress(progress.percent);
+        }
+      });
+      if (!controller.signal.aborted && liveRef.current) {
+        setChromeAiStatus(status);
+      }
+      return { status };
+    } catch (error) {
+      const message =
+        error instanceof Error && error.message.trim()
+          ? error.message.trim()
+          : CHROME_AI_UNAVAILABLE_MESSAGE;
+      const latest = await checkChromeAiAvailability().catch(() => 'unavailable' as const);
+      if (!controller.signal.aborted && liveRef.current) {
+        setChromeAiStatus(latest);
+      }
+      return { status: latest, error: message };
+    } finally {
+      if (!controller.signal.aborted && liveRef.current) {
+        setChromeAiChecking(false);
+        setChromeAiProgress(null);
+        if (chromeAiAbortRef.current === controller) chromeAiAbortRef.current = null;
+      }
+    }
+  }, []);
 
   // serialize rapid local settings writes (latest-wins coalescing) and track
   // self-echoed payloads so trailing chrome.storage.onChanged events never
@@ -272,8 +367,30 @@ export function SettingsProvider({ children }: { children: ReactNode }): JSX.Ele
   }, []);
 
   const value = useMemo<SettingsStore>(
-    () => ({ settings, keys, loaded, update, setTheme, setKey }),
-    [settings, keys, loaded, update, setTheme, setKey],
+    () => ({
+      settings,
+      keys,
+      loaded,
+      chromeAiStatus,
+      chromeAiChecking,
+      chromeAiProgress,
+      startChromeAiCheck,
+      update,
+      setTheme,
+      setKey,
+    }),
+    [
+      settings,
+      keys,
+      loaded,
+      chromeAiStatus,
+      chromeAiChecking,
+      chromeAiProgress,
+      startChromeAiCheck,
+      update,
+      setTheme,
+      setKey,
+    ],
   );
 
   return <Context.Provider value={value}>{children}</Context.Provider>;

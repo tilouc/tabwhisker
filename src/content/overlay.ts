@@ -39,7 +39,7 @@ export interface AutofillOverlayController {
   flashApplied(snapshotId: string, indices: number[]): void;
   showStatus(
     text: string,
-    tone: 'busy' | 'good' | 'bad',
+    tone: 'busy' | 'good' | 'bad' | 'info',
     overlayOpacity: number,
     accent: string,
     enabled?: boolean,
@@ -222,6 +222,9 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     .af-toast[data-tone='bad'] {
       border-color: var(--af-destructive, #e0564f);
     }
+    .af-toast[data-tone='info'] {
+      border-color: var(--af-border, rgba(255, 255, 255, 0.14));
+    }
     .af-dot {
       width: 6px;
       height: 6px;
@@ -233,6 +236,9 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     }
     .af-toast[data-tone='bad'] .af-dot {
       background: var(--af-destructive, #e0564f);
+    }
+    .af-toast[data-tone='info'] .af-dot {
+      background: var(--af-muted, #a1a1aa);
     }
   `;
 
@@ -789,7 +795,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
 
   const showStatus = (
     text: string,
-    tone: 'busy' | 'good' | 'bad',
+    tone: 'busy' | 'good' | 'bad' | 'info',
     overlayOpacity: number,
     accent: string,
     enabled = true,
@@ -804,8 +810,9 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     }
     const clamped = Math.max(0, Math.min(1, Number.isFinite(overlayOpacity) ? overlayOpacity : 0.85));
     // keep busy/good toasts invisible at 0% transparent opacity, but surface
-    // errors briefly when status alerts are enabled so failures are visible.
-    const effectiveOpacity = tone === 'bad' ? Math.max(clamped, 0.92) : clamped;
+    // errors and neutral notices briefly so failures/availability notes are visible.
+    const effectiveOpacity =
+      tone === 'bad' || tone === 'info' ? Math.max(clamped, 0.92) : clamped;
     if (effectiveOpacity <= 0 || !text.trim()) {
       delete toast.dataset.visible;
       return;

@@ -782,4 +782,78 @@ describe('runHeadlessAutofill (service worker environment)', () => {
       'Alex Rivera',
     );
   });
+
+  it('reports unavailable chrome-ai with a neutral info tone and no chrome:// URL (via proxy)', async () => {
+    stored[SETTINGS_KEY] = {
+      ...DEFAULT_SETTINGS,
+      provider: 'chrome-ai',
+      autofillMode: 'suggest',
+      siteCacheEnabled: false,
+    };
+
+    const proxyChromeAi = vi.fn(async () => ({
+      ok: false as const,
+      error: "chrome's ai is unavailable here.",
+      code: 'unavailable' as const,
+    }));
+    const sent: RuntimeMessage[] = [];
+
+    await runHeadlessAutofill(
+      { id: 42, url: 'https://example.com/form' } as chrome.tabs.Tab,
+      {
+        ensureInjected: vi.fn(async () => true),
+        tell: vi.fn(async (_tabId, msg) => {
+          sent.push(msg);
+          if (msg.type === 'snapshot-page') return { ok: true, snapshot: sampleSnapshot };
+          return { ok: true };
+        }),
+        captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
+        openWindow: vi.fn(async () => true),
+        proxyChromeAi,
+      },
+      'viewport',
+    );
+
+    expect(proxyChromeAi).toHaveBeenCalledTimes(1);
+    const finalStatus = [...sent].reverse().find((m) => m.type === 'autofill-status');
+    expect(finalStatus?.type).toBe('autofill-status');
+    if (finalStatus?.type === 'autofill-status') {
+      expect(finalStatus.tone).toBe('info');
+      expect(finalStatus.text).not.toContain('chrome://');
+      expect(finalStatus.text.toLowerCase()).not.toContain('flags');
+    }
+  });
+
+  it('reports unavailable chrome-ai with a neutral info tone and no chrome:// URL (direct without proxy)', async () => {
+    stored[SETTINGS_KEY] = {
+      ...DEFAULT_SETTINGS,
+      provider: 'chrome-ai',
+      autofillMode: 'suggest',
+      siteCacheEnabled: false,
+    };
+    const sent: RuntimeMessage[] = [];
+
+    await runHeadlessAutofill(
+      { id: 42, url: 'https://example.com/form' } as chrome.tabs.Tab,
+      {
+        ensureInjected: vi.fn(async () => true),
+        tell: vi.fn(async (_tabId, msg) => {
+          sent.push(msg);
+          if (msg.type === 'snapshot-page') return { ok: true, snapshot: sampleSnapshot };
+          return { ok: true };
+        }),
+        captureTab: vi.fn(async () => ({ ok: false as const, error: 'unused' })),
+        openWindow: vi.fn(async () => true),
+      },
+      'viewport',
+    );
+
+    const finalStatus = [...sent].reverse().find((m) => m.type === 'autofill-status');
+    expect(finalStatus?.type).toBe('autofill-status');
+    if (finalStatus?.type === 'autofill-status') {
+      expect(finalStatus.tone).toBe('info');
+      expect(finalStatus.text).not.toContain('chrome://');
+      expect(finalStatus.text.toLowerCase()).not.toContain('flags');
+    }
+  });
 });

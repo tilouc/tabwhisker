@@ -319,22 +319,3 @@ export const REPLY_LANGUAGES = [
   'japanese',
   'korean',
 ] as const;
-
-/** suggestions for the code-language field, which is also free text. */
-export const CODE_LANGUAGES = [
-  'python',
-  'javascript',
-  'typescript',
-  'java',
-  'c',
-  'c++',
-  'c#',
-  'go',
-  'rust',
-  'ruby',
-  'php',
-  'swift',
-  'kotlin',
-  'sql',
-  'bash',
-] as const;

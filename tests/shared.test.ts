@@ -22,6 +22,7 @@ import {
   coerceGeometry,
   coerceKeys,
   coerceSettings,
+  createWindowGeometry,
   DEFAULT_GEOMETRY,
   DEFAULT_SETTINGS,
   KEEP_VISIBLE,
@@ -856,5 +857,73 @@ describe('tab session write serialization & clear safety', () => {
     } finally {
       (globalThis as { chrome?: unknown }).chrome = originalChrome;
     }
+  });
+});
+
+describe('createWindowGeometry', () => {
+  it('keeps chosen size when chrome shrinks and grows, saving nothing in between', () => {
+    const saved: unknown[] = [];
+    const geom = createWindowGeometry(
+      { x: 24, y: 24, width: 460, height: 620, opacity: 1 },
+      (preferred) => saved.push(preferred),
+    );
+
+    geom.hydrate({ x: 24, y: 24, width: 460, height: 620, opacity: 1 }, { width: 1280, height: 860 });
+    expect(geom.displayed).toEqual({ x: 24, y: 24, width: 460, height: 620, opacity: 1 });
+    expect(geom.preferred).toEqual({ x: 24, y: 24, width: 460, height: 620, opacity: 1 });
+    expect(saved).toHaveLength(0);
+
+    // chrome shrinks to 420 px tall: display fits, preferred stays 460x620, nothing saved
+    geom.fit({ width: 1280, height: 420 });
+    expect(geom.displayed.height).toBe(420);
+    expect(geom.displayed.width).toBe(460);
+    expect(geom.preferred.height).toBe(620);
+    expect(geom.preferred.width).toBe(460);
+    expect(saved).toHaveLength(0);
+
+    // chrome gets tall again: window comes back to 460x620, nothing saved
+    geom.fit({ width: 1280, height: 860 });
+    expect(geom.displayed).toEqual({ x: 24, y: 24, width: 460, height: 620, opacity: 1 });
+    expect(geom.preferred).toEqual({ x: 24, y: 24, width: 460, height: 620, opacity: 1 });
+    expect(saved).toHaveLength(0);
+  });
+
+  it('changes only position when moving while chrome is small, preserving chosen size', () => {
+    const saved: { x: number; y: number; width: number; height: number; opacity: number }[] = [];
+    const geom = createWindowGeometry(
+      { x: 24, y: 24, width: 460, height: 620, opacity: 1 },
+      (preferred) => saved.push(preferred),
+    );
+
+    geom.fit({ width: 1280, height: 420 });
+    expect(geom.displayed.height).toBe(420);
+
+    geom.moveTo(140, 0, { width: 1280, height: 420 });
+    geom.commit();
+
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toEqual({ x: 140, y: 0, width: 460, height: 620, opacity: 1 });
+    expect(geom.displayed).toEqual({ x: 140, y: 0, width: 460, height: 420, opacity: 1 });
+
+    // when chrome gets tall again, moved position and original size are both kept
+    geom.fit({ width: 1280, height: 860 });
+    expect(geom.displayed).toEqual({ x: 140, y: 0, width: 460, height: 620, opacity: 1 });
+  });
+
+  it('updates preferred size and saves only on a real resize', () => {
+    const saved: { x: number; y: number; width: number; height: number; opacity: number }[] = [];
+    const geom = createWindowGeometry(
+      { x: 24, y: 24, width: 460, height: 620, opacity: 1 },
+      (preferred) => saved.push(preferred),
+    );
+
+    const next = resizeGeometry(geom.displayed, 'se', -60, -100, { width: 1280, height: 860 });
+    geom.resizeTo(next, { width: 1280, height: 860 });
+    geom.commit();
+
+    expect(saved).toHaveLength(1);
+    expect(saved[0]).toEqual({ x: 24, y: 24, width: 400, height: 520, opacity: 1 });
+    expect(geom.preferred).toEqual({ x: 24, y: 24, width: 400, height: 520, opacity: 1 });
+    expect(geom.displayed).toEqual({ x: 24, y: 24, width: 400, height: 520, opacity: 1 });
   });
 });

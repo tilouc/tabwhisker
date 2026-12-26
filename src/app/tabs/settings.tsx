@@ -6,7 +6,6 @@ import { Button, INPUT_CLASSES, Note, Spinner } from '~/app/components/bits';
 import { useSettings } from '~/app/state/settings';
 import {
   CUSTOM_ENDPOINT_PRESETS,
-  hasKey,
   isLocalBaseUrl,
   KEY_CONSOLES,
   looksLikeKey,
@@ -15,6 +14,7 @@ import {
   MODEL_SUGGESTIONS,
   normalizeBaseUrl,
   PROVIDER_LABELS,
+  providerReadiness,
 } from '~/llm/models';
 import { t } from '~/shared/i18n';
 import { PROVIDERS, type ProviderId } from '~/shared/types';
@@ -24,7 +24,16 @@ import { SettingsRow, SettingsSection } from './settings/layout';
 import { ShortcutsSettingsSection } from './settings/shortcuts-section';
 
 export function SettingsTab(): JSX.Element {
-  const { settings, keys, update, setKey } = useSettings();
+  const {
+    settings,
+    keys,
+    chromeAiStatus,
+    chromeAiChecking,
+    chromeAiProgress,
+    startChromeAiCheck,
+    update,
+    setKey,
+  } = useSettings();
   const lang = settings.uiLanguage;
   const provider = settings.provider;
   const savedKey = keys[provider];
@@ -33,7 +42,6 @@ export function SettingsTab(): JSX.Element {
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [revealed, setRevealed] = useState(false);
-  const [downloadProgress, setDownloadProgress] = useState<number | null>(null);
   const [draftCustomUrl, setDraftCustomUrl] = useState(settings.customBaseUrl);
   const verifyAbort = useRef<AbortController | null>(null);
 
@@ -48,7 +56,6 @@ export function SettingsTab(): JSX.Element {
     setChecking(false);
     setResult(null);
     setRevealed(false);
-    setDownloadProgress(null);
     setDraftKey(savedKey);
   }, [provider, savedKey]);
 
@@ -68,7 +75,13 @@ export function SettingsTab(): JSX.Element {
   const isChromeAi = provider === 'chrome-ai';
   const customUrlValid = !isCustom || Boolean(normalizeBaseUrl(draftCustomUrl));
   const keyOptional = isChromeAi || (isCustom && isLocalBaseUrl(draftCustomUrl));
-  const connected = hasKey(keys, provider, isCustom ? settings.customBaseUrl : undefined);
+  const connected = providerReadiness(
+    keys,
+    provider,
+    isCustom ? settings.customBaseUrl : undefined,
+    chromeAiStatus,
+  ).showConnectedDot;
+  const effectiveChecking = isChromeAi ? chromeAiChecking : checking;
   const trimmedDraft = draftKey.trim();
   const dirty = trimmedDraft !== savedKey;
   const keyLooksWrong = !isChromeAi && trimmedDraft.length > 0 && !looksLikeKey(provider, trimmedDraft);
@@ -90,13 +103,35 @@ export function SettingsTab(): JSX.Element {
   );
 
   const verifyAndSave = useCallback(() => {
+    if (provider === 'chrome-ai') {
+      setResult(null);
+      void startChromeAiCheck().then((outcome) => {
+        if (outcome.error) {
+          setResult({ ok: false, message: outcome.error });
+        } else if (outcome.status === 'available') {
+          setResult({
+            ok: true,
+            message: 'chrome built-in ai (gemini nano) is ready on this device.',
+          });
+        } else {
+          setResult({
+            ok: false,
+            message:
+              outcome.status === 'downloadable' || outcome.status === 'downloading'
+                ? t(lang, 'header.chromeAiDownload')
+                : t(lang, 'header.chromeAiUnavailable'),
+          });
+        }
+      });
+      return;
+    }
+
     verifyAbort.current?.abort();
     const controller = new AbortController();
     verifyAbort.current = controller;
 
     setChecking(true);
     setResult(null);
-    setDownloadProgress(null);
 
     const targetProvider = provider;
     const candidate = trimmedDraft;
@@ -104,18 +139,7 @@ export function SettingsTab(): JSX.Element {
 
     void import('~/llm/stream')
       .then(({ verifyKey }) =>
-        verifyKey(
-          targetProvider,
-          model,
-          candidate,
-          controller.signal,
-          targetBaseUrl,
-          targetProvider === 'chrome-ai'
-            ? (progress) => {
-                if (!controller.signal.aborted) setDownloadProgress(progress.percent);
-              }
-            : undefined,
-        ),
+        verifyKey(targetProvider, model, candidate, controller.signal, targetBaseUrl),
       )
       .then((outcome) => {
         if (controller.signal.aborted) return;
@@ -138,11 +162,10 @@ export function SettingsTab(): JSX.Element {
       .finally(() => {
         if (!controller.signal.aborted) {
           setChecking(false);
-          setDownloadProgress(null);
           if (verifyAbort.current === controller) verifyAbort.current = null;
         }
       });
-  }, [provider, model, trimmedDraft, draftCustomUrl, lang, setKey, update]);
+  }, [provider, model, trimmedDraft, draftCustomUrl, lang, setKey, startChromeAiCheck, update]);
 
   const saveWithoutVerify = useCallback(() => {
     setKey(provider, trimmedDraft);
@@ -164,7 +187,11 @@ export function SettingsTab(): JSX.Element {
           control={
             <div className="flex items-center gap-2">
               {connected ? (
-                <span className="inline-flex items-center gap-1" title={t(lang, 'settings.keySavedSr')}>
+                <span
+                  data-connected-dot
+                  className="inline-flex items-center gap-1"
+                  title={t(lang, 'settings.keySavedSr')}
+                >
                   <span className="h-2 w-2 rounded-full bg-success" aria-hidden="true" />
                   <span className="sr-only">{t(lang, 'settings.keySavedSr')}</span>
                 </span>
@@ -377,8 +404,14 @@ export function SettingsTab(): JSX.Element {
           <SettingsRow
             control={
               <div className="flex w-full flex-wrap items-center gap-2">
-                <Button tone="accent" size="md" data-verify-key onClick={verifyAndSave} disabled={checking}>
-                  {checking ? <Spinner /> : null}
+                <Button
+                  tone="accent"
+                  size="md"
+                  data-verify-key
+                  onClick={verifyAndSave}
+                  disabled={effectiveChecking}
+                >
+                  {effectiveChecking ? <Spinner /> : null}
                   <span>{t(lang, 'settings.checkAvailability')}</span>
                 </Button>
                 <a
@@ -392,22 +425,22 @@ export function SettingsTab(): JSX.Element {
               </div>
             }
           >
-            {checking && downloadProgress !== null ? (
+            {chromeAiChecking && chromeAiProgress !== null ? (
               <div className="flex flex-col gap-1" data-chrome-ai-progress>
                 <div className="h-1 w-full overflow-hidden rounded-sm bg-elevated">
                   <div
                     className="h-full w-full origin-left bg-accent transition-transform duration-150 motion-reduce:transition-none"
                     style={{
-                      transform: `scaleX(${Math.max(0.02, Math.min(1, downloadProgress / 100))})`,
+                      transform: `scaleX(${Math.max(0.02, Math.min(1, chromeAiProgress / 100))})`,
                     }}
                   />
                 </div>
                 <span className="font-mono text-2xs tabular-nums text-muted">
-                  {t(lang, 'settings.chromeAiDownloading', { pct: downloadProgress })}
+                  {t(lang, 'settings.chromeAiDownloading', { pct: chromeAiProgress })}
                 </span>
               </div>
             ) : null}
-            {result ? <Note tone={result.ok ? 'good' : 'bad'}>{result.message}</Note> : null}
+            {result ? <Note tone={result.ok ? 'good' : 'info'}>{result.message}</Note> : null}
           </SettingsRow>
         )}
 

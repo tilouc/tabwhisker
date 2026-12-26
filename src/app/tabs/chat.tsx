@@ -48,6 +48,10 @@ import { useAutofill } from '~/app/state/autofill';
 import { useRun } from '~/app/state/run';
 import { useSettings } from '~/app/state/settings';
 import { useShots, type Shot } from '~/app/state/shots';
+import {
+  checkChromeAiAvailability,
+  CHROME_AI_DOWNLOAD_MESSAGE,
+} from '~/llm/chrome-ai';
 import { fastModelFor, modelFor, supportsEffort } from '~/llm/models';
 import {
   AUTOFILL_FULL_PAGE_WITHOUT_NOTE,
@@ -136,6 +140,7 @@ export function ChatTab({
   seed,
   initialState,
   onThinkingChange,
+  onOpenSettings,
   register,
 }: {
   active?: boolean;
@@ -143,9 +148,10 @@ export function ChatTab({
   seed?: ChatSeed;
   initialState?: SolveSessionState;
   onThinkingChange?: (thinking: boolean) => void;
+  onOpenSettings?: () => void;
   register?(handle: SolveHandle | null): void;
 }): JSX.Element {
-  const { settings, keys, update } = useSettings();
+  const { settings, keys, chromeAiStatus, update } = useSettings();
   const lang = settings.uiLanguage;
 
   const [draft, setDraft] = useState(() => initialState?.note ?? '');
@@ -469,6 +475,15 @@ export function ChatTab({
         proxyControllersRef.current.add(controller);
         void (async () => {
           try {
+            const avail = await checkChromeAiAvailability();
+            if (avail === 'unavailable') {
+              sendResponse({
+                ok: false,
+                error: t(lang, 'header.chromeAiUnavailable'),
+                code: 'unavailable',
+              } satisfies ChromeAiProxyReply);
+              return;
+            }
             let text = '';
             for await (const event of runStream({
               ...message.request,
@@ -476,13 +491,21 @@ export function ChatTab({
             })) {
               if (event.type === 'text') text += event.text;
               else if (event.type === 'error') {
-                sendResponse({ ok: false, error: event.message } satisfies ChromeAiProxyReply);
+                if (event.message === CHROME_AI_DOWNLOAD_MESSAGE) {
+                  sendResponse({
+                    ok: false,
+                    error: t(lang, 'header.chromeAiDownload'),
+                    code: 'downloadable',
+                  } satisfies ChromeAiProxyReply);
+                } else {
+                  sendResponse({ ok: false, error: event.message } satisfies ChromeAiProxyReply);
+                }
                 return;
               }
             }
             sendResponse({ ok: true, text } satisfies ChromeAiProxyReply);
           } catch (err) {
-            const msg = err instanceof Error ? err.message : 'chrome built-in ai request failed.';
+            const msg = err instanceof Error ? err.message : t(lang, 'header.chromeAiUnavailable');
             sendResponse({ ok: false, error: msg } satisfies ChromeAiProxyReply);
           } finally {
             proxyControllersRef.current.delete(controller);
@@ -496,7 +519,7 @@ export function ChatTab({
 
     chrome.runtime.onMessage.addListener(onMessage);
     return () => chrome.runtime.onMessage.removeListener(onMessage);
-  }, [abortActiveProxies, active, addCroppedShot, tabId]);
+  }, [abortActiveProxies, active, addCroppedShot, lang, tabId]);
 
   // Hydrate recent headless autofill (Alt+Shift+F / Alt+Shift+G / right-click) so user can follow up cleanly.
   useEffect(() => {
@@ -675,6 +698,12 @@ export function ChatTab({
         parts: [textPart(entry.modelText ?? entry.text)],
       }));
 
+      // Checked right before the AI call so future non-AI profile fills are never blocked.
+      if (settings.provider === 'chrome-ai' && chromeAiStatus === 'unavailable') {
+        onOpenSettings?.();
+        return;
+      }
+
       appendEntries({ role: 'user', text: visibleUserText, modelText: typedNote || visibleUserText });
       setDraft('');
       setAttachedTabs([]);
@@ -786,6 +815,8 @@ export function ChatTab({
       presentPlan,
       clearLive,
       clearShots,
+      chromeAiStatus,
+      onOpenSettings,
       lang,
     ],
   );
@@ -824,6 +855,11 @@ export function ChatTab({
         !activeTabs.length &&
         !activeFiles.length
       ) {
+        return;
+      }
+
+      if (settings.provider === 'chrome-ai' && chromeAiStatus === 'unavailable') {
+        onOpenSettings?.();
         return;
       }
 
@@ -940,6 +976,8 @@ export function ChatTab({
       previewPlan,
       presentPlan,
       clearLive,
+      chromeAiStatus,
+      onOpenSettings,
       lang,
     ],
   );
@@ -1084,6 +1122,7 @@ export function ChatTab({
         draggingFiles ? 'ring-2 ring-inset ring-accent' : ''
       }`}
     >
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
       {/* Main conversation + solve answers timeline */}
       <div
         ref={bodyRef}
@@ -1161,13 +1200,18 @@ export function ChatTab({
                         aria-label={t(lang, isCopied ? 'md.copiedAria' : 'solve.copy')}
                         title={t(lang, isCopied ? 'solve.copied' : 'solve.copy')}
                         onClick={() => copySolveEntry(entry.id, entry.text)}
-                        className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted transition-[color,background-color,opacity] duration-[120ms] hover:bg-elevated hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
+                        className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border-0 bg-transparent px-1.5 text-2xs text-muted transition-[color,background-color,opacity] duration-[120ms] hover:bg-elevated hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
                           isLastSolve || isCopied
                             ? 'opacity-100'
                             : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
                         } ${isCopied ? 'text-success-foreground' : ''}`}
                       >
-                        {isCopied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                        {isCopied ? (
+                          <IconCheck size={14} className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <IconCopy size={14} className="h-3 w-3 shrink-0" />
+                        )}
+                        <span>{t(lang, isCopied ? 'solve.copied' : 'solve.copy')}</span>
                       </button>
                     </div>
                   ) : null}
@@ -1287,6 +1331,7 @@ export function ChatTab({
           />
         </div>
       ) : null}
+      </div>
 
       {/* Unified bottom composer box */}
       <div className="relative shrink-0 bg-surface px-3 pb-3 pt-2">
