@@ -210,7 +210,138 @@
       }
       case 'get-filled-values': {
         const stored = await area('session:').get('filled-values:1');
-        return { ok: true, filled: stored['filled-values:1'] ?? { memory: [], ai: [] } };
+        const base = stored['filled-values:1'] ?? { memory: [], ai: [] };
+        const localReply = await deliverLocal({ type: 'get-local-filled-values' });
+        const memory = [...(base.memory ?? [])];
+        for (const rec of localReply?.memory ?? []) {
+          if (!memory.some((m) => m.category === rec.category && m.value === rec.value)) {
+            memory.push(rec);
+          }
+        }
+        return { ok: true, filled: { memory, ai: base.ai ?? [] } };
+      }
+      case 'get-local-filled-values':
+      case 'show-remember-bubble':
+      case 'hide-remember-bubble':
+        return deliverLocal(message);
+      case 'set-site-preference': {
+        const stored = await area('local:').get('memory');
+        const mem = stored.memory ?? { entries: {}, sitePreferences: {}, ignoredSites: [] };
+        let topDomain = '';
+        try {
+          topDomain = new URL(location.href).hostname.toLowerCase().replace(/^www\./, '');
+        } catch {
+          topDomain = '';
+        }
+        if (topDomain) {
+          mem.sitePreferences = mem.sitePreferences ?? {};
+          mem.sitePreferences[topDomain] = {
+            ...(mem.sitePreferences[topDomain] ?? {}),
+            [message.questionKey]: message.answerId,
+          };
+          await area('local:').set({ memory: mem });
+        }
+        return { ok: true };
+      }
+      case 'remember-candidates-update': {
+        let topDomain = '';
+        try {
+          topDomain = new URL(location.href).hostname.toLowerCase().replace(/^www\./, '');
+        } catch {
+          topDomain = '';
+        }
+        const stored = await area('session:').get('pending-remember:1');
+        const prev = stored['pending-remember:1'] ?? null;
+        const map = new Map();
+        for (const item of prev?.topDomain === topDomain ? prev.items ?? [] : []) {
+          map.set(item.questionKey, item);
+        }
+        for (const item of message.candidates ?? []) {
+          map.set(item.questionKey, item);
+        }
+        const merged = {
+          topDomain,
+          items: [...map.values()],
+          submitted: message.submitted === true || (prev?.topDomain === topDomain && prev?.submitted === true),
+          shownAfterSubmit: false,
+          updatedAt: Date.now(),
+        };
+        if (merged.items.length > 0) {
+          await area('session:').set({ 'pending-remember:1': merged });
+          if (!merged.submitted) {
+            await deliverLocal({ type: 'show-remember-bubble', state: merged });
+          }
+        }
+        return { ok: true };
+      }
+      case 'remember-form-submitted': {
+        const stored = await area('session:').get('pending-remember:1');
+        const prev = stored['pending-remember:1'];
+        if (prev) {
+          prev.submitted = true;
+          prev.shownAfterSubmit = false;
+          await area('session:').set({ 'pending-remember:1': prev });
+        }
+        return { ok: true };
+      }
+      case 'remember-save': {
+        const stored = await area('local:').get('memory');
+        const mem = stored.memory ?? { entries: {}, sitePreferences: {}, ignoredSites: [] };
+        let topDomain = '';
+        try {
+          topDomain = new URL(location.href).hostname.toLowerCase().replace(/^www\./, '');
+        } catch {
+          topDomain = '';
+        }
+        for (const item of message.items ?? []) {
+          const key = item.questionKey;
+          if (!key) continue;
+          const answer = {
+            id: 'a_' + Math.random().toString(36).slice(2, 10),
+            value: String(item.value).trim(),
+            updatedAt: Date.now(),
+            ...(topDomain ? { sourceDomain: topDomain } : {}),
+          };
+          const existing = mem.entries[key];
+          if (!existing) {
+            mem.entries[key] = {
+              questionKey: key,
+              displayLabel: item.displayLabel || key,
+              personScope: item.personScope || 'self',
+              answers: [answer],
+            };
+          } else if (item.mode === 'replace') {
+            existing.answers = [answer];
+          } else {
+            existing.answers = [answer, ...existing.answers.filter((a) => a.value !== answer.value)].slice(0, 5);
+          }
+        }
+        await area('local:').set({ memory: mem });
+        await area('session:').remove('pending-remember:1');
+        await deliverLocal({ type: 'hide-remember-bubble' });
+        return { ok: true };
+      }
+      case 'remember-ignore': {
+        await area('session:').remove('pending-remember:1');
+        await deliverLocal({ type: 'hide-remember-bubble' });
+        return { ok: true };
+      }
+      case 'remember-mute-site': {
+        const stored = await area('local:').get('memory');
+        const mem = stored.memory ?? { entries: {}, sitePreferences: {}, ignoredSites: [] };
+        let topDomain = '';
+        try {
+          topDomain = new URL(location.href).hostname.toLowerCase().replace(/^www\./, '');
+        } catch {
+          topDomain = '';
+        }
+        if (topDomain && !(mem.ignoredSites ?? []).includes(topDomain)) {
+          mem.ignoredSites = [...(mem.ignoredSites ?? []), topDomain];
+          await area('local:').set({ memory: mem });
+        }
+        await area('session:').remove('pending-remember:1');
+        await deliverLocal({ type: 'hide-remember-bubble' });
+        return { ok: true };
       }
       case 'close-window':
         await area('session:').set({ 'window-open': false });

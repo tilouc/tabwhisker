@@ -14,7 +14,12 @@ import type {
   UndoResult,
 } from './autofill';
 import type { GuidanceMark } from './guidance';
-import type { FilledValueRecord, TabFilledValues } from './memory';
+import type {
+  FilledValueRecord,
+  PendingRememberCandidate,
+  PendingRememberState,
+  TabFilledValues,
+} from './memory';
 import type { Geometry } from './settings';
 import type { PageGuardDecision } from './site-guard';
 import type { Request } from './types';
@@ -200,6 +205,16 @@ export type RuntimeMessage =
   | { type: 'get-top-domain' }
   | { type: 'record-filled-values'; memory?: FilledValueRecord[]; ai?: string[] }
   | { type: 'get-filled-values' }
+  | {
+      type: 'remember-candidates-update';
+      candidates: PendingRememberCandidate[];
+      submitted?: boolean;
+    }
+  | { type: 'remember-save'; items: PendingRememberCandidate[] }
+  | { type: 'remember-ignore' }
+  | { type: 'remember-mute-site' }
+  | { type: 'remember-form-submitted' }
+  | { type: 'set-site-preference'; questionKey: string; answerId: string }
   // ui -> service worker
   | { type: 'panel-ready'; mountNonce?: string }
   | { type: 'page-status' }
@@ -227,6 +242,9 @@ export type RuntimeMessage =
   | { type: 'reveal-after-capture' }
   | { type: 'snapshot-page'; scope?: AutofillScope }
   | { type: 'read-page-context' }
+  | { type: 'get-local-filled-values' }
+  | { type: 'show-remember-bubble'; state: PendingRememberState }
+  | { type: 'hide-remember-bubble' }
   | { type: 'set-remote-suggestions'; active: boolean; style?: SuggestionStyle }
   | { type: 'accept-suggestions' }
   | { type: 'dismiss-suggestions' }
@@ -260,12 +278,15 @@ export type CaptureReply =
 export type PageStatusReply =
   | { ok: true; url: string; title: string; decision: PageGuardDecision }
   | { ok: false; error: string };
-export type SnapshotReply = { ok: true; snapshot: DomSnapshot } | { ok: false; error: string };
+export type SnapshotReply =
+  | { ok: true; snapshot: DomSnapshot; recentMemoryFills?: FilledValueRecord[] }
+  | { ok: false; error: string };
 export type TabsListReply = { ok: true; tabs: TabSummary[] } | { ok: false; error: string };
 export type TabContextReply = { ok: true; tab: TabContext } | { ok: false; error: string };
 export type PageContextReply =
-  | { ok: true; text: string; title: string; url: string }
+  | { ok: true; text: string; title: string; url: string; recentMemoryFills?: FilledValueRecord[] }
   | { ok: false; error: string };
+export type LocalFilledValuesReply = { ok: true; memory: FilledValueRecord[]; ai: string[] };
 export type TopDomainReply = { ok: true; domain: string | null } | { ok: false; error: string };
 export type FilledValuesReply = { ok: true; filled: TabFilledValues } | { ok: false; error: string };
 export type AckReply = { ok: boolean; error?: string };

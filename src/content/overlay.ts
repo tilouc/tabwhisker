@@ -6,11 +6,22 @@
 import { DEFAULT_ACCENT, normalizeHex, STATUS_TOKENS, themePalette, withAlpha } from '~/shared/accent';
 import {
   describeAction,
+  isSensitiveField,
   selectNextTabBatch,
   type AutofillAction,
   type AutofillPlan,
   type AutofillResult,
 } from '~/shared/autofill';
+import { t, type UiLanguage } from '~/shared/i18n';
+import {
+  detectPersonScope,
+  isLongAnswer,
+  needsLightCatOutline,
+  questionKeyForLabel,
+  slotCategoryForKey,
+  type FilledValueRecord,
+  type MemoryMatch,
+} from '~/shared/memory';
 import type { RuntimeMessage, SuggestionStyle } from '~/shared/protocol';
 import type { ThemeMode } from '~/shared/settings';
 import {
@@ -19,12 +30,23 @@ import {
   matchesShortcut,
 } from '~/shared/shortcuts';
 import { executeAutofillActions } from './autofill-exec';
+import { createCatSvg } from './cat-svg';
 import {
+  collectAncestorBgColors,
+  extractSafetyMeta,
   findRemountedStepButton,
   getVisualRect,
+  isElementVisiblyFillableDom,
   resolveSnapshotElement,
   type ResolvedElement,
 } from './snapshot';
+
+export interface CatShowOptions {
+  topDomain: string | null;
+  lang: UiLanguage;
+  hostEl: Element | null;
+  onAutoFilled?: (el: HTMLInputElement | HTMLTextAreaElement, value: string) => void;
+}
 
 export interface AutofillOverlayController {
   setSuggestions(
@@ -32,6 +54,17 @@ export interface AutofillOverlayController {
     style: SuggestionStyle,
     options?: { focusFirst?: boolean; source?: 'memory' | 'ai' },
   ): void;
+  showCatMatch(
+    el: HTMLInputElement | HTMLTextAreaElement,
+    match: MemoryMatch,
+    options: CatShowOptions,
+  ): void;
+  hideCat(restorePlaceholder?: boolean): void;
+  isCatSuppressed(el: HTMLElement): boolean;
+  setLanguage(lang: UiLanguage): void;
+  getLocalFilledMemoryValues(): FilledValueRecord[];
+  recordLocalFilledMemoryValues(records: FilledValueRecord[]): void;
+  clearLocalFilledMemoryValues(): void;
   updateStyle(style: SuggestionStyle): void;
   setTheme(theme: ThemeMode, accent: string): void;
   clear(): void;
@@ -48,6 +81,7 @@ export interface AutofillOverlayController {
   acceptCurrent(): Promise<void>;
   dismissCurrent(): void;
   hasActiveSuggestions(): boolean;
+  hasActiveCat(): boolean;
 }
 
 const DEFAULT_STYLE: SuggestionStyle = {
@@ -240,6 +274,128 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     .af-toast[data-tone='info'] .af-dot {
       background: var(--af-muted, #a1a1aa);
     }
+    .tw-cat-layer {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483645;
+      pointer-events: none;
+      overflow: hidden;
+    }
+    .tw-cat-layer[data-concealed='true'] {
+      visibility: hidden !important;
+    }
+    .tw-cat-instance {
+      position: fixed;
+      pointer-events: none;
+      display: inline-flex;
+      align-items: flex-end;
+      gap: 4px;
+    }
+    .tw-cat-mask {
+      width: 78px;
+      height: 42px;
+      overflow: hidden;
+      pointer-events: none;
+      flex-shrink: 0;
+    }
+    .tw-cat-mover {
+      padding-top: 8px;
+      transform: translateY(38px);
+      transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
+      pointer-events: none;
+    }
+    .tw-cat-instance[data-state='open'] .tw-cat-mover {
+      transform: translateY(0);
+    }
+    .tw-cat-instance[data-state='tapping'] .tw-cat-mover {
+      transform: translateY(0);
+      transition: none;
+      animation: tw-cat-exit 140ms ease-in 160ms forwards;
+    }
+    .tw-cat-instance[data-state='tapping'] .tw-cat-paw-right {
+      animation: tw-paw-tap 160ms ease-in-out forwards;
+    }
+    .tw-cat-instance[data-state='tapping'] .tw-cat-chip {
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 90ms ease-out;
+    }
+    @keyframes tw-paw-tap {
+      0% { transform: translateY(0); }
+      40% { transform: translateY(-95px); }
+      78% { transform: translateY(48px); }
+      100% { transform: translateY(0); }
+    }
+    @keyframes tw-cat-exit {
+      0% { transform: translateY(0); }
+      100% { transform: translateY(38px); }
+    }
+    .tw-cat-svg {
+      display: block;
+      width: 78px;
+      height: 32px;
+      overflow: visible;
+      pointer-events: none;
+      user-select: none;
+    }
+    .tw-cat-chip {
+      pointer-events: auto;
+      appearance: none;
+      border: 1px solid var(--af-border, rgba(255, 255, 255, 0.24));
+      background: var(--af-surface, #18181b);
+      color: var(--af-fg, #ededef);
+      border-radius: 999px;
+      padding: 2px 7px;
+      margin-bottom: 10px;
+      font: 600 11px/1.2 system-ui, -apple-system, sans-serif;
+      cursor: pointer;
+      box-shadow: var(--af-shadow, 0 4px 12px rgba(0, 0, 0, 0.35));
+      transition: opacity 120ms ease-out;
+    }
+    .tw-cat-ghost {
+      position: fixed;
+      box-sizing: border-box;
+      pointer-events: none;
+      user-select: none;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      color: rgba(82, 82, 91, 0.72);
+    }
+    .tw-cat-ghost[data-dark-bg='true'] {
+      color: rgba(228, 228, 231, 0.72);
+    }
+    .tw-cat-ghost[data-multiline='true'] {
+      white-space: pre-wrap;
+    }
+    .tw-cat-warning {
+      position: fixed;
+      pointer-events: none;
+      display: inline-flex;
+      align-items: center;
+      padding: 3px 8px;
+      border-radius: 7px;
+      border: 1px solid var(--af-border, rgba(255, 255, 255, 0.2));
+      background: var(--af-surface, #18181b);
+      color: var(--af-fg, #ededef);
+      font: 500 11px/1.3 system-ui, -apple-system, sans-serif;
+      box-shadow: var(--af-shadow, 0 6px 18px rgba(0, 0, 0, 0.38));
+      white-space: nowrap;
+      max-width: 340px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .tw-cat-mover,
+      .tw-cat-instance[data-state='open'] .tw-cat-mover,
+      .tw-cat-instance[data-state='tapping'] .tw-cat-mover,
+      .tw-cat-instance[data-state='tapping'] .tw-cat-paw-right,
+      .tw-cat-chip {
+        transition: none !important;
+        animation: none !important;
+        transform: none !important;
+      }
+    }
   `;
 
   const layer = document.createElement('div');
@@ -270,6 +426,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
   let activeSource: 'memory' | 'ai' | undefined = undefined;
   let currentTheme: ThemeMode = 'dark';
   let currentAccent: string = DEFAULT_ACCENT;
+  let currentLang: UiLanguage = 'en';
   let style: SuggestionStyle = { ...DEFAULT_STYLE };
   let boxes = new Map<number, HTMLDivElement>();
   let boxRefs = new Map<number, { box: HTMLDivElement; ghost: HTMLDivElement | null; pill: HTMLElement | null }>();
@@ -280,6 +437,297 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
   let toastTimer: number | null = null;
   let busy = false;
   let listenersAttached = false;
+  let programmaticWrite = false;
+
+  // Synchronous per-frame list of memory-filled values (override #3: zero race before AI redaction).
+  const localFilledMemoryValues: FilledValueRecord[] = [];
+  const recordLocalFilledMemoryValues = (records: FilledValueRecord[]): void => {
+    for (const rec of records) {
+      if (!rec.value.trim()) continue;
+      if (localFilledMemoryValues.some((r) => r.category === rec.category && r.value === rec.value)) {
+        continue;
+      }
+      localFilledMemoryValues.push(rec);
+    }
+  };
+  const getLocalFilledMemoryValues = (): FilledValueRecord[] => [...localFilledMemoryValues];
+  const clearLocalFilledMemoryValues = (): void => {
+    localFilledMemoryValues.length = 0;
+  };
+
+  // Lazy single-field cat state (zero DOM nodes created until first match is shown).
+  // Each cat has its own element so a tapping cat finishes exiting while the next one enters.
+  interface ActiveCatState {
+    el: HTMLInputElement | HTMLTextAreaElement;
+    match: MemoryMatch;
+    selectedIndex: number;
+    topDomain: string | null;
+    hostEl: Element | null;
+    onAutoFilled?: (el: HTMLInputElement | HTMLTextAreaElement, value: string) => void;
+    originalPlaceholder: string;
+    placeholderCleared: boolean;
+    darkFieldBg: boolean;
+    instance: HTMLDivElement | null;
+    chip: HTMLButtonElement | null;
+  }
+  interface LastCatUndoState {
+    el: HTMLInputElement | HTMLTextAreaElement;
+    previousValue: string;
+    filledValue: string;
+    typedSinceFill: boolean;
+  }
+  interface LongNoticeState {
+    el: HTMLInputElement | HTMLTextAreaElement;
+    domain: string | null;
+  }
+  let catLayer: HTMLDivElement | null = null;
+  let catGhost: HTMLDivElement | null = null;
+  let catWarning: HTMLDivElement | null = null;
+  let activeCat: ActiveCatState | null = null;
+  let lastCatUndo: LastCatUndoState | null = null;
+  let activeLongNotice: LongNoticeState | null = null;
+  const exitingCats = new Map<HTMLDivElement, number>();
+  const escSuppressed = new WeakSet<HTMLElement>();
+
+  const ensureCatLayer = (): HTMLDivElement => {
+    if (catLayer) return catLayer;
+    catLayer = document.createElement('div');
+    catLayer.className = 'tw-cat-layer';
+    shadow.append(catLayer);
+    applyThemeVars(catLayer, currentAccent);
+    return catLayer;
+  };
+
+  const restoreCatPlaceholder = (state: ActiveCatState | null): void => {
+    if (!state || !state.placeholderCleared) return;
+    state.placeholderCleared = false;
+    if (state.el.isConnected && state.el.placeholder === '') {
+      state.el.placeholder = state.originalPlaceholder;
+    }
+  };
+
+  const hideLongNotice = (): void => {
+    activeLongNotice = null;
+    if (catWarning) {
+      catWarning.remove();
+      catWarning = null;
+    }
+    syncListenerState();
+  };
+
+  const positionLongNotice = (): void => {
+    if (!activeLongNotice || !activeLongNotice.el.isConnected) {
+      hideLongNotice();
+      return;
+    }
+    const layerNode = ensureCatLayer();
+    if (!catWarning) {
+      catWarning = document.createElement('div');
+      catWarning.className = 'tw-cat-warning';
+      catWarning.dataset.catWarning = 'true';
+      layerNode.append(catWarning);
+    }
+    catWarning.textContent = activeLongNotice.domain
+      ? t(currentLang, 'cat.writtenFor', { domain: activeLongNotice.domain })
+      : t(currentLang, 'memory.checkBeforeSending');
+    const rect = activeLongNotice.el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const left = Math.max(8, Math.min(vw - 348, Math.round(rect.left)));
+    const top = rect.top >= 30 ? Math.round(rect.top - 26) : Math.round(rect.bottom + 4);
+    catWarning.style.left = `${left}px`;
+    catWarning.style.top = `${top}px`;
+  };
+
+  const removeActiveCatDom = (state: ActiveCatState | null): void => {
+    if (state?.instance) {
+      state.instance.remove();
+      state.instance = null;
+      state.chip = null;
+    }
+    if (catGhost) {
+      catGhost.remove();
+      catGhost = null;
+    }
+  };
+
+  const clearAllExitingCats = (): void => {
+    for (const [node, timer] of exitingCats) {
+      clearTimeout(timer);
+      node.remove();
+    }
+    exitingCats.clear();
+  };
+
+  const hideCat = (restorePlaceholder = true): void => {
+    const prev = activeCat;
+    activeCat = null;
+    if (restorePlaceholder) restoreCatPlaceholder(prev);
+    removeActiveCatDom(prev);
+    syncListenerState();
+  };
+
+  const positionCat = (): void => {
+    if (!activeCat) return;
+    const cat = activeCat;
+    if (!cat.el.isConnected) {
+      hideCat(false);
+      return;
+    }
+    const el = cat.el;
+    const rect = el.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (rect.width < 2 || rect.height < 2 || rect.bottom < 0 || rect.top > vh || rect.right < 0 || rect.left > vw) {
+      removeActiveCatDom(cat);
+      return;
+    }
+
+    const answer = cat.match.answers[cat.selectedIndex] ?? cat.match.answers[0]!;
+    const layerNode = ensureCatLayer();
+    applyThemeVars(layerNode, currentAccent);
+
+    const hasChip = cat.match.answers.length > 1;
+    const isTiny = rect.width < 100 || rect.height < 18;
+    const canShowGhost = rect.width >= 48;
+
+    // Ghost text inside field (never shows two ghost texts since batch mode clears activeCat)
+    if (canShowGhost) {
+      if (!catGhost) {
+        catGhost = document.createElement('div');
+        catGhost.className = 'tw-cat-ghost';
+        catGhost.dataset.catGhost = 'true';
+        layerNode.append(catGhost);
+      }
+      const typo = readGhostTypography(el);
+      catGhost.style.left = `${Math.round(rect.left + 1)}px`;
+      catGhost.style.top = `${Math.round(rect.top + 1)}px`;
+      catGhost.style.width = `${Math.max(10, Math.round(rect.width - 2))}px`;
+      catGhost.style.height = `${Math.max(10, Math.round(rect.height - 2))}px`;
+      catGhost.style.fontFamily = typo.fontFamily;
+      catGhost.style.fontSize = typo.fontSize;
+      catGhost.style.lineHeight = typo.lineHeight;
+      catGhost.style.paddingTop = typo.paddingTop;
+      catGhost.style.paddingLeft = typo.paddingLeft;
+      catGhost.style.paddingRight = typo.paddingRight;
+      catGhost.style.textAlign = typo.textAlign;
+      catGhost.dataset.multiline = String(typo.multiline);
+      catGhost.dataset.darkBg = String(cat.darkFieldBg);
+      const raw = answer.value;
+      const preview = isLongAnswer(raw) ? raw.slice(0, 120).replace(/\s+/g, ' ') + '…' : raw;
+      catGhost.textContent = typo.multiline ? preview : preview.replace(/\s+/g, ' ');
+    } else if (catGhost) {
+      catGhost.remove();
+      catGhost = null;
+    }
+
+    // Free space checks for the 78×32 drawing (with and without the 1/2 chip).
+    // Stay clear of Chrome's autofill popup below the field.
+    const roomAbove = rect.top >= 32;
+    const sideNeeded = hasChip ? 124 : 84;
+    const roomRight = rect.right + sideNeeded <= vw - 6;
+    const roomLeft = rect.left - sideNeeded >= 6;
+    const canPlaceCat = !isTiny && (roomAbove || roomRight || roomLeft);
+
+    if (!canPlaceCat) {
+      if (cat.instance) {
+        cat.instance.remove();
+        cat.instance = null;
+        cat.chip = null;
+      }
+      return;
+    }
+
+    if (!cat.instance) {
+      const instance = document.createElement('div');
+      instance.className = 'tw-cat-instance';
+      instance.dataset.catPeek = 'true';
+
+      const mask = document.createElement('div');
+      mask.className = 'tw-cat-mask';
+      const mover = document.createElement('div');
+      mover.className = 'tw-cat-mover';
+      mover.append(createCatSvg({ accent: currentAccent }));
+      mask.append(mover);
+      instance.append(mask);
+
+      if (hasChip) {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'tw-cat-chip';
+        chip.dataset.catChip = 'true';
+        chip.addEventListener('mousedown', (event) => {
+          // Keep focus inside the input so Chrome dropdown and cat stay stable.
+          event.preventDefault();
+        });
+        chip.addEventListener('click', (event) => {
+          if (!event.isTrusted || activeCat !== cat) return;
+          event.stopPropagation();
+          const total = cat.match.answers.length;
+          cat.selectedIndex = (cat.selectedIndex + 1) % total;
+          const picked = cat.match.answers[cat.selectedIndex]!;
+          if (cat.topDomain) {
+            chrome.runtime
+              .sendMessage({
+                type: 'set-site-preference',
+                questionKey: cat.match.questionKey,
+                answerId: picked.id,
+              } satisfies RuntimeMessage)
+              .catch(() => {});
+          }
+          positionCat();
+        });
+        cat.chip = chip;
+        instance.append(chip);
+      }
+
+      cat.instance = instance;
+      layerNode.append(instance);
+      // Force layout before marking open so the 180ms slide-up from behind the edge plays cleanly.
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+      if (!reduce) void mover.offsetWidth;
+      instance.dataset.state = 'open';
+    }
+
+    if (cat.chip) {
+      const total = cat.match.answers.length;
+      const cur = cat.selectedIndex + 1;
+      cat.chip.textContent = `${cur}/${total}`;
+      cat.chip.setAttribute(
+        'aria-label',
+        t(currentLang, 'cat.chipAria', { current: cur, total }),
+      );
+    }
+
+    // y=714 in viewBox (340..798) is 26px from top of the 32px SVG.
+    // Mask has 8px headroom above the SVG (padding-top: 8px) and 2px below (height: 42px).
+    // Placing instance top at rect.top - 34 puts y=714 directly on the field's top edge!
+    const wrapW = hasChip ? 116 : 78;
+    if (roomAbove) {
+      const left = Math.max(6, Math.min(vw - wrapW - 6, Math.round(rect.right - wrapW - 4)));
+      cat.instance.style.left = `${left}px`;
+      cat.instance.style.top = `${Math.round(rect.top - 34)}px`;
+    } else if (roomRight) {
+      cat.instance.style.left = `${Math.round(rect.right + 6)}px`;
+      cat.instance.style.top = `${Math.max(-4, Math.round(rect.top - 6))}px`;
+    } else {
+      cat.instance.style.left = `${Math.max(4, Math.round(rect.left - wrapW - 6))}px`;
+      cat.instance.style.top = `${Math.max(-4, Math.round(rect.top - 6))}px`;
+    }
+  };
+
+  const writeNativeInputValue = (el: HTMLInputElement | HTMLTextAreaElement, value: string): void => {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+    programmaticWrite = true;
+    try {
+      if (setter) setter.call(el, value);
+      else el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true, composed: true }));
+      el.dispatchEvent(new Event('change', { bubbles: true, composed: true }));
+    } finally {
+      programmaticWrite = false;
+    }
+  };
 
   const applyThemeVars = (el: HTMLElement, accentHex: string): void => {
     const palette = themePalette(accentHex, currentTheme);
@@ -311,12 +759,19 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     currentAccent = normalizeHex(accent) ?? DEFAULT_ACCENT;
     applyLayerStyle();
     applyThemeVars(toast, currentAccent);
+    if (catLayer) applyThemeVars(catLayer, currentAccent);
+  };
+
+  const setLanguage = (lang: UiLanguage): void => {
+    currentLang = lang;
+    if (activeCat) positionCat();
+    if (activeLongNotice) positionLongNotice();
   };
 
   const isFieldEmpty = (el: HTMLElement): boolean => {
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
       // avoid colliding with a native placeholder text; the badge still shows the suggestion.
-      if (el.placeholder.trim().length > 0) return false;
+      if (el.placeholder.trim().length > 0 && activeCat?.el !== el) return false;
       return el.value.trim().length === 0;
     }
     if (el.isContentEditable || el.getAttribute('role') === 'textbox') {
@@ -555,7 +1010,11 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
 
   const scheduleReposition = (): void => {
     if (rafId !== null) return;
-    rafId = requestAnimationFrame(reposition);
+    rafId = requestAnimationFrame(() => {
+      reposition();
+      if (activeCat) positionCat();
+      if (activeLongNotice) positionLongNotice();
+    });
   };
 
   const acceptFromTab = async (): Promise<void> => {
@@ -597,19 +1056,36 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
         .map((a) => ({ label: a.label ?? '', value: (a.value ?? '').trim() }));
       const sourceForReport = activeSource;
 
+      // Override #3: record memory-filled values synchronously before any async messaging.
+      if (sourceForReport === 'memory' && appliedFills.length > 0) {
+        recordLocalFilledMemoryValues(
+          appliedFills.map((f) => {
+            const scope = detectPersonScope(f.label);
+            const qKey = questionKeyForLabel(f.label, scope) ?? `${scope}:other`;
+            return { value: f.value, category: slotCategoryForKey(qKey, f.value) };
+          }),
+        );
+      }
+
+      const filledLong =
+        sourceForReport === 'memory' &&
+        appliedFills.some((f) => isLongAnswer(f.value));
+
       if (remainingPlan) {
         setSuggestions(remainingPlan, style, { source: sourceForReport });
-        // advance focus to the next suggested element for smooth Cursor-Tab stepping.
-        const nextAction = remainingPlan.actions[0]!;
-        const nextResolved = resolveActionElement(remainingPlan.snapshotId, nextAction);
-        if (nextAction.op === 'click') {
-          window.setTimeout(() => {
-            const liveNext = resolveActionElement(remainingPlan.snapshotId, nextAction);
-            liveNext?.element.focus({ preventScroll: false });
-            scheduleReposition();
-          }, 120);
-        } else {
-          nextResolved?.element.focus({ preventScroll: false });
+        if (!filledLong) {
+          // advance focus to the next suggested element for smooth Cursor-Tab stepping.
+          const nextAction = remainingPlan.actions[0]!;
+          const nextResolved = resolveActionElement(remainingPlan.snapshotId, nextAction);
+          if (nextAction.op === 'click') {
+            window.setTimeout(() => {
+              const liveNext = resolveActionElement(remainingPlan.snapshotId, nextAction);
+              liveNext?.element.focus({ preventScroll: false });
+              scheduleReposition();
+            }, 120);
+          } else {
+            nextResolved?.element.focus({ preventScroll: false });
+          }
         }
       } else {
         clear();
@@ -632,34 +1108,203 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     }
   };
 
+  const onInputEvent = (event: Event): void => {
+    if (programmaticWrite) return;
+    if (activeCat && event.target === activeCat.el) {
+      // First typed character hides the cat immediately and restores placeholder.
+      hideCat(true);
+    }
+    if (lastCatUndo) {
+      lastCatUndo.typedSinceFill = true;
+    }
+    if (activeLongNotice && event.target === activeLongNotice.el) {
+      hideLongNotice();
+    }
+    scheduleReposition();
+  };
+
+  const onFocusOutEvent = (event: FocusEvent): void => {
+    if (activeCat && event.target === activeCat.el) {
+      const next = event.relatedTarget;
+      // Ignore focus shift onto our own shadow chip (handled by mousedown preventDefault).
+      if (next && shadow.contains(next as Node)) return;
+      hideCat(true);
+    }
+    if (activeLongNotice && event.target === activeLongNotice.el) {
+      hideLongNotice();
+    }
+  };
+
   const onKeyDown = (event: KeyboardEvent): void => {
     if (!event.isTrusted) return;
     if (!chrome?.runtime?.id) {
       clear();
-      return;
-    }
-    if (!activePlan || !style.tabToAccept) return;
-
-    const dismissBinding = style.dismissShortcut ?? DEFAULT_SHORTCUTS.dismissSuggestion;
-    if (dismissBinding && matchesShortcut(event, dismissBinding)) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      clear();
-      chrome.runtime.sendMessage({ type: 'suggestions-dismissed' } satisfies RuntimeMessage).catch(() => {});
+      hideCat(true);
+      hideLongNotice();
       return;
     }
 
-    const acceptBinding = style.acceptShortcut ?? DEFAULT_SHORTCUTS.acceptSuggestion;
-    if (acceptBinding && matchesShortcut(event, acceptBinding)) {
-      // let the user navigate normally inside tabwhisker's own iframe.
-      const host = shadow.host;
-      if (document.activeElement === host) return;
+    // Smart Ctrl+Z / Cmd+Z: only when nothing was typed since the last cat Tab fill.
+    const isUndo =
+      (event.ctrlKey || event.metaKey) &&
+      !event.altKey &&
+      !event.shiftKey &&
+      event.key.toLowerCase() === 'z';
+    if (isUndo && lastCatUndo && !lastCatUndo.typedSinceFill) {
+      const target = lastCatUndo.el;
+      if (target.isConnected && target.value === lastCatUndo.filledValue) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        writeNativeInputValue(target, lastCatUndo.previousValue);
+        lastCatUndo = null;
+        hideLongNotice();
+        target.focus({ preventScroll: false });
+        syncListenerState();
+        return;
+      }
+      lastCatUndo = null;
+      syncListenerState();
+    }
 
+    // Override #1: single owner for Tab & Esc. Batch plan takes precedence over single-field cat.
+    if (activePlan && style.tabToAccept) {
+      const dismissBinding = style.dismissShortcut ?? DEFAULT_SHORTCUTS.dismissSuggestion;
+      if (dismissBinding && matchesShortcut(event, dismissBinding)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        clear();
+        chrome.runtime.sendMessage({ type: 'suggestions-dismissed' } satisfies RuntimeMessage).catch(() => {});
+        return;
+      }
+
+      const acceptBinding = style.acceptShortcut ?? DEFAULT_SHORTCUTS.acceptSuggestion;
+      if (acceptBinding && matchesShortcut(event, acceptBinding)) {
+        // let the user navigate normally inside tabwhisker's own iframe.
+        const host = shadow.host;
+        if (document.activeElement === host) return;
+
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        void acceptFromTab();
+      }
+      return;
+    }
+
+    if (!activeCat) return;
+
+    if (event.key === 'Escape') {
       event.preventDefault();
       event.stopImmediatePropagation();
-      void acceptFromTab();
+      escSuppressed.add(activeCat.el);
+      hideCat(true);
+      return;
+    }
+
+    if (event.key === 'Tab') {
+      if (event.shiftKey) {
+        // Shift+Tab moves backward without filling.
+        hideCat(true);
+        return;
+      }
+      if (event.ctrlKey || event.altKey || event.metaKey) return;
+
+      const cat = activeCat;
+      const el = cat.el;
+      if (!el.isConnected || el.value.trim().length > 0) {
+        hideCat(true);
+        return;
+      }
+      if (
+        isSensitiveField(extractSafetyMeta(el)) ||
+        !isElementVisiblyFillableDom(el, cat.hostEl)
+      ) {
+        hideCat(true);
+        return;
+      }
+
+      const picked = cat.match.answers[cat.selectedIndex] ?? cat.match.answers[0]!;
+      const value = picked.value;
+      const isLong = isLongAnswer(value);
+      const qKey = cat.match.questionKey;
+      const rec: FilledValueRecord = {
+        value,
+        category: slotCategoryForKey(qKey, value),
+      };
+
+      // Override #2: on long answers (>100 chars) block Tab and stay in field.
+      // On short answers let the browser move focus naturally (do NOT preventDefault!).
+      if (isLong) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+
+      restoreCatPlaceholder(cat);
+      writeNativeInputValue(el, value);
+      cat.onAutoFilled?.(el, value);
+
+      // Override #3: record filled value synchronously BEFORE any async IPC.
+      recordLocalFilledMemoryValues([rec]);
+      chrome.runtime
+        .sendMessage({ type: 'record-filled-values', memory: [rec] } satisfies RuntimeMessage)
+        .catch(() => {});
+
+      if (cat.topDomain && cat.match.answers.length > 1) {
+        chrome.runtime
+          .sendMessage({
+            type: 'set-site-preference',
+            questionKey: qKey,
+            answerId: picked.id,
+          } satisfies RuntimeMessage)
+          .catch(() => {});
+      }
+
+      lastCatUndo = {
+        el,
+        previousValue: '',
+        filledValue: value,
+        typedSinceFill: false,
+      };
+
+      // Detach this cat instance so its tap (160ms) + slide-down exit (140ms) finishes
+      // independently even when the next field immediately slides up its own cat!
+      const exitingInstance = cat.instance;
+      cat.instance = null;
+      cat.chip = null;
+      activeCat = null;
+      if (catGhost) {
+        catGhost.remove();
+        catGhost = null;
+      }
+      const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
+      if (reduce || !exitingInstance) {
+        exitingInstance?.remove();
+      } else {
+        exitingInstance.dataset.state = 'tapping';
+        const timer = window.setTimeout(() => {
+          exitingCats.delete(exitingInstance);
+          exitingInstance.remove();
+        }, 340);
+        exitingCats.set(exitingInstance, timer);
+      }
+
+      if (isLong) {
+        activeLongNotice = {
+          el,
+          domain: picked.sourceDomain ?? cat.match.sourceDomain ?? null,
+        };
+        positionLongNotice();
+      } else {
+        hideLongNotice();
+      }
+      syncListenerState();
     }
   };
+
+  const hasAnyActiveState = (): boolean =>
+    activePlan !== null ||
+    activeCat !== null ||
+    lastCatUndo !== null ||
+    activeLongNotice !== null;
 
   const attachListeners = (): void => {
     if (listenersAttached) return;
@@ -667,7 +1312,8 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     window.addEventListener('scroll', scheduleReposition, { capture: true, passive: true });
     window.addEventListener('resize', scheduleReposition, { passive: true });
     document.addEventListener('focusin', scheduleReposition, { capture: true, passive: true });
-    document.addEventListener('input', scheduleReposition, { capture: true, passive: true });
+    document.addEventListener('focusout', onFocusOutEvent, { capture: true, passive: true });
+    document.addEventListener('input', onInputEvent, { capture: true, passive: true });
     window.addEventListener('keydown', onKeyDown, true);
   };
 
@@ -677,7 +1323,8 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     window.removeEventListener('scroll', scheduleReposition, { capture: true });
     window.removeEventListener('resize', scheduleReposition);
     document.removeEventListener('focusin', scheduleReposition, { capture: true });
-    document.removeEventListener('input', scheduleReposition, { capture: true });
+    document.removeEventListener('focusout', onFocusOutEvent, { capture: true });
+    document.removeEventListener('input', onInputEvent, { capture: true });
     window.removeEventListener('keydown', onKeyDown, true);
     if (rafId !== null) {
       cancelAnimationFrame(rafId);
@@ -687,10 +1334,54 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     observer = null;
   };
 
+  const syncListenerState = (): void => {
+    if (hasAnyActiveState()) attachListeners();
+    else detachListeners();
+  };
+
+  const showCatMatch = (
+    el: HTMLInputElement | HTMLTextAreaElement,
+    match: MemoryMatch,
+    options: CatShowOptions,
+  ): void => {
+    // Override #1: never show cat ghost text on top of an active batch plan.
+    if (activePlan !== null) return;
+    if (escSuppressed.has(el)) return;
+    if (!el.isConnected || el.value.trim().length > 0) return;
+    hideCat(true);
+    currentLang = options.lang;
+
+    const originalPlaceholder = el.placeholder;
+    const placeholderCleared = originalPlaceholder.length > 0;
+    if (placeholderCleared) {
+      el.placeholder = '';
+    }
+
+    // Keep needsLightCatOutline only for grey-text readability inside the field.
+    const fieldBgColors = collectAncestorBgColors(el, true);
+
+    activeCat = {
+      el,
+      match,
+      selectedIndex: match.selectedIndex,
+      topDomain: options.topDomain,
+      hostEl: options.hostEl,
+      onAutoFilled: options.onAutoFilled,
+      originalPlaceholder,
+      placeholderCleared,
+      darkFieldBg: needsLightCatOutline(fieldBgColors),
+      instance: null,
+      chip: null,
+    };
+    attachListeners();
+    positionCat();
+  };
+
   const clear = (): void => {
     activePlan = null;
     activeSource = undefined;
-    detachListeners();
+    hideCat(true);
+    clearAllExitingCats();
     if (flashTimer !== null) {
       clearTimeout(flashTimer);
       flashTimer = null;
@@ -700,6 +1391,9 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     ghostStyleCache = new WeakMap();
     layer.replaceChildren();
     layer.dataset.active = 'false';
+    observer?.disconnect();
+    observer = null;
+    syncListenerState();
   };
 
   const setSuggestions = (
@@ -789,9 +1483,11 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     if (concealed) {
       layer.dataset.concealed = 'true';
       toast.dataset.concealed = 'true';
+      if (catLayer) catLayer.dataset.concealed = 'true';
     } else {
       delete layer.dataset.concealed;
       delete toast.dataset.concealed;
+      if (catLayer) delete catLayer.dataset.concealed;
     }
   };
 
@@ -879,6 +1575,13 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
 
   return {
     setSuggestions,
+    showCatMatch,
+    hideCat,
+    isCatSuppressed: (el: HTMLElement) => escSuppressed.has(el),
+    setLanguage,
+    getLocalFilledMemoryValues,
+    recordLocalFilledMemoryValues,
+    clearLocalFilledMemoryValues,
     updateStyle,
     setTheme,
     clear,
@@ -889,5 +1592,6 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     acceptCurrent: acceptFromTab,
     dismissCurrent,
     hasActiveSuggestions: () => activePlan !== null,
+    hasActiveCat: () => activeCat !== null,
   };
 }

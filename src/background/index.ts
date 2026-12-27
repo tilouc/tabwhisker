@@ -23,14 +23,27 @@ import type {
   DomSnapshot,
 } from '~/shared/autofill';
 import {
+  clearPendingRemember,
   clearTabFilledValues,
+  coercePendingRemember,
   detectPersonScope,
+  ignoreSiteForRemember,
+  loadMemory,
+  loadPendingRemember,
   loadTabFilledValues,
+  looksLikeSensitiveValue,
+  mergePendingRemember,
+  mergeTabFilledValues,
   questionKeyForLabel,
   recordTabFilledValues,
   runOneTimeLegacyUpgrade,
+  saveMemory,
+  savePendingRemember,
+  setSitePreferredAnswer,
   slotCategoryForKey,
   topLevelDomain,
+  transitionPendingRemember,
+  upsertMemoryAnswer,
   type FilledValueRecord,
 } from '~/shared/memory';
 import {
@@ -48,6 +61,7 @@ import {
   type CaptureReply,
   type ContentReadyReply,
   type FilledValuesReply,
+  type LocalFilledValuesReply,
   type PageContextReply,
   type PageStatusReply,
   type PanelReadyReply,
@@ -251,6 +265,45 @@ const PAINT_DELAY_MS = 40;
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 // ---------------------------------------------------------------- open state
+
+const REMEMBER_GRACE_MS = 450;
+const pendingRememberGraceTimers = new Map<number, ReturnType<typeof setTimeout>>();
+let pendingRememberLock: Promise<unknown> = Promise.resolve();
+
+function withPendingRememberLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = pendingRememberLock.then(fn, fn);
+  pendingRememberLock = next.catch(() => {});
+  return next;
+}
+
+function clearGraceTimer(tabId: number): void {
+  const timer = pendingRememberGraceTimers.get(tabId);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    pendingRememberGraceTimers.delete(tabId);
+  }
+}
+
+function scheduleGraceExpiry(tabId: number): void {
+  clearGraceTimer(tabId);
+  const timer = setTimeout(() => {
+    pendingRememberGraceTimers.delete(tabId);
+    void withPendingRememberLock(async () => {
+      const latest = await loadPendingRemember(tabId);
+      const outcome = transitionPendingRemember(latest, 'grace-expired');
+      if (outcome.action === 'clear' || !outcome.nextState) {
+        await clearPendingRemember(tabId);
+      } else if (outcome.action === 'show-bubble') {
+        await savePendingRemember(tabId, outcome.nextState);
+        const tab = await chrome.tabs.get(tabId).catch(() => null);
+        if (tab && (await ensureTopFrameInjected(tab))) {
+          void tellFrame(tabId, 0, { type: 'show-remember-bubble', state: outcome.nextState });
+        }
+      }
+    });
+  }, REMEMBER_GRACE_MS);
+  pendingRememberGraceTimers.set(tabId, timer);
+}
 
 let openTabsCache: Set<number> | null = null;
 let openTabsLock: Promise<unknown> = Promise.resolve();
@@ -586,6 +639,9 @@ async function snapshotTabFrames(
       { type: 'snapshot-page', scope },
       frameId === 0 ? 2500 : SUBFRAME_MESSAGE_TIMEOUT_MS,
     )) as SnapshotReply | null;
+    if (reply?.ok && reply.recentMemoryFills?.length) {
+      await recordTabFilledValues(tabId, { memory: reply.recentMemoryFills });
+    }
     return reply?.ok ? { frameId, snapshot: reply.snapshot } : null;
   };
 
@@ -775,6 +831,7 @@ async function routeApplyAutofill(
         type: 'apply-autofill',
         plan: run.plan,
         useCdpFallback: message.useCdpFallback === true,
+        ...(message.source ? { source: message.source } : {}),
       })) as AutofillResult | null;
     } finally {
       state.cdpActiveApplyFrames.delete(run.frameId);
@@ -1691,11 +1748,204 @@ chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse)
     case 'get-filled-values': {
       void (async () => {
         const current = await resolveTargetTab(sender);
-        const filled =
-          current?.id !== undefined
-            ? await loadTabFilledValues(current.id)
-            : { memory: [], ai: [] };
-        sendResponse({ ok: true, filled } satisfies FilledValuesReply);
+        if (current?.id === undefined) {
+          sendResponse({ ok: true, filled: { memory: [], ai: [] } } satisfies FilledValuesReply);
+          return;
+        }
+        const tabId = current.id;
+        const state = getTabFrameState(tabId);
+        const frameIds = [...state.frameIds];
+        const [stored, frameReplies] = await Promise.all([
+          loadTabFilledValues(tabId),
+          Promise.all(
+            frameIds.map(
+              (frameId) =>
+                tellFrame(
+                  tabId,
+                  frameId,
+                  { type: 'get-local-filled-values' },
+                  120,
+                ) as Promise<LocalFilledValuesReply | null>,
+            ),
+          ),
+        ]);
+        let merged = stored;
+        const newMem: FilledValueRecord[] = [];
+        const newAi: string[] = [];
+        for (const reply of frameReplies) {
+          if (!reply?.ok) continue;
+          if (Array.isArray(reply.memory)) newMem.push(...reply.memory);
+          if (Array.isArray(reply.ai)) newAi.push(...reply.ai);
+        }
+        if (newMem.length > 0 || newAi.length > 0) {
+          merged = mergeTabFilledValues(stored, { memory: newMem, ai: newAi });
+          void recordTabFilledValues(tabId, { memory: newMem, ai: newAi });
+        }
+        sendResponse({ ok: true, filled: merged } satisfies FilledValuesReply);
+      })();
+      return true;
+    }
+
+    case 'set-site-preference': {
+      void (async () => {
+        if (!sender.tab?.id || typeof message.questionKey !== 'string' || typeof message.answerId !== 'string') {
+          sendResponse({ ok: false } satisfies AckReply);
+          return;
+        }
+        const domain = topLevelDomain(sender.tab.url);
+        if (!domain) {
+          sendResponse({ ok: false } satisfies AckReply);
+          return;
+        }
+        const memory = await loadMemory();
+        const next = setSitePreferredAnswer(memory, domain, message.questionKey, message.answerId);
+        await saveMemory(next);
+        sendResponse({ ok: true } satisfies AckReply);
+      })();
+      return true;
+    }
+
+    case 'remember-candidates-update': {
+      void (async () => {
+        const tabId = sender.tab?.id;
+        if (tabId === undefined || sender.tab?.active === false || !Array.isArray(message.candidates)) {
+          sendResponse({ ok: false } satisfies AckReply);
+          return;
+        }
+        const topDomain = topLevelDomain(sender.tab?.url);
+        if (!topDomain) {
+          sendResponse({ ok: false } satisfies AckReply);
+          return;
+        }
+        const [memory, settings] = await Promise.all([loadMemory(), loadSettings()]);
+        if (settings.autofillMode === 'off' || memory.ignoredSites.includes(topDomain)) {
+          sendResponse({ ok: true } satisfies AckReply);
+          return;
+        }
+        const safety = evaluatePageSafety({
+          url: sender.tab?.url,
+          title: sender.tab?.title,
+          blockedDomains: settings.blockedDomains,
+        });
+        if (!safety.allowAutofill || safety.category === 'quizzes' || safety.category === 'emails') {
+          sendResponse({ ok: true } satisfies AckReply);
+          return;
+        }
+        const sanitized = coercePendingRemember({
+          topDomain,
+          items: message.candidates,
+          submitted: message.submitted === true,
+          shownAfterSubmit: false,
+          updatedAt: Date.now(),
+        });
+        if (!sanitized || sanitized.items.length === 0) {
+          sendResponse({ ok: true } satisfies AckReply);
+          return;
+        }
+        await withPendingRememberLock(async () => {
+          const existing = await loadPendingRemember(tabId);
+          const merged = mergePendingRemember(existing, sanitized.items, topDomain);
+          if (message.submitted === true) {
+            const outcome = transitionPendingRemember(merged, 'submit');
+            if (outcome.nextState) await savePendingRemember(tabId, outcome.nextState);
+            if (outcome.action === 'show-bubble' && outcome.nextState) {
+              clearGraceTimer(tabId);
+              void tellFrame(tabId, 0, { type: 'show-remember-bubble', state: outcome.nextState });
+            }
+          } else {
+            delete merged.loadingAt;
+            delete merged.completedAt;
+            await savePendingRemember(tabId, merged);
+            if (!merged.submitted) {
+              void tellFrame(tabId, 0, { type: 'show-remember-bubble', state: merged });
+            }
+          }
+        });
+        sendResponse({ ok: true } satisfies AckReply);
+      })();
+      return true;
+    }
+
+    case 'remember-form-submitted': {
+      void (async () => {
+        const tabId = sender.tab?.id;
+        if (tabId === undefined) {
+          sendResponse({ ok: false } satisfies AckReply);
+          return;
+        }
+        await withPendingRememberLock(async () => {
+          const existing = await loadPendingRemember(tabId);
+          const outcome = transitionPendingRemember(existing, 'submit');
+          if (!outcome.nextState) return;
+          await savePendingRemember(tabId, outcome.nextState);
+          if (outcome.action === 'show-bubble') {
+            clearGraceTimer(tabId);
+            void tellFrame(tabId, 0, { type: 'show-remember-bubble', state: outcome.nextState });
+          }
+        });
+        sendResponse({ ok: true } satisfies AckReply);
+      })();
+      return true;
+    }
+
+    case 'remember-save': {
+      void (async () => {
+        if (!isTopFrameContentSender(sender) || !Array.isArray(message.items)) {
+          sendResponse({ ok: false } satisfies AckReply);
+          return;
+        }
+        const tabId = sender.tab!.id!;
+        const topDomain = topLevelDomain(sender.tab?.url);
+        let memory = await loadMemory();
+        for (const item of message.items) {
+          if (!item || typeof item.value !== 'string' || typeof item.displayLabel !== 'string') continue;
+          const val = item.value.trim();
+          if (val.length < 2 || looksLikeSensitiveValue(val)) continue;
+          memory = upsertMemoryAnswer(memory, {
+            label: item.displayLabel,
+            value: val,
+            personScope: item.personScope,
+            mode: item.mode === 'replace' ? 'replace' : 'add',
+            sourceDomain: topDomain ?? item.sourceDomain,
+          });
+        }
+        await saveMemory(memory);
+        await clearPendingRemember(tabId);
+        void tellFrame(tabId, 0, { type: 'hide-remember-bubble' });
+        sendResponse({ ok: true } satisfies AckReply);
+      })();
+      return true;
+    }
+
+    case 'remember-ignore': {
+      void (async () => {
+        if (!isTopFrameContentSender(sender)) {
+          sendResponse({ ok: false } satisfies AckReply);
+          return;
+        }
+        const tabId = sender.tab!.id!;
+        await clearPendingRemember(tabId);
+        void tellFrame(tabId, 0, { type: 'hide-remember-bubble' });
+        sendResponse({ ok: true } satisfies AckReply);
+      })();
+      return true;
+    }
+
+    case 'remember-mute-site': {
+      void (async () => {
+        if (!isTopFrameContentSender(sender)) {
+          sendResponse({ ok: false } satisfies AckReply);
+          return;
+        }
+        const tabId = sender.tab!.id!;
+        const topDomain = topLevelDomain(sender.tab?.url);
+        if (topDomain) {
+          const memory = await loadMemory();
+          await saveMemory(ignoreSiteForRemember(memory, topDomain));
+        }
+        await clearPendingRemember(tabId);
+        void tellFrame(tabId, 0, { type: 'hide-remember-bubble' });
+        sendResponse({ ok: true } satisfies AckReply);
       })();
       return true;
     }
@@ -1807,6 +2057,9 @@ chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse)
               error: reply?.error ?? 'could not read tab content.',
             } satisfies TabContextReply);
             return;
+          }
+          if (reply.recentMemoryFills?.length) {
+            await recordTabFilledValues(targetTab.id, { memory: reply.recentMemoryFills });
           }
           sendResponse({
             ok: true,
@@ -1998,12 +2251,43 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
       state.cdpActiveApplyFrames.clear();
     }
     void clearTabFilledValues(tabId);
+    // Point 4: never delete unsubmitted answers immediately on loading (submit may arrive right after).
+    clearGraceTimer(tabId);
+    void withPendingRememberLock(async () => {
+      const pending = await loadPendingRemember(tabId);
+      const outcome = transitionPendingRemember(pending, 'loading');
+      if (outcome.action === 'clear' || !outcome.nextState) {
+        await clearPendingRemember(tabId);
+      } else {
+        await savePendingRemember(tabId, outcome.nextState);
+      }
+    });
     return;
   }
   if (info.status !== 'complete') return;
   void (async () => {
-    if (!(await isOpenForTab(tabId))) return;
-    await showIn(tab);
+    if (await isOpenForTab(tabId)) {
+      await showIn(tab);
+    }
+    // Override #4 & Point 4: background pushes the bubble only when submitted answers are waiting,
+    // or waits a short grace period for an in-flight submit message before clearing on simple reload.
+    await withPendingRememberLock(async () => {
+      const pending = await loadPendingRemember(tabId);
+      const outcome = transitionPendingRemember(pending, 'complete');
+      if (outcome.action === 'clear') {
+        clearGraceTimer(tabId);
+        await clearPendingRemember(tabId);
+      } else if (outcome.action === 'show-bubble' && outcome.nextState) {
+        clearGraceTimer(tabId);
+        await savePendingRemember(tabId, outcome.nextState);
+        if (await ensureTopFrameInjected(tab)) {
+          void tellFrame(tabId, 0, { type: 'show-remember-bubble', state: outcome.nextState });
+        }
+      } else if (outcome.action === 'wait-grace' && outcome.nextState) {
+        await savePendingRemember(tabId, outcome.nextState);
+        scheduleGraceExpiry(tabId);
+      }
+    });
   })();
 });
 
@@ -2016,9 +2300,11 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  clearGraceTimer(tabId);
   tabFrames.delete(tabId);
   void clearPanelAuthForTab(tabId);
   void setOpenForTab(tabId, false);
   void clearTabSession(tabId);
   void clearTabFilledValues(tabId);
+  void clearPendingRemember(tabId);
 });

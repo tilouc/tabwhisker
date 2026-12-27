@@ -143,12 +143,121 @@ const FR_APPLY_PAGE = `<!doctype html>
 
 const IFRAME_FORM_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>external ats form</title>
-<style>body { font: 14px system-ui, sans-serif; margin: 12px; } label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 8px; } input { padding: 6px 8px; border: 1px solid #d4d4d8; border-radius: 6px; }</style>
+<style>body { font: 14px system-ui, sans-serif; margin: 12px; background: #fff; } label { display: flex; flex-direction: column; gap: 4px; margin-bottom: 16px; } input { padding: 6px 8px; border: 1px solid #d4d4d8; border-radius: 6px; }</style>
 </head><body>
   <form>
     <label>name<input id="if-name" type="text" /></label>
     <label>email<input id="if-email" type="email" /></label>
     <label>phone<input id="if-phone" type="tel" /></label>
+    <label>github<input id="if-github" type="url" /></label>
+  </form>
+</body></html>`;
+
+const CAT_LIGHT_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>apply on light site</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 64px 48px; background: #fbfbfd; color: #18181b; }
+  form { max-width: 440px; display: flex; flex-direction: column; gap: 38px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 500; }
+  input, textarea { font: inherit; padding: 8px 10px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; color: #18181b; }
+  #tiny-city { width: 60px; }
+</style></head>
+<body>
+  <h1>internship application</h1>
+  <form id="cat-form" action="/submitted" method="get">
+    <label>email<input id="c-email" type="email" placeholder="ex: jean@mail.fr" /></label>
+    <label>phone<input id="c-phone" type="tel" /></label>
+    <label>city<input id="c-city" type="text" /></label>
+    <label>why do you want to join us?<textarea id="c-why" rows="3"></textarea></label>
+    <label>favorite stack<input id="c-stack" type="text" /></label>
+    <label>téléphone du garant<input id="c-garant" type="tel" /></label>
+    <label>city<input id="tiny-city" type="text" /></label>
+    <button type="submit">send</button>
+  </form>
+</body></html>`;
+
+const CAT_TOP_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>top edge form</title>
+<style>
+  html, body { margin: 0; padding: 4px 12px; background: #fbfbfd; font: 15px system-ui, sans-serif; }
+  input { font: inherit; padding: 6px 10px; border: 1px solid #d4d4d8; border-radius: 6px; width: 280px; background: #fff; color: #18181b; }
+</style></head>
+<body>
+  <input id="top-email" type="email" aria-label="email" />
+</body></html>`;
+
+const CAT_DARK_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>dark apply</title>
+<style>
+  html, body { margin: 0; padding: 72px 48px; background: #111113; color: #f4f4f5; font: 15px system-ui, sans-serif; }
+  label { display: flex; flex-direction: column; gap: 6px; max-width: 380px; font-size: 13px; }
+  input { font: inherit; padding: 8px 10px; border: 1px solid #3f3f46; border-radius: 6px; background: #18181b; color: #f4f4f5; }
+</style></head>
+<body>
+  <label>email<input id="d-email" type="email" /></label>
+</body></html>`;
+
+const CAT_BLACK_LIGHT_SETTINGS_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>pure black page</title>
+<style>
+  html, body { margin: 0; padding: 72px 48px; background: linear-gradient(135deg, #000000, #1f1f27); color: #ffffff; font: 15px system-ui, sans-serif; min-height: 100vh; }
+  label { display: flex; flex-direction: column; gap: 6px; max-width: 380px; font-size: 13px; }
+  input { font: inherit; padding: 8px 10px; border: 1px solid #52525b; border-radius: 6px; background: #09090b; color: #ffffff; }
+</style></head>
+<body>
+  <label>email<input id="b-email" type="email" /></label>
+</body></html>`;
+
+const CAT_ORG_PRENOM_PAGE = `<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>rejoins notre entreprise</title>
+<style>
+  html, body { margin: 0; padding: 56px 48px; background: #fbfbfd; color: #18181b; font: 15px system-ui, sans-serif; }
+  form { max-width: 420px; display: flex; flex-direction: column; gap: 36px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; font-weight: 500; }
+  input { font: inherit; padding: 8px 10px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; color: #18181b; }
+</style></head>
+<body>
+  <h1>rejoins notre entreprise</h1>
+  <form id="org-form">
+    <label>prénom<input id="o-first" type="text" /></label>
+    <label>nom<input id="o-last" type="text" /></label>
+    <label>email<input id="o-email" type="email" /></label>
+    <label>téléphone<input id="o-phone" type="tel" /></label>
+    <label>ville<input id="o-city" type="text" /></label>
+  </form>
+</body></html>`;
+
+const CAT_PAYMENT_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>checkout</title>
+<style>
+  html, body { margin: 0; padding: 56px 48px; background: #fbfbfd; color: #18181b; font: 15px system-ui, sans-serif; }
+  form { max-width: 420px; display: flex; flex-direction: column; gap: 20px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  input { font: inherit; padding: 8px 10px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; }
+</style></head>
+<body>
+  <form id="pay-form">
+    <label>email<input id="p-email" type="email" /></label>
+    <label>card number<input id="p-card" type="text" autocomplete="cc-number" /></label>
+  </form>
+</body></html>`;
+
+const CAT_NOISE_PAGE = `<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>boutique</title>
+<style>
+  html, body { margin: 0; padding: 56px 48px; background: #fbfbfd; color: #18181b; font: 15px system-ui, sans-serif; }
+  form { max-width: 420px; display: flex; flex-direction: column; gap: 14px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  input, textarea { font: inherit; padding: 8px 10px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; }
+</style></head>
+<body>
+  <form id="noise-form">
+    <label>rechercher<textarea id="n-search-ta" rows="2"></textarea></label>
+    <label>search products<input id="n-search" type="text" /></label>
+    <label>write a comment<textarea id="n-comment" rows="2"></textarea></label>
+    <label>message<textarea id="n-message" rows="2"></textarea></label>
+    <label>code promo<input id="n-promo" type="text" /></label>
+    <label>username<input id="n-user" type="text" /></label>
   </form>
 </body></html>`;
 
@@ -182,7 +291,47 @@ const server = createServer((request, response) => {
   }
   if (url.pathname === '/iframe-host') {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-    response.end(`<!doctype html><html><body style="padding:20px;font-family:system-ui"><h1>job board</h1><iframe id="ext-form" src="${iframeOrigin}/iframe-form" style="width:420px;height:260px;border:1px solid #ccc"></iframe></body></html>`);
+    response.end(`<!doctype html><html><body style="padding:20px;font-family:system-ui"><h1>job board</h1><iframe id="ext-form" src="${iframeOrigin}/iframe-form" style="width:420px;height:320px;border:1px solid #ccc"></iframe></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cat-light') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(CAT_LIGHT_PAGE);
+    return;
+  }
+  if (url.pathname === '/cat-top') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(CAT_TOP_PAGE);
+    return;
+  }
+  if (url.pathname === '/cat-dark') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(CAT_DARK_PAGE);
+    return;
+  }
+  if (url.pathname === '/cat-black') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(CAT_BLACK_LIGHT_SETTINGS_PAGE);
+    return;
+  }
+  if (url.pathname === '/cat-org') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(CAT_ORG_PRENOM_PAGE);
+    return;
+  }
+  if (url.pathname === '/cat-pay') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(CAT_PAYMENT_PAGE);
+    return;
+  }
+  if (url.pathname === '/cat-noise') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(CAT_NOISE_PAGE);
+    return;
+  }
+  if (url.pathname === '/submitted') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end('<!doctype html><html><body style="font-family:system-ui;padding:32px"><h1>thank you</h1></body></html>');
     return;
   }
   if (url.pathname === '/favicon.ico') {
@@ -1364,6 +1513,614 @@ try {
       JSON.stringify(iframeResult),
     );
   }
+
+  // ------------------------------------------------ stage 2: the cat & bubble
+  say('\nstage 2: the cat, single tab, chip, undo, long answer, remember bubble & light outline');
+  const stage2Page = await browser.newPage();
+  stage2Page.on('pageerror', (error) => problems.push(`stage2 page error: ${error.message}`));
+  stage2Page.on('console', (message) => {
+    if (message.type() === 'error') problems.push(`stage2 console: ${message.text()}`);
+  });
+  await stage2Page.evaluateOnNewDocument(() => {
+    window.__twClosedShadows = [];
+    const origAttach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      const sr = origAttach.call(this, init);
+      if (this.id === 'tabwhisker-host') window.__twClosedShadows.push(sr);
+      return sr;
+    };
+  });
+  await stage2Page.evaluateOnNewDocument(shim);
+
+  const longMotivation =
+    'i love building fast browser tools with typescript and clean tests because students should never retype the same application answers thirty times.';
+  const seedMemory = {
+    entries: {
+      'self:first_name': {
+        questionKey: 'self:first_name',
+        displayLabel: 'first name',
+        personScope: 'self',
+        answers: [{ id: 'a_fn1', value: 'Louis', updatedAt: 100 }],
+      },
+      'self:last_name': {
+        questionKey: 'self:last_name',
+        displayLabel: 'last name',
+        personScope: 'self',
+        answers: [{ id: 'a_ln1', value: 'Camara', updatedAt: 100 }],
+      },
+      'self:email': {
+        questionKey: 'self:email',
+        displayLabel: 'email',
+        personScope: 'self',
+        answers: [
+          { id: 'a_em2', value: 'louis.camara@ecole.fr', updatedAt: 200 },
+          { id: 'a_em1', value: 'louis.perso@mail.fr', updatedAt: 100 },
+        ],
+      },
+      'self:phone': {
+        questionKey: 'self:phone',
+        displayLabel: 'phone',
+        personScope: 'self',
+        answers: [{ id: 'a_ph1', value: '06 12 34 56 78', updatedAt: 100 }],
+      },
+      'self:city': {
+        questionKey: 'self:city',
+        displayLabel: 'city',
+        personScope: 'self',
+        answers: [{ id: 'a_ct1', value: 'Lille', updatedAt: 100 }],
+      },
+      'self:why do you want to join us': {
+        questionKey: 'self:why do you want to join us',
+        displayLabel: 'why do you want to join us',
+        personScope: 'self',
+        answers: [{ id: 'a_lg1', value: longMotivation, sourceDomain: 'acme.fr', updatedAt: 100 }],
+      },
+    },
+    sitePreferences: {},
+    ignoredSites: [],
+  };
+
+  await stage2Page.goto(`${origin}/cat-light`, { waitUntil: 'load' });
+  await stage2Page.evaluate((mem) => {
+    localStorage.setItem('local:memory', JSON.stringify(mem));
+    localStorage.setItem('local:settings', JSON.stringify({ theme: 'light', autofillMode: 'suggest', uiLanguage: 'en' }));
+    localStorage.removeItem('session:pending-remember:1');
+    localStorage.removeItem('session:filled-values:1');
+    window.__memReads = 0;
+    const origGet = chrome.storage.local.get.bind(chrome.storage.local);
+    chrome.storage.local.get = (keys) => {
+      if (keys === 'memory' || (Array.isArray(keys) && keys.includes('memory'))) {
+        window.__memReads += 1;
+      }
+      return origGet(keys);
+    };
+  }, seedMemory);
+  await stage2Page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(300);
+
+  const idleCheck = await stage2Page.evaluate(() => {
+    const sr = window.__twClosedShadows[0];
+    return {
+      memReads: window.__memReads,
+      hasCatSvg: Boolean(sr?.querySelector('.tw-cat-svg')),
+      hasBubble: Boolean(sr?.querySelector('[data-remember-bubble]')),
+    };
+  });
+  check(
+    'speed: before first click, zero memory read, zero cat SVG, zero bubble',
+    idleCheck.memReads === 0 && !idleCheck.hasCatSvg && !idleCheck.hasBubble,
+    JSON.stringify(idleCheck),
+  );
+
+  // Click email field -> cat peeks over top edge, placeholder hidden, 1/2 chip shown
+  await stage2Page.click('#c-email');
+  await pause(300);
+  const peekCheck = await stage2Page.evaluate(() => {
+    const sr = window.__twClosedShadows[0];
+    const svg = sr?.querySelector('.tw-cat-svg');
+    const wrap = sr?.querySelector('.tw-cat-instance');
+    const chip = sr?.querySelector('[data-cat-chip]');
+    const ghost = sr?.querySelector('[data-cat-ghost]');
+    const input = document.getElementById('c-email');
+    return {
+      hasSvg: Boolean(svg),
+      hasAlwaysOutline: Boolean(svg?.querySelector('.tw-cat-outline')),
+      pointerEvents: wrap ? getComputedStyle(wrap).pointerEvents : null,
+      chipText: chip?.textContent?.trim() ?? '',
+      ghostText: ghost?.textContent?.trim() ?? '',
+      placeholderWhilePeek: input.placeholder,
+      width: svg?.getAttribute('width'),
+      height: svg?.getAttribute('height'),
+    };
+  });
+  await stage2Page.screenshot({ path: resolve(out, '22-stage2-cat-out-light.png') });
+  say(`  screenshot (stage 2 cat out light): ${resolve(out, '22-stage2-cat-out-light.png')}`);
+  check(
+    'cat peeks over empty field with exact 78x32 SVG, always-on outline, 1/2 chip, hidden placeholder, and pointer-events: none',
+    peekCheck.hasSvg &&
+      peekCheck.hasAlwaysOutline &&
+      peekCheck.width === '78' &&
+      peekCheck.height === '32' &&
+      peekCheck.pointerEvents === 'none' &&
+      peekCheck.chipText === '1/2' &&
+      peekCheck.ghostText === 'louis.camara@ecole.fr' &&
+      peekCheck.placeholderWhilePeek === '',
+    JSON.stringify(peekCheck),
+  );
+
+  // Click 1/2 chip via real mouse click -> switches to 2/2 without losing focus!
+  const chipBox = await stage2Page.evaluate(() => {
+    const chip = window.__twClosedShadows[0]?.querySelector('[data-cat-chip]');
+    if (!chip) return null;
+    const r = chip.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  if (chipBox) await stage2Page.mouse.click(chipBox.x, chipBox.y);
+  await pause(120);
+  const afterChip = await stage2Page.evaluate(() => ({
+    focusedId: document.activeElement?.id,
+    chipText: window.__twClosedShadows[0]?.querySelector('[data-cat-chip]')?.textContent?.trim() ?? '',
+    ghostText: window.__twClosedShadows[0]?.querySelector('[data-cat-ghost]')?.textContent?.trim() ?? '',
+  }));
+  check(
+    'clicking 1/2 chip switches answer to 2/2 without losing field focus',
+    afterChip.focusedId === 'c-email' &&
+      afterChip.chipText === '2/2' &&
+      afterChip.ghostText === 'louis.perso@mail.fr',
+    JSON.stringify(afterChip),
+  );
+
+  // Fake synthetic Tab (isTrusted: false) must do NOTHING
+  await stage2Page.evaluate(() => {
+    document.getElementById('c-email').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }),
+    );
+  });
+  await pause(80);
+  const fakeTabVal = await stage2Page.evaluate(() => document.getElementById('c-email').value);
+  check('fake synthetic Tab (isTrusted: false) does nothing', fakeTabVal === '', fakeTabVal);
+
+  // Real Tab fills email and lets browser advance focus naturally to #c-phone!
+  // Point 6: capture 8 screenshots between 0 and 400 ms after Tab to inspect paw UP, paw DOWN,
+  // old cat sliding back down behind edge while the next cat slides up independently!
+  await stage2Page.keyboard.press('Tab');
+  const frameTimes = [0, 50, 100, 150, 200, 260, 320, 400];
+  let prevTime = 0;
+  let concurrentCatsSeen = 0;
+  for (let i = 0; i < frameTimes.length; i += 1) {
+    const targetMs = frameTimes[i];
+    if (targetMs > prevTime) await pause(targetMs - prevTime);
+    prevTime = targetMs;
+    const countNow = await stage2Page.evaluate(
+      () => window.__twClosedShadows[0]?.querySelectorAll('.tw-cat-instance').length ?? 0,
+    );
+    if (countNow >= 2) concurrentCatsSeen = Math.max(concurrentCatsSeen, countNow);
+    await stage2Page.screenshot({
+      path: resolve(out, `3${i}-paw-${String(targetMs).padStart(3, '0')}ms.png`),
+      clip: { x: 0, y: 80, width: 540, height: 260 },
+    });
+  }
+  say(`  captured 8 paw-tap frames (30-paw-000ms..37-paw-400ms), max concurrent cats: ${concurrentCatsSeen}`);
+  const afterEmailTab = await stage2Page.evaluate(() => ({
+    email: document.getElementById('c-email').value,
+    emailPlaceholder: document.getElementById('c-email').placeholder,
+    focusedId: document.activeElement?.id,
+    hasPhoneCat: Boolean(window.__twClosedShadows[0]?.querySelector('.tw-cat-svg')),
+  }));
+  check(
+    'real Tab fills email, restores placeholder verbatim, plays independent paw-tap alongside next cat, and advances focus to phone naturally',
+    afterEmailTab.email === 'louis.perso@mail.fr' &&
+      afterEmailTab.emailPlaceholder === 'ex: jean@mail.fr' &&
+      afterEmailTab.focusedId === 'c-phone' &&
+      afterEmailTab.hasPhoneCat &&
+      concurrentCatsSeen >= 2,
+    JSON.stringify({ ...afterEmailTab, concurrentCatsSeen }),
+  );
+
+  // Real Tab fills phone -> IMMEDIATELY ask get-filled-values (0 ms wait, override #3!)
+  await stage2Page.keyboard.press('Tab');
+  const instantPrivacy = await stage2Page.evaluate(async () => {
+    const reply = await chrome.runtime.sendMessage({ type: 'get-filled-values' });
+    return {
+      phone: document.getElementById('c-phone').value,
+      focusedId: document.activeElement?.id,
+      filledMem: reply?.filled?.memory ?? [],
+    };
+  });
+  await stage2Page.screenshot({ path: resolve(out, '23-stage2-field-filled.png') });
+  say(`  screenshot (stage 2 field filled): ${resolve(out, '23-stage2-field-filled.png')}`);
+  check(
+    'override #3: phone filled by cat Tab is protected with 0 ms delay before AI request',
+    instantPrivacy.phone === '06 12 34 56 78' &&
+      instantPrivacy.focusedId === 'c-city' &&
+      instantPrivacy.filledMem.some((r) => r.value === '06 12 34 56 78'),
+    JSON.stringify(instantPrivacy),
+  );
+
+  // Smart Ctrl+Z right after Tab (nothing typed since) clears phone and returns focus to #c-phone!
+  await stage2Page.keyboard.down('Control');
+  await stage2Page.keyboard.press('z');
+  await stage2Page.keyboard.up('Control');
+  await pause(120);
+  const afterCatUndo = await stage2Page.evaluate(() => ({
+    phone: document.getElementById('c-phone').value,
+    focusedId: document.activeElement?.id,
+  }));
+  check(
+    'smart Ctrl+Z clears last cat-filled field and moves focus back to it',
+    afterCatUndo.phone === '' && afterCatUndo.focusedId === 'c-phone',
+    JSON.stringify(afterCatUndo),
+  );
+
+  // Esc hides cat and suppresses that field until reload
+  await stage2Page.keyboard.press('Escape');
+  await pause(80);
+  await stage2Page.click('#c-city');
+  await pause(180);
+  await stage2Page.click('#c-phone');
+  await pause(220);
+  const afterEscReclick = await stage2Page.evaluate(() => ({
+    hasCatOnSuppressed: Boolean(window.__twClosedShadows[0]?.querySelector('.tw-cat-svg')),
+  }));
+  check('Esc hides cat and suppresses that field until reload', !afterEscReclick.hasCatOnSuppressed);
+
+  // Long answer (>100 chars): Tab fills full text, STAYS in textarea, shows written for acme.fr notice
+  await stage2Page.click('#c-why');
+  await pause(260);
+  await stage2Page.keyboard.press('Tab');
+  await pause(220);
+  const longCheck = await stage2Page.evaluate(() => ({
+    val: document.getElementById('c-why').value,
+    focusedId: document.activeElement?.id,
+    warning: window.__twClosedShadows[0]?.querySelector('[data-cat-warning]')?.textContent?.trim() ?? '',
+  }));
+  check(
+    'long answer (>100 chars) fills full text, keeps focus in field, and shows written-for warning',
+    longCheck.val === longMotivation &&
+      longCheck.focusedId === 'c-why' &&
+      longCheck.warning === 'written for acme.fr, check before sending',
+    JSON.stringify(longCheck),
+  );
+
+  // Tiny field hides cat SVG
+  await stage2Page.click('#tiny-city');
+  await pause(220);
+  const tinyCheck = await stage2Page.evaluate(() => ({
+    hasSvg: Boolean(window.__twClosedShadows[0]?.querySelector('.tw-cat-svg')),
+  }));
+  check('tiny field hides the cat SVG', !tinyCheck.hasSvg);
+
+  // Type unknown field + guarantor field -> blur -> ONE remember bubble appears (guarantor unchecked by default!)
+  await stage2Page.click('#c-stack');
+  await stage2Page.keyboard.type('typescript');
+  await stage2Page.click('#c-garant');
+  await stage2Page.keyboard.type('06 99 88 77 66');
+  await stage2Page.click('h1');
+  await pause(450);
+  const bubbleClosed = await stage2Page.evaluate(() => ({
+    pillText: window.__twClosedShadows[0]?.querySelector('[data-remember-toggle]')?.textContent?.trim() ?? '',
+  }));
+  // Click bubble pill via real mouse click to open checklist
+  const pillBox = await stage2Page.evaluate(() => {
+    const el = window.__twClosedShadows[0]?.querySelector('[data-remember-toggle]');
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  if (pillBox) await stage2Page.mouse.click(pillBox.x, pillBox.y);
+  await pause(180);
+  const bubbleOpen = await stage2Page.evaluate(() => {
+    const sr = window.__twClosedShadows[0];
+    const cbs = [...(sr?.querySelectorAll('[data-remember-index]') ?? [])];
+    return {
+      hasCard: Boolean(sr?.querySelector('[data-remember-card]')),
+      checkedStates: cbs.map((cb) => cb.checked),
+      cardText: sr?.querySelector('[data-remember-card]')?.textContent ?? '',
+      savedBeforeYes: Boolean(JSON.parse(localStorage.getItem('local:memory') || '{}').entries?.['self:favorite stack']),
+    };
+  });
+  await stage2Page.screenshot({ path: resolve(out, '27-stage2-remember-bubble-open.png') });
+  say(`  screenshot (stage 2 remember bubble open): ${resolve(out, '27-stage2-remember-bubble-open.png')}`);
+  check(
+    'remember bubble counts 2 answers, keeps guarantor unchecked by default, and saves nothing before yes',
+    bubbleClosed.pillText.includes('remember 2 answers?') &&
+      bubbleOpen.hasCard &&
+      bubbleOpen.checkedStates[0] === true &&
+      bubbleOpen.checkedStates[1] === false &&
+      bubbleOpen.cardText.includes('someone else, unchecked by default') &&
+      !bubbleOpen.savedBeforeYes,
+    JSON.stringify({ bubbleClosed, bubbleOpen }),
+  );
+
+  // Field at very top edge shifts cat to side
+  await stage2Page.goto(`${origin}/cat-top`, { waitUntil: 'load' });
+  await stage2Page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await stage2Page.click('#top-email');
+  await pause(280);
+  const topCatBox = await stage2Page.evaluate(() => {
+    const wrap = window.__twClosedShadows[0]?.querySelector('.tw-cat-instance');
+    const inp = document.getElementById('top-email').getBoundingClientRect();
+    if (!wrap) return null;
+    const wr = wrap.getBoundingClientRect();
+    return { wrapLeft: wr.left, wrapTop: wr.top, inputRight: inp.right, inputBottom: inp.bottom };
+  });
+  await stage2Page.screenshot({ path: resolve(out, '24-stage2-cat-top-edge.png') });
+  say(`  screenshot (stage 2 cat top edge): ${resolve(out, '24-stage2-cat-top-edge.png')}`);
+  check(
+    'field at very top edge shifts cat to the side (never below field)',
+    Boolean(topCatBox && topCatBox.wrapLeft >= topCatBox.inputRight - 2 && topCatBox.wrapTop < topCatBox.inputBottom),
+    JSON.stringify(topCatBox),
+  );
+
+  // Dark page screenshot
+  await stage2Page.goto(`${origin}/cat-dark`, { waitUntil: 'load' });
+  await stage2Page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await stage2Page.click('#d-email');
+  await pause(280);
+  await stage2Page.screenshot({ path: resolve(out, '25-stage2-cat-out-dark.png') });
+  say(`  screenshot (stage 2 cat out dark): ${resolve(out, '25-stage2-cat-out-dark.png')}`);
+
+  // Override #5 & Point 5: DARK GRADIENT page while settings are in LIGHT mode -> always-on light outline!
+  await stage2Page.goto(`${origin}/cat-black`, { waitUntil: 'load' });
+  await stage2Page.evaluate(() => {
+    localStorage.setItem('local:settings', JSON.stringify({ theme: 'light', autofillMode: 'suggest', uiLanguage: 'en' }));
+  });
+  await stage2Page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await stage2Page.click('#b-email');
+  await pause(280);
+  const blackOutline = await stage2Page.evaluate(() => {
+    const svg = window.__twClosedShadows[0]?.querySelector('.tw-cat-svg');
+    return Boolean(svg?.querySelector('.tw-cat-outline'));
+  });
+  await stage2Page.screenshot({ path: resolve(out, '26-stage2-cat-black-page-light-settings.png') });
+  say(`  screenshot (stage 2 dark gradient + light settings): ${resolve(out, '26-stage2-cat-black-page-light-settings.png')}`);
+  check(
+    'point 5: dark gradient page with settings in light mode shows always-on light outline around cat',
+    blackOutline,
+  );
+
+  // Point 1 + Point 6: `prénom` under `rejoins notre entreprise` shows cat AND 5 fast Tab presses fill all 5 fields with 0 leftover cats!
+  await stage2Page.goto(`${origin}/cat-org`, { waitUntil: 'load' });
+  await stage2Page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await stage2Page.click('#o-first');
+  await pause(250);
+  const prenomCat = await stage2Page.evaluate(() => ({
+    hasSvg: Boolean(window.__twClosedShadows[0]?.querySelector('.tw-cat-svg')),
+    ghost: window.__twClosedShadows[0]?.querySelector('[data-cat-ghost]')?.textContent?.trim() ?? '',
+  }));
+  check(
+    'point 1: cat comes out on prénom under "rejoins notre entreprise"',
+    prenomCat.hasSvg && prenomCat.ghost === 'Louis',
+    JSON.stringify(prenomCat),
+  );
+  // 5 fast Tab presses in a row!
+  for (let i = 0; i < 5; i += 1) {
+    await stage2Page.keyboard.press('Tab');
+    await pause(55);
+  }
+  await pause(500);
+  const fiveFast = await stage2Page.evaluate(() => ({
+    first: document.getElementById('o-first').value,
+    last: document.getElementById('o-last').value,
+    email: document.getElementById('o-email').value,
+    phone: document.getElementById('o-phone').value,
+    city: document.getElementById('o-city').value,
+    leftoverCats: window.__twClosedShadows[0]?.querySelectorAll('.tw-cat-instance').length ?? 0,
+  }));
+  check(
+    'point 6: 5 fast Tab presses fill all 5 fields (keeping site preference on email) and leave 0 cats behind',
+    fiveFast.first === 'Louis' &&
+      fiveFast.last === 'Camara' &&
+      fiveFast.email === 'louis.perso@mail.fr' &&
+      fiveFast.phone === '06 12 34 56 78' &&
+      fiveFast.city === 'Lille' &&
+      fiveFast.leftoverCats === 0,
+    JSON.stringify(fiveFast),
+  );
+
+  // Point 3: Payment form with email + card number -> NO cat, NO grey text on email!
+  await stage2Page.goto(`${origin}/cat-pay`, { waitUntil: 'load' });
+  await stage2Page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await stage2Page.click('#p-email');
+  await pause(250);
+  const payCheck = await stage2Page.evaluate(() => ({
+    hasCat: Boolean(window.__twClosedShadows[0]?.querySelector('.tw-cat-svg')),
+    hasGhost: Boolean(window.__twClosedShadows[0]?.querySelector('[data-cat-ghost]')),
+  }));
+  check(
+    'point 3: payment form (email + card number) shows no cat and no grey text on email',
+    !payCheck.hasCat && !payCheck.hasGhost,
+    JSON.stringify(payCheck),
+  );
+
+  // Point 2: Non-application page with search / comment / message / promo / username -> NO bubble!
+  await stage2Page.goto(`${origin}/cat-noise`, { waitUntil: 'load' });
+  await stage2Page.evaluate(() => localStorage.removeItem('session:pending-remember:1'));
+  await stage2Page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  for (const [sel, txt] of [
+    ['#n-search-ta', 'meilleur ramen lille'],
+    ['#n-search', 'chaussures 45'],
+    ['#n-comment', 'trop bien cette video'],
+    ['#n-message', 'salut ça va toi'],
+    ['#n-promo', 'NOEL20'],
+    ['#n-user', 'tilou'],
+  ]) {
+    await stage2Page.click(sel);
+    await stage2Page.keyboard.type(txt);
+  }
+  await stage2Page.click('body');
+  await pause(450);
+  const noiseBubble = await stage2Page.evaluate(
+    () => Boolean(window.__twClosedShadows[0]?.querySelector('[data-remember-toggle]')),
+  );
+  check(
+    'point 2: typing in search, comment, message, promo, username shows no remember bubble',
+    !noiseBubble,
+  );
+
+  // Reduced motion: cat renders without transition
+  await stage2Page.emulateMediaFeatures([{ name: 'prefers-reduced-motion', value: 'reduce' }]);
+  await stage2Page.goto(`${origin}/cat-light`, { waitUntil: 'load' });
+  await stage2Page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await stage2Page.click('#c-email');
+  await pause(120);
+  const reducedMotion = await stage2Page.evaluate(() => {
+    const mover = window.__twClosedShadows[0]?.querySelector('.tw-cat-mover');
+    return mover ? getComputedStyle(mover).transitionProperty : null;
+  });
+  check('reduced motion renders cat statically with no transition', reducedMotion === 'none', String(reducedMotion));
+  await stage2Page.close();
+
+  // Blocked / quiz page: no cat, no bubble
+  await page.goto(`${origin}/quiz`, { waitUntil: 'load' });
+  await page.evaluate((mem) => {
+    localStorage.setItem('local:memory', JSON.stringify(mem));
+  }, seedMemory);
+  await page.evaluateOnNewDocument(() => {
+    window.__quizClosedShadows = [];
+    const origAttach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      const sr = origAttach.call(this, init);
+      if (this.id === 'tabwhisker-host') window.__quizClosedShadows.push(sr);
+      return sr;
+    };
+  });
+  await page.reload({ waitUntil: 'load' });
+  await page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await page.click('#answer-working');
+  await pause(250);
+  const quizCat = await page.evaluate(() => Boolean(window.__quizClosedShadows?.[0]?.querySelector('.tw-cat-svg')));
+  check('quiz page shows no cat and no ghost text', !quizCat);
+  // Close page so its BroadcastChannel listener never intercepts messages from ifPage/ownerPage!
+  await page.close();
+
+  // Cross-origin iframe: cat peeks, real Tab fills inside iframe, and typing unknown field opens ONE bubble in top frame
+  // Note: real Chrome shares one service worker across origins; shim.js's BroadcastChannel is same-origin only,
+  // so we relay iframe worker messages to the top-frame fake worker purely inside this test.
+  const ifPage = await browser.newPage();
+  await ifPage.evaluateOnNewDocument(() => {
+    window.__ifTopShadows = [];
+    const origAttach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      const sr = origAttach.call(this, init);
+      if (this.id === 'tabwhisker-host') window.__ifTopShadows.push(sr);
+      return sr;
+    };
+  });
+  await ifPage.evaluateOnNewDocument(shim);
+  await ifPage.exposeFunction('__relayToTopWorker', async (message) => {
+    return ifPage.evaluate((msg) => window.__harnessSend(msg), message);
+  });
+  await ifPage.goto(`${origin}/iframe-host`, { waitUntil: 'load' });
+  await ifPage.evaluate((mem) => {
+    localStorage.setItem('local:memory', JSON.stringify(mem));
+    localStorage.removeItem('session:pending-remember:1');
+  }, seedMemory);
+  await ifPage.addScriptTag({ url: `${origin}/content.js` });
+  await pause(300);
+  const extStage2Frame = ifPage.frames().find((f) => f.url().startsWith(`${iframeOrigin}/iframe-form`));
+  if (extStage2Frame) {
+    await extStage2Frame.evaluate(shim);
+    await extStage2Frame.evaluate((mem) => {
+      localStorage.setItem('local:memory', JSON.stringify(mem));
+      chrome.runtime.sendMessage = (message) => window.__relayToTopWorker(message);
+    }, seedMemory);
+    await extStage2Frame.addScriptTag({ url: `${iframeOrigin}/content.js` });
+    await pause(250);
+    await extStage2Frame.click('#if-email');
+    await pause(350);
+    await ifPage.keyboard.press('Tab');
+    await pause(300);
+    await extStage2Frame.click('#if-github');
+    await ifPage.keyboard.type('https://github.com/louiscamara');
+    await extStage2Frame.click('#if-name');
+    await pause(550);
+    const ifFilled = await extStage2Frame.evaluate(() => ({
+      email: document.getElementById('if-email').value,
+      github: document.getElementById('if-github').value,
+    }));
+    const topBubbleCount = await ifPage.evaluate(() => ({
+      bubbles: window.__ifTopShadows[0]?.querySelectorAll('[data-remember-bubble]').length ?? 0,
+      text: window.__ifTopShadows[0]?.querySelector('[data-remember-toggle]')?.textContent?.trim() ?? '',
+    }));
+    check(
+      'cross-origin iframe cat peeks, real Tab fills email, and ONE remember bubble renders in top frame',
+      ifFilled.email === 'louis.camara@ecole.fr' &&
+        topBubbleCount.bubbles === 1 &&
+        topBubbleCount.text.includes('remember 1 answer?'),
+      JSON.stringify({ ifFilled, topBubbleCount }),
+    );
+  }
+  await ifPage.close();
+
+  // Override #1: fill clicked first, then Tab with cat -> fills once, never skips a field, no double ghost text
+  const ownerPage = await browser.newPage();
+  await ownerPage.evaluateOnNewDocument(() => {
+    window.__owShadows = [];
+    const origAttach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      const sr = origAttach.call(this, init);
+      if (this.id === 'tabwhisker-host') window.__owShadows.push(sr);
+      return sr;
+    };
+  });
+  await ownerPage.evaluateOnNewDocument(shim);
+  await ownerPage.goto(`${origin}/cat-light`, { waitUntil: 'load' });
+  await ownerPage.evaluate((mem) => {
+    localStorage.setItem('local:memory', JSON.stringify(mem));
+    localStorage.setItem('local:settings', JSON.stringify({ theme: 'light', autofillMode: 'suggest', uiLanguage: 'en' }));
+    localStorage.setItem('local:geometry', JSON.stringify({ x: 760, y: 24, width: 460, height: 620, opacity: 1 }));
+  }, seedMemory);
+  await ownerPage.addScriptTag({ url: `${origin}/content.js` });
+  await pause(300);
+  await ownerPage.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+  await pause(900);
+  const ownerFrame = ownerPage.frames().find((c) => c.url().startsWith(panelUrl));
+  await ownerFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
+  await pause(600);
+  const ownerStatus = await ownerFrame.evaluate(() => ({
+    status: document.querySelector('[data-autofill-status]')?.textContent?.trim() ?? '',
+    applyBtn: document.querySelector('[data-action="apply-autofill"]')?.textContent?.trim() ?? '',
+  }));
+  const beforeClickOwner = await ownerPage.evaluate(() => ({
+    layerActive: window.__owShadows[0]?.querySelector('.autofill-layer')?.dataset.active ?? null,
+    afBoxes: window.__owShadows[0]?.querySelectorAll('.af-box').length ?? 0,
+    batchGhosts: window.__owShadows[0]?.querySelectorAll('.af-ghost').length ?? 0,
+  }));
+  // Click #c-email while batch suggestions are active -> NO separate cat ghost text must appear!
+  await ownerPage.click('#c-email');
+  await pause(250);
+  const beforeTabOwner = await ownerPage.evaluate(() => ({
+    catGhosts: window.__owShadows[0]?.querySelectorAll('[data-cat-ghost]').length ?? 0,
+    batchGhosts: window.__owShadows[0]?.querySelectorAll('.af-ghost').length ?? 0,
+    afBoxes: window.__owShadows[0]?.querySelectorAll('.af-box').length ?? 0,
+    layerActive: window.__owShadows[0]?.querySelector('.autofill-layer')?.dataset.active ?? null,
+  }));
+  // Press real Tab once -> fills email ONLY (does not double-fill or skip phone!)
+  await ownerPage.keyboard.press('Tab');
+  await pause(300);
+  const afterTabOwner = await ownerPage.evaluate(() => ({
+    email: document.getElementById('c-email').value,
+    phone: document.getElementById('c-phone').value,
+    city: document.getElementById('c-city').value,
+  }));
+  check(
+    'override #1: after fill is clicked, clicking field shows no duplicate cat ghost text and one Tab fills one field once',
+    beforeTabOwner.catGhosts === 0 &&
+      beforeTabOwner.batchGhosts >= 1 &&
+      afterTabOwner.email === 'louis.camara@ecole.fr' &&
+      afterTabOwner.phone === '',
+    JSON.stringify({ ownerStatus, beforeClickOwner, beforeTabOwner, afterTabOwner }),
+  );
+  await ownerPage.close();
 
   // ----------------------------------------------------------------- errors
   say('');

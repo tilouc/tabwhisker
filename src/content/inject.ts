@@ -32,18 +32,27 @@ import {
 } from '~/shared/protocol';
 import { isSensitiveField } from '~/shared/autofill';
 import {
+  detectPersonScope,
+  questionKeyForLabel,
+  slotCategoryForKey,
+  type FilledValueRecord,
+} from '~/shared/memory';
+import {
   DEFAULT_SHORTCUTS,
   matchesShortcut,
   type ShortcutMap,
 } from '~/shared/shortcuts';
 import { executeAutofillActions, undoAutofill } from './autofill-exec';
+import { attachLazyCatController } from './cat-controller';
 import { createCircleSelect } from './circle-select';
 import { createGuidanceLayer } from './guidance-layer';
 import { createAutofillOverlay, type AutofillOverlayController } from './overlay';
+import { createRememberBubble } from './remember-bubble';
 import {
   captureDomSnapshot,
   extractSafetyMeta,
   extractStructuredPageContext,
+  resolveSnapshotElement,
 } from './snapshot';
 
 const HOST_ID = 'tabwhisker-host';
@@ -236,6 +245,14 @@ function setupSubframe(): void {
     return overlay;
   };
 
+  const catController = attachLazyCatController({
+    isTopFrame: false,
+    hostId: HOST_ID,
+    getHostEl: () => subframeHost,
+    getOverlay: ensureOverlay,
+    hasOverlay: () => overlay !== null,
+  });
+
   void chrome.storage.local.get([SETTINGS_KEY]).then((stored) => {
     if (stored[SETTINGS_KEY]) {
       const coerced = coerceSettings(stored[SETTINGS_KEY]);
@@ -286,7 +303,12 @@ function setupSubframe(): void {
       case 'snapshot-page': {
         try {
           const snapshot = captureDomSnapshot(subframeHost ?? HOST_ID, message.scope ?? 'viewport');
-          sendResponse({ ok: true, snapshot } satisfies SnapshotReply);
+          const recentMemoryFills = overlay?.getLocalFilledMemoryValues() ?? [];
+          sendResponse({
+            ok: true,
+            snapshot,
+            ...(recentMemoryFills.length > 0 ? { recentMemoryFills } : {}),
+          } satisfies SnapshotReply);
         } catch (error) {
           sendResponse({
             ok: false,
@@ -295,6 +317,14 @@ function setupSubframe(): void {
         }
         return false;
       }
+
+      case 'get-local-filled-values':
+        sendResponse({
+          ok: true,
+          memory: overlay?.getLocalFilledMemoryValues() ?? [],
+          ai: [],
+        });
+        return false;
 
       case 'conceal-for-capture':
         overlay?.setConcealed(true);
@@ -348,6 +378,23 @@ function setupSubframe(): void {
           const appliedIndices = result.outcomes
             .filter((o) => o.status === 'applied' || o.status === 'applied-cdp')
             .map((o) => o.index);
+          const appliedSet = new Set(appliedIndices);
+          const memoryRecs: FilledValueRecord[] = [];
+          for (const action of message.plan.actions) {
+            if (action.op !== 'fill' || !appliedSet.has(action.index)) continue;
+            const val = (action.value ?? '').trim();
+            if (!val) continue;
+            const resolved = resolveSnapshotElement(message.plan.snapshotId, action.index);
+            if (resolved) catController.recordAutoFilled(resolved.element, val);
+            if (message.source === 'memory') {
+              const scope = detectPersonScope(action.label);
+              const qKey = questionKeyForLabel(action.label ?? '', scope) ?? `${scope}:other`;
+              memoryRecs.push({ value: val, category: slotCategoryForKey(qKey, val) });
+            }
+          }
+          if (memoryRecs.length > 0) {
+            ensureOverlay().recordLocalFilledMemoryValues(memoryRecs);
+          }
           if (appliedIndices.length > 0 && overlay) {
             overlay.flashApplied(message.plan.snapshotId, appliedIndices);
           }
@@ -375,6 +422,8 @@ function setupSubframe(): void {
   });
 
   window.addEventListener('pagehide', () => {
+    catController.dispose();
+    overlay?.clearLocalFilledMemoryValues();
     overlay?.clear();
   });
 
@@ -638,7 +687,15 @@ function setupTopFrame(): void {
 
   shadow.append(style, sheet, frame);
   const autofillOverlay = createAutofillOverlay(shadow);
+  const rememberBubble = createRememberBubble(shadow);
   const guidanceLayer = createGuidanceLayer(shadow, HOST_ID);
+  const catController = attachLazyCatController({
+    isTopFrame: true,
+    hostId: HOST_ID,
+    getHostEl: () => host,
+    getOverlay: () => autofillOverlay,
+    hasOverlay: () => true,
+  });
   let cropRevealTimer: number | undefined;
   const clearCropRevealTimer = (): void => {
     if (cropRevealTimer !== undefined) {
@@ -693,6 +750,7 @@ function setupTopFrame(): void {
     frame.style.setProperty('--tw-win-border', palette.windowBorder);
     frame.style.setProperty('--tw-win-shadow', palette.windowShadow);
     autofillOverlay.setTheme(theme, accent);
+    rememberBubble.setTheme(theme, accent);
     guidanceLayer.setTheme(theme, accent);
     circleSelect.setTheme(theme, accent);
   };
@@ -797,6 +855,8 @@ function setupTopFrame(): void {
       const coerced = coerceSettings(stored[SETTINGS_KEY]);
       shortcuts = coerced.shortcuts;
       applyWindowTheme(coerced.theme, coerced.accent);
+      autofillOverlay.setLanguage(coerced.uiLanguage);
+      rememberBubble.setLanguage(coerced.uiLanguage);
       circleSelect.setLanguage(coerced.uiLanguage);
     }
     const parsed = readyReply as ContentReadyReply | undefined;
@@ -830,6 +890,8 @@ function setupTopFrame(): void {
       const coerced = coerceSettings(changes[SETTINGS_KEY].newValue);
       shortcuts = coerced.shortcuts;
       applyWindowTheme(coerced.theme, coerced.accent);
+      autofillOverlay.setLanguage(coerced.uiLanguage);
+      rememberBubble.setLanguage(coerced.uiLanguage);
       circleSelect.setLanguage(coerced.uiLanguage);
     }
   });
@@ -1107,7 +1169,12 @@ function setupTopFrame(): void {
       case 'snapshot-page': {
         try {
           const snapshot = captureDomSnapshot(host, message.scope ?? 'viewport');
-          sendResponse({ ok: true, snapshot } satisfies SnapshotReply);
+          const recentMemoryFills = autofillOverlay.getLocalFilledMemoryValues();
+          sendResponse({
+            ok: true,
+            snapshot,
+            ...(recentMemoryFills.length > 0 ? { recentMemoryFills } : {}),
+          } satisfies SnapshotReply);
         } catch (error) {
           sendResponse({
             ok: false,
@@ -1120,11 +1187,13 @@ function setupTopFrame(): void {
       case 'read-page-context': {
         try {
           const text = extractStructuredPageContext(HOST_ID);
+          const recentMemoryFills = autofillOverlay.getLocalFilledMemoryValues();
           sendResponse({
             ok: true,
             text,
             title: document.title || '',
             url: location.href,
+            ...(recentMemoryFills.length > 0 ? { recentMemoryFills } : {}),
           } satisfies PageContextReply);
         } catch (error) {
           sendResponse({
@@ -1134,6 +1203,25 @@ function setupTopFrame(): void {
         }
         return false;
       }
+
+      case 'get-local-filled-values':
+        sendResponse({
+          ok: true,
+          memory: autofillOverlay.getLocalFilledMemoryValues(),
+          ai: [],
+        });
+        return false;
+
+      case 'show-remember-bubble':
+        promoteHostToTopLayer();
+        rememberBubble.show(message.state);
+        sendResponse({ ok: true } satisfies AckReply);
+        return false;
+
+      case 'hide-remember-bubble':
+        rememberBubble.hide();
+        sendResponse({ ok: true } satisfies AckReply);
+        return false;
 
       case 'set-suggestions':
         promoteHostToTopLayer();
@@ -1201,6 +1289,23 @@ function setupTopFrame(): void {
           const appliedIndices = result.outcomes
             .filter((o) => o.status === 'applied' || o.status === 'applied-cdp')
             .map((o) => o.index);
+          const appliedSet = new Set(appliedIndices);
+          const memoryRecs: FilledValueRecord[] = [];
+          for (const action of message.plan.actions) {
+            if (action.op !== 'fill' || !appliedSet.has(action.index)) continue;
+            const val = (action.value ?? '').trim();
+            if (!val) continue;
+            const resolved = resolveSnapshotElement(message.plan.snapshotId, action.index);
+            if (resolved) catController.recordAutoFilled(resolved.element, val);
+            if (message.source === 'memory') {
+              const scope = detectPersonScope(action.label);
+              const qKey = questionKeyForLabel(action.label ?? '', scope) ?? `${scope}:other`;
+              memoryRecs.push({ value: val, category: slotCategoryForKey(qKey, val) });
+            }
+          }
+          if (memoryRecs.length > 0) {
+            autofillOverlay.recordLocalFilledMemoryValues(memoryRecs);
+          }
           if (appliedIndices.length > 0) {
             autofillOverlay.flashApplied(message.plan.snapshotId, appliedIndices);
           }
@@ -1254,6 +1359,8 @@ function setupTopFrame(): void {
   // is not lost in the process.
   window.addEventListener('pagehide', () => {
     clearCropRevealTimer();
+    catController.dispose();
+    autofillOverlay.clearLocalFilledMemoryValues();
     autofillOverlay.clear();
     guidanceLayer.clear();
     circleSelect.cancel(false);

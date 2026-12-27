@@ -18,7 +18,13 @@ import {
   type SnapshotField,
   type SnapshotOption,
 } from '~/shared/autofill';
-import { isFieldVisiblyFillable } from '~/shared/memory';
+import {
+  computeFormMatchContext,
+  hasKnownPersonField,
+  isCardLikeField,
+  isFieldVisiblyFillable,
+  type FormFieldSummary,
+} from '~/shared/memory';
 import { classifyPageCategory } from '~/shared/site-guard';
 
 export interface ResolvedElement {
@@ -1809,4 +1815,152 @@ export function extractStructuredPageContext(
   const combined = parts.join('\n\n').trim();
   if (combined.length <= maxChars) return combined;
   return `${combined.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+export interface SingleMemoryFieldMeta {
+  kind: 'text' | 'textarea';
+  inputType?: string;
+  autocomplete?: string;
+  label: string;
+  name?: string;
+  id?: string;
+  placeholder?: string;
+  section?: string;
+  group?: string;
+  value: string;
+  hasSiblingFirstName: boolean;
+  hasSiblingFirstOrFullNameInSection: boolean;
+  hasSiblingFirstOrFullNameInGroup: boolean;
+  hasCardFieldInForm: boolean;
+  hasPersonFieldInForm: boolean;
+}
+
+/** walks element and ancestors collecting computed background colors (for grey-text readability). */
+export function collectAncestorBgColors(
+  el: HTMLElement,
+  includeSelf = true,
+): (string | undefined)[] {
+  const win = el.ownerDocument?.defaultView ?? window;
+  const out: (string | undefined)[] = [];
+  let cursor: HTMLElement | null = includeSelf ? el : el.parentElement;
+  let depth = 0;
+  while (cursor && depth < 16) {
+    try {
+      out.push(win.getComputedStyle(cursor).backgroundColor);
+    } catch {
+      // ignore
+    }
+    cursor = cursor.parentElement;
+    depth += 1;
+  }
+  return out;
+}
+
+function collectScopeFormFields(el: HTMLElement, hostId: string): FormFieldSummary[] {
+  const scopeRoot =
+    (isInputEl(el) || isTextAreaEl(el) ? el.form : null) ??
+    el.closest('form, fieldset, section, article, dialog, [role="dialog"]') ??
+    el.ownerDocument;
+  const nodes = scopeRoot.querySelectorAll('input, textarea');
+  const out: FormFieldSummary[] = [];
+  for (const node of nodes) {
+    if (out.length >= 60) break;
+    if (!isHtmlElement(node)) continue;
+    if (node.id === hostId || node.closest(`#${hostId}`)) continue;
+    if (!isInputEl(node) && !isTextAreaEl(node)) continue;
+    if (isDisabledOrReadOnly(node)) continue;
+    const isTA = isTextAreaEl(node);
+    const inputType = isInputEl(node) ? node.type.toLowerCase() : undefined;
+    if (
+      isInputEl(node) &&
+      inputType &&
+      ['hidden', 'submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'file'].includes(inputType)
+    ) {
+      continue;
+    }
+    const group = readGroupContext(node);
+    const section = readSectionHeading(node, hostId, group);
+    const label = readAccessibleLabel(node, node, isTA ? 'textarea' : 'text');
+    const autocomplete = node.getAttribute('autocomplete') ?? undefined;
+    out.push({
+      kind: isTA ? 'textarea' : 'text',
+      ...(inputType ? { inputType } : {}),
+      ...(autocomplete ? { autocomplete } : {}),
+      label,
+      ...(node.name ? { name: node.name } : {}),
+      ...(node.id ? { id: node.id } : {}),
+      ...(node.placeholder ? { placeholder: node.placeholder } : {}),
+      ...(section ? { section } : {}),
+      ...(group ? { group } : {}),
+    });
+  }
+  return out;
+}
+
+/** inspects the field's enclosing `<form>` (or closest section) for card & known-person fields. */
+export function inspectFormFlags(
+  el: HTMLElement,
+  hostId = 'tabwhisker-host',
+): { hasCardFieldInForm: boolean; hasPersonFieldInForm: boolean } {
+  const fields = collectScopeFormFields(el, hostId);
+  return {
+    hasCardFieldInForm: fields.some((f) => isCardLikeField(f)),
+    hasPersonFieldInForm: hasKnownPersonField(fields),
+  };
+}
+
+/**
+ * Lazy single-field metadata reader for cat `focusin` — never runs a full-page
+ * snapshot scan. Uses the exact same `computeFormMatchContext` helper as the
+ * `fill` button (including `el` itself) so cat and `fill` always agree.
+ */
+export function extractSingleFieldForMemory(
+  el: HTMLElement,
+  hostId = 'tabwhisker-host',
+): SingleMemoryFieldMeta | null {
+  const isTA = isTextAreaEl(el);
+  const isInp = isInputEl(el);
+  if (!isTA && !isInp) return null;
+  const inputType = isInp ? el.type.toLowerCase() : undefined;
+  if (isInp && inputType && !['text', 'email', 'tel', 'url'].includes(inputType)) return null;
+  if (isDisabledOrReadOnly(el)) return null;
+
+  const group = readGroupContext(el);
+  const section = readSectionHeading(el, hostId, group);
+  const label = readAccessibleLabel(el, el, isTA ? 'textarea' : 'text');
+  const autocomplete = el.getAttribute('autocomplete') ?? undefined;
+  const value = el.value;
+  const targetSummary: FormFieldSummary = {
+    kind: isTA ? 'textarea' : 'text',
+    ...(inputType ? { inputType } : {}),
+    ...(autocomplete ? { autocomplete } : {}),
+    label,
+    ...(el.name ? { name: el.name } : {}),
+    ...(el.id ? { id: el.id } : {}),
+    ...(el.placeholder ? { placeholder: el.placeholder } : {}),
+    ...(section ? { section } : {}),
+    ...(group ? { group } : {}),
+  };
+
+  const formFields = collectScopeFormFields(el, hostId);
+  const ctx = computeFormMatchContext(targetSummary, formFields);
+  const hasPersonFieldInForm = hasKnownPersonField(formFields);
+
+  return {
+    kind: isTA ? 'textarea' : 'text',
+    ...(inputType ? { inputType } : {}),
+    ...(autocomplete ? { autocomplete } : {}),
+    label,
+    ...(el.name ? { name: el.name } : {}),
+    ...(el.id ? { id: el.id } : {}),
+    ...(el.placeholder ? { placeholder: el.placeholder } : {}),
+    ...(section ? { section } : {}),
+    ...(group ? { group } : {}),
+    value,
+    hasSiblingFirstName: ctx.hasSiblingFirstName === true,
+    hasSiblingFirstOrFullNameInSection: ctx.hasSiblingFirstOrFullNameInSection === true,
+    hasSiblingFirstOrFullNameInGroup: ctx.hasSiblingFirstOrFullNameInGroup === true,
+    hasCardFieldInForm: ctx.hasCardFieldInForm === true,
+    hasPersonFieldInForm,
+  };
 }

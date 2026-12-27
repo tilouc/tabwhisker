@@ -64,6 +64,12 @@ export interface MemoryMatchContext {
   allowMemory: boolean;
   /** true when the same form also contains a first-name field for the same person scope. */
   hasSiblingFirstName?: boolean;
+  /** true when the same section title contains an explicit first-name or full-name field for `self`. */
+  hasSiblingFirstOrFullNameInSection?: boolean;
+  /** true when the same fieldset/group title contains an explicit first-name or full-name field for `self`. */
+  hasSiblingFirstOrFullNameInGroup?: boolean;
+  /** true when the same form/section contains a payment card field (disables cat, grey text, fill, and bubble). */
+  hasCardFieldInForm?: boolean;
 }
 
 export interface MemoryMatch {
@@ -195,7 +201,7 @@ export function normalizeQuestion(raw: string | undefined): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\((?:required|optional|obligatoire|facultatif)\)/gi, ' ')
-    .replace(/[*•:?!,;.'"()[\]{}/\\|_+-]+/g, ' ')
+    .replace(/[*•:?!,;.'"()[\]{}/\\|_+&-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 120);
@@ -271,8 +277,11 @@ const SYNONYM_SLOTS: Readonly<Record<string, string>> = {
   nom: 'name',
   'nom complet': 'name',
   'prenom et nom': 'name',
+  'prenom nom': 'name',
   'first and last name': 'name',
+  'first last name': 'name',
   'nom et prenom': 'name_last_first',
+  'nom prenom': 'name_last_first',
   'last and first name': 'name_last_first',
   'votre nom': 'name',
   // first name
@@ -336,6 +345,8 @@ const SYNONYM_SLOTS: Readonly<Record<string, string>> = {
   'current city': 'city',
   ville: 'city',
   'ville actuelle': 'city',
+  'ville de residence': 'city',
+  'ville commune': 'city',
   commune: 'city',
   // country
   country: 'country',
@@ -444,16 +455,39 @@ function resolveSlot(normText: string): string | null {
   return afterPrefix;
 }
 
+const ORG_SECTION_WORDS_RE =
+  /\b(?:entreprise|company|societe|ecole|school|universite|university|organization|organisation)\b/g;
+
+const SECTION_ALWAYS_BLOCK_RE =
+  /\b(?:lieu\s+de\s+naissance|place\s+of\s+birth|facturation|billing|livraison|shipping|etablissement)\b/;
+
 function isDisqualifiedByContext(
   slot: string,
-  ...parts: (string | undefined)[]
+  label: string | undefined,
+  section: string | undefined,
+  group: string | undefined,
+  allowOrgInSection = false,
+  allowOrgInGroup = false,
+  skipLabelDisq = false,
 ): boolean {
   const baseSlot = slot === 'name_last_first' ? 'name' : slot;
   const disq = COMPOUND_DISQUALIFIERS[baseSlot];
   if (!disq) return false;
-  for (const part of parts) {
-    const norm = normalizeQuestion(part);
-    if (norm && disq.test(norm)) return true;
+  if (!skipLabelDisq) {
+    const normLabel = normalizeQuestion(label);
+    if (normLabel && disq.test(normLabel)) return true;
+  }
+  const normSection = normalizeQuestion(section);
+  if (normSection) {
+    if (SECTION_ALWAYS_BLOCK_RE.test(normSection)) return true;
+    const cleaned = allowOrgInSection ? normSection.replace(ORG_SECTION_WORDS_RE, ' ') : normSection;
+    if (disq.test(cleaned)) return true;
+  }
+  const normGroup = normalizeQuestion(group);
+  if (normGroup) {
+    if (SECTION_ALWAYS_BLOCK_RE.test(normGroup)) return true;
+    const cleaned = allowOrgInGroup ? normGroup.replace(ORG_SECTION_WORDS_RE, ' ') : normGroup;
+    if (disq.test(cleaned)) return true;
   }
   return false;
 }
@@ -580,6 +614,7 @@ export function matchFieldFromMemory(
   context: MemoryMatchContext,
 ): MemoryMatch | null {
   if (!context.allowMemory) return null;
+  if (context.hasCardFieldInForm) return null;
   if (!isMemoryEligibleField(field)) return null;
   if ((field.value ?? '').trim().length > 0) return null;
   if (
@@ -620,9 +655,30 @@ export function matchFieldFromMemory(
   }
 
   // Respect section & group titles using the same "not me" disqualifiers as the label.
+  // Organization words in a heading/section do not block `self` fields when that same
+  // heading/group contains an explicit first-name or full-name field.
   if (effectiveSlot) {
     const checkSlot = effectiveSlot === 'name_last_first' ? 'name' : effectiveSlot;
-    if (isDisqualifiedByContext(checkSlot, field.label, field.section, field.group)) {
+    const allowOrgInSection =
+      personScope === 'self' && context.hasSiblingFirstOrFullNameInSection === true;
+    const allowOrgInGroup =
+      personScope === 'self' && context.hasSiblingFirstOrFullNameInGroup === true;
+    const isExactLabelSynonym = Boolean(
+      candidateLabel &&
+        effectiveSlot === labelSlot &&
+        Object.prototype.hasOwnProperty.call(SYNONYM_SLOTS, candidateLabel),
+    );
+    if (
+      isDisqualifiedByContext(
+        checkSlot,
+        field.label,
+        field.section,
+        field.group,
+        allowOrgInSection,
+        allowOrgInGroup,
+        isExactLabelSynonym,
+      )
+    ) {
       return null;
     }
     if (acSlot && !labelSlot && isDisqualifiedForAutocomplete(normLabel, acSlot)) {
@@ -691,27 +747,172 @@ function isFirstNameField(
   return resolveSlot(candidate) === 'first_name';
 }
 
+function isExplicitFirstOrFullNameField(
+  field: Pick<SnapshotField, 'kind' | 'inputType' | 'autocomplete' | 'label' | 'section' | 'group'>,
+): boolean {
+  if (detectPersonScope(field.label) !== 'self') return false;
+  const acSlot = resolveAutocompleteSlot(field.autocomplete);
+  if (acSlot === 'first_name' || acSlot === 'name') return true;
+  const normLabel = normalizeQuestion(field.label);
+  if (!normLabel || isAmbiguousBareName(normLabel)) return false;
+  const slot = resolveSlot(normLabel);
+  if (slot !== 'first_name' && slot !== 'name' && slot !== 'name_last_first') return false;
+  const checkSlot = slot === 'name_last_first' ? 'name' : slot;
+  const disq = COMPOUND_DISQUALIFIERS[checkSlot];
+  return !disq || !disq.test(normLabel);
+}
+
+const CARD_FIELD_LABEL_RE =
+  /\b(?:card\s*number|credit\s*card|debit\s*card|cardholder|card\s*holder|name\s+on\s+card|numero\s+de\s+carte|n\s*de\s+carte|carte\s+bancaire|carte\s+de\s+credit|carte\s+de\s+paiement|carte\s+bleue|titulaire\s+de\s+la\s+carte|cvv|cvc|csc|cryptogramme|expiry(?:\s+date)?|expiration(?:\s+date)?|date\s+d\s+expiration|iban)\b/;
+
+/** detects payment card fields (explicitly excluding ID/health cards like carte d'identité). */
+export function isCardLikeField(field: {
+  autocomplete?: string;
+  label?: string;
+  name?: string;
+  id?: string;
+  placeholder?: string;
+}): boolean {
+  const ac = (field.autocomplete ?? '').toLowerCase();
+  if (/\bcc-(?:number|name|given-name|additional-name|family-name|exp|exp-month|exp-year|csc|type)\b/.test(ac)) {
+    return true;
+  }
+  const norm = normalizeQuestion(
+    [field.label, field.name, field.id, field.placeholder].filter(Boolean).join(' '),
+  );
+  if (!norm) return false;
+  if (/\b(?:identite|identity|vitale|etudiant|student|sejour|bus|transport|fidelite|loyalty|bibliotheque|library)\b/.test(norm)) {
+    return false;
+  }
+  return CARD_FIELD_LABEL_RE.test(norm);
+}
+
+export type FormFieldSummary = Pick<
+  SnapshotField,
+  'kind' | 'inputType' | 'autocomplete' | 'label' | 'section' | 'group'
+> & { name?: string; id?: string; placeholder?: string };
+
+/**
+ * Single shared form-context computation used by BOTH the `fill` button
+ * (`buildMemoryPlan`) and the single-field cat (`extractSingleFieldForMemory`)
+ * so they always agree on every field — including a first-name field proving
+ * its own section is about a person.
+ */
+export function computeFormMatchContext(
+  target: FormFieldSummary,
+  formFields: readonly FormFieldSummary[],
+): Pick<
+  MemoryMatchContext,
+  | 'hasSiblingFirstName'
+  | 'hasSiblingFirstOrFullNameInSection'
+  | 'hasSiblingFirstOrFullNameInGroup'
+  | 'hasCardFieldInForm'
+> {
+  const targetScope = detectPersonScope(target.label, target.section, target.group);
+  const targetSection = normalizeQuestion(target.section);
+  const targetGroup = normalizeQuestion(target.group);
+
+  let hasSiblingFirstName = false;
+  let hasSiblingFirstOrFullNameInSection = false;
+  let hasSiblingFirstOrFullNameInGroup = false;
+  let hasCardFieldInForm = false;
+
+  for (const field of formFields) {
+    if (isCardLikeField(field)) {
+      hasCardFieldInForm = true;
+    }
+    if (!isMemoryEligibleField(field)) continue;
+    if (isFirstNameField(field)) {
+      const fScope = detectPersonScope(field.label, field.section, field.group);
+      if (fScope === targetScope) hasSiblingFirstName = true;
+    }
+    if (isExplicitFirstOrFullNameField(field)) {
+      if (targetSection && normalizeQuestion(field.section) === targetSection) {
+        hasSiblingFirstOrFullNameInSection = true;
+      }
+      if (targetGroup && normalizeQuestion(field.group) === targetGroup) {
+        hasSiblingFirstOrFullNameInGroup = true;
+      }
+    }
+  }
+
+  return {
+    hasSiblingFirstName,
+    hasSiblingFirstOrFullNameInSection,
+    hasSiblingFirstOrFullNameInGroup,
+    hasCardFieldInForm,
+  };
+}
+
+const PERSON_ANCHOR_SLOTS = new Set([
+  'first_name',
+  'last_name',
+  'name',
+  'name_last_first',
+  'phone',
+  'address',
+  'city',
+]);
+
+/**
+ * True when a form/section contains a known person field (first name, last name,
+ * full name, phone, address, or city). An email alone is NOT enough.
+ */
+export function hasKnownPersonField(fields: readonly FormFieldSummary[]): boolean {
+  for (const field of fields) {
+    if (!isMemoryEligibleField(field)) continue;
+    if (isCardLikeField(field)) continue;
+    const acSlot = resolveAutocompleteSlot(field.autocomplete);
+    if (acSlot && PERSON_ANCHOR_SLOTS.has(acSlot)) return true;
+    const scope = detectPersonScope(field.label, field.section, field.group);
+    const norm = normalizeQuestion(field.label);
+    const candidate = scope === 'self' ? norm : stripPersonPhrases(norm);
+    const slot = resolveSlot(candidate);
+    if (slot && PERSON_ANCHOR_SLOTS.has(slot)) {
+      const checkSlot = slot === 'name_last_first' ? 'name' : slot;
+      const isExact = Object.prototype.hasOwnProperty.call(SYNONYM_SLOTS, candidate);
+      if (!isDisqualifiedByContext(checkSlot, field.label, field.section, field.group, false, false, isExact)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+const REMEMBER_EXCLUDED_RE =
+  /\b(?:search|rechercher|recherche|chercher|query|comment|commentaire|write\s+a\s+comment|leave\s+a\s+comment|message|your\s+message|votre\s+message|ecrire\s+un\s+message|promo|promo\s+code|code\s+promo|coupon|voucher|discount|reduction|gift\s+code|gift\s+card|code\s+cadeau|carte\s+cadeau|bon\s+d\s+achat|username|user\s+name|nom\s+d\s+utilisateur|identifiant|login|pseudo|captcha|recaptcha|hcaptcha|turnstile|quantity|qty|quantite|qte)\b/;
+
+/** excludes noisy non-reusable fields from the remember bubble even inside an application form. */
+export function isExcludedFromRememberBubble(field: {
+  inputType?: string;
+  label?: string;
+  name?: string;
+  id?: string;
+  placeholder?: string;
+}): boolean {
+  if ((field.inputType ?? '').toLowerCase() === 'search') return true;
+  const norm = normalizeQuestion(
+    [field.label, field.name, field.id, field.placeholder].filter(Boolean).join(' '),
+  );
+  if (!norm) return false;
+  return REMEMBER_EXCLUDED_RE.test(norm);
+}
+
 /** builds a local memory autofill plan; allows partial matches and counts unknown eligible fields. */
 export function buildMemoryPlan(
   snapshot: DomSnapshot,
   memory: MemoryStore,
   context: MemoryMatchContext,
 ): MemoryPlanResult {
-  if (!context.allowMemory || !snapshot.fields.length) {
+  if (!context.allowMemory || context.hasCardFieldInForm || !snapshot.fields.length) {
+    return { plan: null, matches: [], readyCount: 0, unknownCount: 0, unknownFieldIndices: [] };
+  }
+  if (snapshot.fields.some((f) => isCardLikeField(f))) {
     return { plan: null, matches: [], readyCount: 0, unknownCount: 0, unknownFieldIndices: [] };
   }
   const actions: AutofillAction[] = [];
   const matches: MemoryMatch[] = [];
   const unknownFieldIndices: number[] = [];
-
-  // Detect per-person sibling first-name fields so bare `nom` / `name` resolves as last name.
-  const firstNameScopes = new Set<PersonScope>();
-  for (const field of snapshot.fields) {
-    if (!isMemoryEligibleField(field)) continue;
-    if (isFirstNameField(field)) {
-      firstNameScopes.add(detectPersonScope(field.label, field.section, field.group));
-    }
-  }
 
   for (const field of snapshot.fields) {
     if (!isMemoryEligibleField(field)) continue;
@@ -729,10 +930,10 @@ export function buildMemoryPlan(
       continue;
     }
 
-    const scope = detectPersonScope(field.label, field.section, field.group);
+    const formCtx = computeFormMatchContext(field, snapshot.fields);
     const match = matchFieldFromMemory(field, memory, {
       ...context,
-      hasSiblingFirstName: firstNameScopes.has(scope),
+      ...formCtx,
     });
     if (match) {
       actions.push({
@@ -1454,4 +1655,427 @@ export async function clearTabFilledValues(tabId: number): Promise<void> {
   } catch {
     // ignore
   }
+}
+
+export function mergeTabFilledValues(
+  base: TabFilledValues,
+  patch: { memory?: FilledValueRecord[]; ai?: string[] },
+): TabFilledValues {
+  const seenMem = new Set(base.memory.map((r) => `${r.category}:${r.value}`));
+  const nextMem = [...base.memory];
+  for (const rec of patch.memory ?? []) {
+    const sig = `${rec.category}:${rec.value}`;
+    if (!rec.value.trim() || seenMem.has(sig)) continue;
+    seenMem.add(sig);
+    nextMem.push(rec);
+  }
+  const seenAi = new Set(base.ai);
+  const nextAi = [...base.ai];
+  for (const val of patch.ai ?? []) {
+    if (!val.trim() || seenAi.has(val)) continue;
+    seenAi.add(val);
+    nextAi.push(val);
+  }
+  return { memory: nextMem, ai: nextAi };
+}
+
+// --- Stage 2: Remember-bubble candidates, pending session storage & cat outline luminance ---
+
+export interface PendingRememberCandidate {
+  questionKey: string;
+  displayLabel: string;
+  personScope: PersonScope;
+  value: string;
+  checked: boolean;
+  isConflict: boolean;
+  mode: 'add' | 'replace';
+  existingValue?: string;
+  sourceDomain?: string;
+}
+
+export interface PendingRememberState {
+  topDomain: string;
+  items: PendingRememberCandidate[];
+  submitted: boolean;
+  shownAfterSubmit: boolean;
+  /** set when navigation starts before submit arrives, so loading->submit order never drops waiting answers. */
+  loadingAt?: number;
+  /** set when navigation completes before submit arrives, waiting briefly for an in-flight submit message. */
+  completedAt?: number;
+  updatedAt: number;
+}
+
+export interface RememberFieldInput {
+  kind: SnapshotField['kind'];
+  inputType?: string;
+  autocomplete?: string;
+  label?: string;
+  name?: string;
+  id?: string;
+  placeholder?: string;
+  section?: string;
+  group?: string;
+  value: string;
+  /** value originally placed by the cat or by AI (skipped if unchanged; proposed if edited). */
+  initialAutoFilledValue?: string;
+}
+
+export interface RememberContext {
+  topLevelDomain?: string | null;
+  allowMemory: boolean;
+  allowRemember: boolean;
+  /** true when the form/section contains a known person field (first name, last name, full name, phone, address, city). */
+  hasPersonFieldInForm?: boolean;
+  /** true when the form/section contains a payment card field. */
+  hasCardFieldInForm?: boolean;
+}
+
+export function pendingRememberSessionKey(tabId: number): string {
+  return `pending-remember:${tabId}`;
+}
+
+export function buildRememberCandidates(
+  fields: RememberFieldInput[],
+  memory: MemoryStore,
+  context: RememberContext,
+): PendingRememberCandidate[] {
+  if (!context.allowMemory || !context.allowRemember || context.hasCardFieldInForm || fields.length === 0) {
+    return [];
+  }
+  if (fields.some((f) => isCardLikeField(f))) return [];
+  const hasPerson =
+    context.hasPersonFieldInForm !== undefined
+      ? context.hasPersonFieldInForm
+      : hasKnownPersonField(fields.map((f) => ({ ...f, label: f.label ?? '' })));
+  if (!hasPerson) return [];
+  const domain =
+    topLevelDomain(context.topLevelDomain ?? undefined) ??
+    (context.topLevelDomain ? context.topLevelDomain.trim().toLowerCase().replace(/^www\./, '') : null);
+  if (domain && memory.ignoredSites.includes(domain)) return [];
+
+  const firstNameScopes = new Set<PersonScope>();
+  for (const field of fields) {
+    if (!isMemoryEligibleField(field)) continue;
+    if (isFirstNameField({ ...field, label: field.label ?? '' })) {
+      firstNameScopes.add(detectPersonScope(field.label, field.section, field.group));
+    }
+  }
+
+  const byKey = new Map<string, PendingRememberCandidate>();
+  for (const field of fields) {
+    if (!isMemoryEligibleField(field)) continue;
+    if (isExcludedFromRememberBubble(field)) continue;
+    const val = (field.value ?? '').trim().slice(0, MAX_MEMORY_VALUE_LEN);
+    if (val.length < 2) continue;
+    if (field.initialAutoFilledValue !== undefined && val === field.initialAutoFilledValue.trim()) {
+      continue;
+    }
+    if (
+      isSensitiveField({
+        tagName: field.kind === 'textarea' ? 'textarea' : 'input',
+        inputType: field.inputType,
+        autocomplete: field.autocomplete,
+        label: field.label,
+        section: field.section,
+        group: field.group,
+      })
+    ) {
+      continue;
+    }
+    if (looksLikeSensitiveValue(val)) continue;
+
+    const rawLabel = (field.label ?? '').trim();
+    const personScope = detectPersonScope(rawLabel, field.section, field.group);
+    const normLabel = normalizeQuestion(rawLabel);
+    const candidateLabel = personScope === 'self' ? normLabel : stripPersonPhrases(normLabel);
+    const labelSlot = candidateLabel ? resolveSlot(candidateLabel) : null;
+    const acSlot = resolveAutocompleteSlot(field.autocomplete);
+
+    let questionKey: string | null = null;
+    if (isAmbiguousBareName(candidateLabel)) {
+      if (acSlot === 'last_name' || acSlot === 'first_name' || acSlot === 'name') {
+        questionKey = `${personScope}:${acSlot}`;
+      } else if (firstNameScopes.has(personScope)) {
+        questionKey = `${personScope}:last_name`;
+      } else {
+        questionKey = `${personScope}:name`;
+      }
+    } else if (labelSlot && labelSlot !== 'name_last_first') {
+      const disq = COMPOUND_DISQUALIFIERS[labelSlot];
+      const isExact = Object.prototype.hasOwnProperty.call(SYNONYM_SLOTS, candidateLabel);
+      if (isExact || !disq || !disq.test(candidateLabel)) {
+        questionKey = `${personScope}:${labelSlot}`;
+      }
+    } else if (!labelSlot && acSlot && !isDisqualifiedForAutocomplete(normLabel, acSlot)) {
+      questionKey = `${personScope}:${acSlot}`;
+    }
+
+    if (!questionKey) {
+      questionKey = questionKeyForLabel(rawLabel, personScope);
+    }
+    if (!questionKey || !isSafeRecordKey(questionKey)) continue;
+
+    const existing = Object.prototype.hasOwnProperty.call(memory.entries, questionKey)
+      ? memory.entries[questionKey]
+      : undefined;
+    if (existing?.answers.some((a) => a.value.trim().toLowerCase() === val.toLowerCase())) {
+      continue;
+    }
+
+    const displayLabel = rawLabel.toLowerCase() || questionKey.split(':').slice(1).join(':');
+    const candidate: PendingRememberCandidate = {
+      questionKey,
+      displayLabel,
+      personScope,
+      value: val,
+      checked: personScope === 'self',
+      isConflict: Boolean(existing && existing.answers.length > 0),
+      mode: 'add',
+      ...(existing?.answers[0]?.value ? { existingValue: existing.answers[0].value } : {}),
+      ...(domain ? { sourceDomain: domain } : {}),
+    };
+    byKey.set(questionKey, candidate);
+  }
+  return [...byKey.values()];
+}
+
+export function mergePendingRemember(
+  existing: PendingRememberState | null,
+  incoming: PendingRememberCandidate[],
+  topDomain: string,
+  now = Date.now(),
+): PendingRememberState {
+  const normDomain = topLevelDomain(topDomain) ?? topDomain.trim().toLowerCase().replace(/^www\./, '');
+  const baseItems = existing && existing.topDomain === normDomain ? existing.items : [];
+  const byKey = new Map<string, PendingRememberCandidate>();
+  for (const item of baseItems) byKey.set(item.questionKey, item);
+  for (const item of incoming) byKey.set(item.questionKey, item);
+  return {
+    topDomain: normDomain,
+    items: [...byKey.values()],
+    submitted: existing && existing.topDomain === normDomain ? existing.submitted : false,
+    shownAfterSubmit: existing && existing.topDomain === normDomain ? existing.shownAfterSubmit : false,
+    updatedAt: now,
+  };
+}
+
+export function coercePendingRemember(raw: unknown): PendingRememberState | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const input = raw as Partial<PendingRememberState>;
+  if (typeof input.topDomain !== 'string' || !Array.isArray(input.items)) return null;
+  const items: PendingRememberCandidate[] = [];
+  for (const rawItem of input.items) {
+    if (!rawItem || typeof rawItem !== 'object') continue;
+    const item = rawItem as Partial<PendingRememberCandidate>;
+    if (typeof item.questionKey !== 'string' || !isSafeRecordKey(item.questionKey)) continue;
+    if (typeof item.value !== 'string') continue;
+    const val = item.value.trim().slice(0, MAX_MEMORY_VALUE_LEN);
+    if (val.length < 2 || looksLikeSensitiveValue(val)) continue;
+    const personScope: PersonScope =
+      typeof item.personScope === 'string' && (PERSON_SCOPES as readonly string[]).includes(item.personScope)
+        ? (item.personScope as PersonScope)
+        : 'self';
+    items.push({
+      questionKey: item.questionKey,
+      displayLabel:
+        typeof item.displayLabel === 'string' && item.displayLabel.trim()
+          ? item.displayLabel.trim().slice(0, 120)
+          : item.questionKey,
+      personScope,
+      value: val,
+      checked: typeof item.checked === 'boolean' ? item.checked : personScope === 'self',
+      isConflict: item.isConflict === true,
+      mode: item.mode === 'replace' ? 'replace' : 'add',
+      ...(typeof item.existingValue === 'string' ? { existingValue: item.existingValue } : {}),
+      ...(typeof item.sourceDomain === 'string' ? { sourceDomain: item.sourceDomain } : {}),
+    });
+  }
+  if (items.length === 0) return null;
+  return {
+    topDomain: input.topDomain.toLowerCase().replace(/^www\./, ''),
+    items,
+    submitted: input.submitted === true,
+    shownAfterSubmit: input.shownAfterSubmit === true,
+    ...(typeof input.loadingAt === 'number' && Number.isFinite(input.loadingAt)
+      ? { loadingAt: input.loadingAt }
+      : {}),
+    ...(typeof input.completedAt === 'number' && Number.isFinite(input.completedAt)
+      ? { completedAt: input.completedAt }
+      : {}),
+    updatedAt: typeof input.updatedAt === 'number' && Number.isFinite(input.updatedAt) ? input.updatedAt : 0,
+  };
+}
+
+export type PendingRememberEvent = 'loading' | 'submit' | 'complete' | 'grace-expired';
+
+export interface PendingRememberTransition {
+  nextState: PendingRememberState | null;
+  action: 'none' | 'show-bubble' | 'wait-grace' | 'clear';
+}
+
+/**
+ * Pure state machine handling all races between `submit` and `tabs.onUpdated`
+ * (`submit -> loading -> complete`, `loading -> submit -> complete`,
+ * `loading -> complete -> submit`), while still clearing on a simple reload.
+ */
+export function transitionPendingRemember(
+  state: PendingRememberState | null,
+  event: PendingRememberEvent,
+  now = Date.now(),
+): PendingRememberTransition {
+  if (!state) return { nextState: null, action: 'none' };
+  switch (event) {
+    case 'submit': {
+      const next: PendingRememberState = {
+        topDomain: state.topDomain,
+        items: state.items,
+        submitted: true,
+        shownAfterSubmit: false,
+        updatedAt: now,
+      };
+      if (state.completedAt !== undefined && !state.shownAfterSubmit) {
+        return {
+          nextState: { ...next, shownAfterSubmit: true },
+          action: 'show-bubble',
+        };
+      }
+      if (state.loadingAt !== undefined) next.loadingAt = state.loadingAt;
+      return { nextState: next, action: 'none' };
+    }
+    case 'loading': {
+      if (state.shownAfterSubmit) {
+        return { nextState: null, action: 'clear' };
+      }
+      const next: PendingRememberState = {
+        topDomain: state.topDomain,
+        items: state.items,
+        submitted: state.submitted,
+        shownAfterSubmit: false,
+        loadingAt: now,
+        updatedAt: now,
+      };
+      return { nextState: next, action: 'none' };
+    }
+    case 'complete': {
+      if (state.shownAfterSubmit) {
+        return { nextState: null, action: 'clear' };
+      }
+      if (state.submitted) {
+        return {
+          nextState: {
+            topDomain: state.topDomain,
+            items: state.items,
+            submitted: true,
+            shownAfterSubmit: true,
+            updatedAt: now,
+          },
+          action: 'show-bubble',
+        };
+      }
+      return {
+        nextState: {
+          topDomain: state.topDomain,
+          items: state.items,
+          submitted: false,
+          shownAfterSubmit: false,
+          ...(state.loadingAt !== undefined ? { loadingAt: state.loadingAt } : {}),
+          completedAt: now,
+          updatedAt: now,
+        },
+        action: 'wait-grace',
+      };
+    }
+    case 'grace-expired': {
+      if (state.submitted && !state.shownAfterSubmit) {
+        return {
+          nextState: {
+            topDomain: state.topDomain,
+            items: state.items,
+            submitted: true,
+            shownAfterSubmit: true,
+            updatedAt: now,
+          },
+          action: 'show-bubble',
+        };
+      }
+      if (!state.submitted) {
+        return { nextState: null, action: 'clear' };
+      }
+      return { nextState: state, action: 'none' };
+    }
+  }
+}
+
+export async function loadPendingRemember(tabId: number): Promise<PendingRememberState | null> {
+  try {
+    const key = pendingRememberSessionKey(tabId);
+    const stored = await chrome.storage.session.get(key);
+    return coercePendingRemember(stored[key]);
+  } catch {
+    return null;
+  }
+}
+
+export async function savePendingRemember(tabId: number, state: PendingRememberState): Promise<void> {
+  try {
+    const clean = coercePendingRemember(state);
+    const key = pendingRememberSessionKey(tabId);
+    if (!clean) {
+      await chrome.storage.session.remove(key);
+      return;
+    }
+    await chrome.storage.session.set({ [key]: clean });
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearPendingRemember(tabId: number): Promise<void> {
+  try {
+    await chrome.storage.session.remove(pendingRememberSessionKey(tabId));
+  } catch {
+    // ignore
+  }
+}
+
+function parseRgbColor(raw: string | undefined): { r: number; g: number; b: number; a: number } | null {
+  if (!raw) return null;
+  const s = raw.trim().toLowerCase();
+  if (!s || s === 'transparent') return { r: 0, g: 0, b: 0, a: 0 };
+  const srgb = /^color\(\s*srgb\s+([0-9.]+)\s+([0-9.]+)\s+([0-9.]+)(?:\s*\/\s*([0-9.]+)(%?))?\s*\)$/.exec(s);
+  if (srgb) {
+    const r = Math.min(255, Math.max(0, Number.parseFloat(srgb[1]!) * 255));
+    const g = Math.min(255, Math.max(0, Number.parseFloat(srgb[2]!) * 255));
+    const b = Math.min(255, Math.max(0, Number.parseFloat(srgb[3]!) * 255));
+    const rawA = srgb[4] !== undefined ? Number.parseFloat(srgb[4]) : 1;
+    const a = srgb[5] === '%' ? rawA / 100 : rawA;
+    return Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b) && Number.isFinite(a)
+      ? { r, g, b, a }
+      : null;
+  }
+  const fn = /^rgba?\(\s*([0-9.]+)[,\s]+([0-9.]+)[,\s]+([0-9.]+)(?:\s*[,/]\s*([0-9.]+)(%?))?\s*\)$/.exec(s);
+  if (!fn) return null;
+  const r = Math.min(255, Math.max(0, Number.parseFloat(fn[1]!)));
+  const g = Math.min(255, Math.max(0, Number.parseFloat(fn[2]!)));
+  const b = Math.min(255, Math.max(0, Number.parseFloat(fn[3]!)));
+  const rawA = fn[4] !== undefined ? Number.parseFloat(fn[4]) : 1;
+  const a = fn[5] === '%' ? rawA / 100 : rawA;
+  return Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b) && Number.isFinite(a)
+    ? { r, g, b, a }
+    : null;
+}
+
+/**
+ * Determines whether the black cat needs a thin light rim outline based on the
+ * real computed background colors behind it (NOT the user's light/dark setting).
+ * Transparent or unknown backgrounds default to true so the cat stays readable.
+ */
+export function needsLightCatOutline(bgColors: (string | undefined)[]): boolean {
+  for (const raw of bgColors) {
+    const parsed = parseRgbColor(raw);
+    if (!parsed || parsed.a < 0.5) continue;
+    const lum = (0.2126 * parsed.r + 0.7152 * parsed.g + 0.0722 * parsed.b) / 255;
+    return lum < 0.5;
+  }
+  return true;
 }
