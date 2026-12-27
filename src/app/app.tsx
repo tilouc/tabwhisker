@@ -24,6 +24,13 @@ import { ChatTab, type ChatSeed, type SolveHandle } from '~/app/tabs/chat';
 import { useMemory } from '~/app/state/memory';
 import { preloadSettingsAndKeys, SettingsProvider, useSettings } from '~/app/state/settings';
 import { BUILD_ID, isStaleWorkerBuild } from '~/shared/build-id';
+import {
+  CONSENT_KEY,
+  grantConsent,
+  hasValidConsent,
+  loadConsent,
+  PRIVACY_URL,
+} from '~/shared/consent';
 import { quoteSelection } from '~/llm/prompts';
 import { providerReadiness } from '~/llm/models';
 import { t, type I18nKey, type UiLanguage } from '~/shared/i18n';
@@ -461,6 +468,68 @@ function MemoryWelcomeCard({
   );
 }
 
+function ConsentCard({
+  lang,
+  onAgree,
+  onNotNow,
+}: {
+  lang: UiLanguage;
+  onAgree: () => void;
+  onNotNow: () => void;
+}): JSX.Element {
+  return (
+    <div
+      data-consent-card
+      className="flex flex-1 flex-col justify-center gap-4 overflow-y-auto px-4 py-5"
+    >
+      <div className="flex flex-col gap-2.5 rounded-md border border-border bg-elevated p-4">
+        <h1 className="tw-display m-0 text-md font-semibold text-foreground">
+          {t(lang, 'consent.title')}
+        </h1>
+        <p className="m-0 text-xs leading-relaxed text-foreground">
+          {t(lang, 'consent.p1')}
+        </p>
+        <p className="m-0 text-xs leading-relaxed text-foreground">
+          {t(lang, 'consent.p2')}
+        </p>
+        <p className="m-0 text-xs leading-relaxed text-foreground">
+          {t(lang, 'consent.p3')}
+        </p>
+        <p className="m-0 text-xs leading-relaxed text-foreground">
+          {t(lang, 'consent.p4')}
+        </p>
+        <a
+          href={PRIVACY_URL}
+          target="_blank"
+          rel="noreferrer"
+          data-consent-privacy-link
+          className="self-start text-xs text-accent underline-offset-2 transition-colors duration-150 hover:text-accent-hover hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-elevated"
+        >
+          {t(lang, 'consent.privacyLink')}
+        </a>
+        <div className="flex flex-wrap items-center gap-2 pt-2">
+          <Button
+            tone="accent"
+            size="md"
+            data-action="consent-agree"
+            onClick={onAgree}
+          >
+            {t(lang, 'consent.agree')}
+          </Button>
+          <Button
+            tone="quiet"
+            size="md"
+            data-action="consent-not-now"
+            onClick={onNotNow}
+          >
+            {t(lang, 'consent.notNow')}
+          </Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function TabwhiskerShell({
   isFramed,
   initialPending,
@@ -481,6 +550,9 @@ function TabwhiskerShell({
     startChromeAiCheck,
     setTheme,
   } = useSettings();
+  const [consentLoaded, setConsentLoaded] = useState(false);
+  const [consented, setConsented] = useState(false);
+  const [sessionState, setSessionState] = useState<TabSessionState>(() => initialSession);
   const [tab, setTab] = useState<TabId>(() =>
     initialSession.tab === 'settings' ? 'settings' : 'chat',
   );
@@ -495,12 +567,42 @@ function TabwhiskerShell({
     settings: null,
   });
 
+  useEffect(() => {
+    let alive = true;
+    void loadConsent().then((record) => {
+      if (!alive) return;
+      setConsented(record !== null);
+      setConsentLoaded(true);
+    });
+    const onChanged = (
+      changes: Record<string, chrome.storage.StorageChange>,
+      areaName: string,
+    ): void => {
+      if (!alive || areaName !== 'local' || !(CONSENT_KEY in changes)) return;
+      const nextOk = hasValidConsent(changes[CONSENT_KEY]?.newValue);
+      setConsentLoaded(true);
+      setConsented(nextOk);
+      if (!nextOk) {
+        setTab('chat');
+        setPageGuard(null);
+        setGuidanceCount(0);
+        setModelThinking(false);
+        setSessionState(emptyTabSession());
+      }
+    };
+    chrome.storage?.onChanged?.addListener?.(onChanged);
+    return () => {
+      alive = false;
+      chrome.storage?.onChanged?.removeListener?.(onChanged);
+    };
+  }, []);
+
   const selectTab = useCallback(
     (next: TabId) => {
       setTab(next);
-      void patchTabSession(tabId, { tab: next });
+      if (consented) void patchTabSession(tabId, { tab: next });
     },
-    [tabId],
+    [consented, tabId],
   );
 
   const register = useCallback((handle: SolveHandle | null) => {
@@ -544,10 +646,11 @@ function TabwhiskerShell({
       .catch(() => null)) as PanelReadyReply | null;
     if (!pending || pending.authorized === false) return;
     if (maybeReloadStaleWorker(pending.buildId)) return;
-    applyPending(pending);
-  }, [applyPending]);
+    if (consented) applyPending(pending);
+  }, [applyPending, consented]);
 
   useEffect(() => {
+    if (!consentLoaded || !consented) return;
     if (!consumedInitialRef.current) {
       consumedInitialRef.current = true;
       if (initialPending) {
@@ -563,7 +666,7 @@ function TabwhiskerShell({
     };
     chrome.runtime.onMessage.addListener(onRuntime);
     return () => chrome.runtime.onMessage.removeListener(onRuntime);
-  }, [applyPending, drain, initialPending]);
+  }, [applyPending, consentLoaded, consented, drain, initialPending]);
 
   // mirror user-customized modifier shortcuts inside the iframe too so they work
   // regardless of whether focus is on the host page or inside the floating window.
@@ -599,6 +702,7 @@ function TabwhiskerShell({
   // ------------------------------------------------------------- page guard
 
   useEffect(() => {
+    if (!consentLoaded || !consented) return;
     let alive = true;
     const refreshPageStatus = () => {
       chrome.runtime
@@ -621,7 +725,22 @@ function TabwhiskerShell({
       window.removeEventListener('focus', refreshPageStatus);
       document.removeEventListener('visibilitychange', onVis);
     };
-  }, [settings.blockedDomains, tab]);
+  }, [consentLoaded, consented, settings.blockedDomains, tab]);
+
+  const handleAgreeConsent = useCallback(() => {
+    void grantConsent().then(() => {
+      setTab('chat');
+      setConsented(true);
+    });
+  }, []);
+
+  const handleNotNowConsent = useCallback(() => {
+    if (isFramed) {
+      toHost({ channel: FRAME_CHANNEL, type: 'close' });
+    } else {
+      chrome.runtime.sendMessage({ type: 'close-window' } satisfies RuntimeMessage).catch(() => {});
+    }
+  }, [isFramed]);
 
   const clearGuidanceMarks = useCallback(() => {
     setGuidanceCount(0);
@@ -721,57 +840,61 @@ function TabwhiskerShell({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
-          <div
-            role="tablist"
-            aria-label={t(lang, 'header.sectionsAria')}
-            className="relative grid grid-cols-2 rounded-md border border-border bg-canvas p-0.5"
-          >
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-7 rounded-sm border border-border-strong bg-elevated transition-transform duration-[180ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
-              style={{ transform: `translateX(${activeTabIndex * 100}%)` }}
-            />
-            {TABS.map((entry, index) => {
-              const active = entry.id === tab;
-              const label = t(lang, entry.labelKey);
-              return (
-                <button
-                  key={entry.id}
-                  ref={(node) => {
-                    tabRefs.current[entry.id] = node;
-                  }}
-                  id={`tab-${entry.id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  aria-controls={`panel-${entry.id}`}
-                  aria-label={label}
-                  title={label}
-                  tabIndex={active ? 0 : -1}
-                  data-tab={entry.id}
-                  className={`relative z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface ${
-                    active ? 'text-foreground' : 'text-header-muted hover:text-header-ink'
-                  }`}
-                  onClick={() => selectTab(entry.id)}
-                  onKeyDown={(event) => onTabKeyDown(event, index)}
-                >
-                  {entry.id === 'chat' ? <IconChat size={14} /> : <IconSettings size={14} />}
-                </button>
-              );
-            })}
-          </div>
+          {consented ? (
+            <>
+              <div
+                role="tablist"
+                aria-label={t(lang, 'header.sectionsAria')}
+                className="relative grid grid-cols-2 rounded-md border border-border bg-canvas p-0.5"
+              >
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 w-7 rounded-sm border border-border-strong bg-elevated transition-transform duration-[180ms] [transition-timing-function:cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none"
+                  style={{ transform: `translateX(${activeTabIndex * 100}%)` }}
+                />
+                {TABS.map((entry, index) => {
+                  const active = entry.id === tab;
+                  const label = t(lang, entry.labelKey);
+                  return (
+                    <button
+                      key={entry.id}
+                      ref={(node) => {
+                        tabRefs.current[entry.id] = node;
+                      }}
+                      id={`tab-${entry.id}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={active}
+                      aria-controls={`panel-${entry.id}`}
+                      aria-label={label}
+                      title={label}
+                      tabIndex={active ? 0 : -1}
+                      data-tab={entry.id}
+                      className={`relative z-10 flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 focus-visible:ring-offset-surface ${
+                        active ? 'text-foreground' : 'text-header-muted hover:text-header-ink'
+                      }`}
+                      onClick={() => selectTab(entry.id)}
+                      onKeyDown={(event) => onTabKeyDown(event, index)}
+                    >
+                      {entry.id === 'chat' ? <IconChat size={14} /> : <IconSettings size={14} />}
+                    </button>
+                  );
+                })}
+              </div>
 
-          <button
-            type="button"
-            data-theme-toggle
-            onClick={toggleTheme}
-            aria-pressed={isLight}
-            aria-label={t(lang, isLight ? 'header.themeDark' : 'header.themeLight')}
-            title={t(lang, isLight ? 'header.themeDark' : 'header.themeLight')}
-            className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-header-muted transition-colors duration-[120ms] hover:bg-header-hover hover:text-header-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-          >
-            {isLight ? <IconMoon size={14} /> : <IconSun size={14} />}
-          </button>
+              <button
+                type="button"
+                data-theme-toggle
+                onClick={toggleTheme}
+                aria-pressed={isLight}
+                aria-label={t(lang, isLight ? 'header.themeDark' : 'header.themeLight')}
+                title={t(lang, isLight ? 'header.themeDark' : 'header.themeLight')}
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-header-muted transition-colors duration-[120ms] hover:bg-header-hover hover:text-header-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+              >
+                {isLight ? <IconMoon size={14} /> : <IconSun size={14} />}
+              </button>
+            </>
+          ) : null}
 
           <button
             type="button"
@@ -789,7 +912,7 @@ function TabwhiskerShell({
       </header>
 
       <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {!loaded ? (
+        {!loaded || !consentLoaded ? (
           <div className="flex flex-1 flex-col gap-3 p-3" aria-busy="true">
             <div className="flex gap-2">
               <div className="tw-scanbar h-7 w-24 rounded-md" />
@@ -801,6 +924,12 @@ function TabwhiskerShell({
               <div className="tw-scanbar h-3 w-1/2 rounded-sm" />
             </div>
           </div>
+        ) : !consented ? (
+          <ConsentCard
+            lang={lang}
+            onAgree={handleAgreeConsent}
+            onNotNow={handleNotNowConsent}
+          />
         ) : (
           <>
             {pageGuard && !pageGuard.allowed && tab !== 'settings' ? (
@@ -842,7 +971,7 @@ function TabwhiskerShell({
                 active={tab === 'chat'}
                 tabId={tabId}
                 seed={chatSeed}
-                initialState={initialSession.solve}
+                initialState={sessionState.solve}
                 onThinkingChange={setModelThinking}
                 onOpenSettings={() => selectTab('settings')}
                 register={register}

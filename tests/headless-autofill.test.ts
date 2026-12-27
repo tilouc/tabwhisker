@@ -5,6 +5,7 @@ import {
   runHeadlessAutofill,
 } from '~/background/headless-autofill';
 import type { DomSnapshot } from '~/shared/autofill';
+import { CONSENT_KEY, CURRENT_CONSENT_VERSION } from '~/shared/consent';
 import {
   emptyMemoryStore,
   MEMORY_KEY,
@@ -54,6 +55,7 @@ describe('runHeadlessAutofill & runAiFillRemaining (service worker environment)'
 
   beforeEach(() => {
     stored = {
+      [CONSENT_KEY]: { version: CURRENT_CONSENT_VERSION, date: '2026-12-27T00:00:00.000Z' },
       [SETTINGS_KEY]: { ...DEFAULT_SETTINGS, provider: 'openai', autofillMode: 'suggest' },
       [KEYS_KEY]: { ...DEFAULT_KEYS, openai: 'sk-test-12345678901234567890' },
       [MEMORY_KEY]: emptyMemoryStore(),
@@ -468,5 +470,123 @@ describe('runHeadlessAutofill & runAiFillRemaining (service worker environment)'
     const finalStatus = [...sent].reverse().find((m) => m.type === 'autofill-status');
     expect(finalStatus?.type === 'autofill-status' && finalStatus.tone).toBe('info');
     expect(finalStatus?.type === 'autofill-status' && finalStatus.text).not.toContain('chrome://');
+  });
+
+  it('does nothing and writes nothing before consent is granted', async () => {
+    delete stored[CONSENT_KEY];
+    const ensureInjected = vi.fn(async () => true);
+    const tell = vi.fn(async () => ({ ok: true, snapshot: sampleSnapshot }));
+    const captureTab = vi.fn(async () => ({ ok: true as const, dataUrl: 'data:image/jpeg;base64,AA==' }));
+    const openWindow = vi.fn(async () => true);
+    const fetchSpy = vi.fn(async () => {
+      throw new Error('fetch must never run before consent');
+    });
+    globalThis.fetch = fetchSpy as typeof fetch;
+
+    await runHeadlessAutofill(
+      { id: 42, url: sampleSnapshot.url } as chrome.tabs.Tab,
+      { ensureInjected, tell, captureTab, openWindow },
+      'page',
+    );
+    await runAiFillRemaining(
+      { id: 42, url: sampleSnapshot.url } as chrome.tabs.Tab,
+      { ensureInjected, tell, captureTab, openWindow },
+      'page',
+    );
+
+    expect(ensureInjected).not.toHaveBeenCalled();
+    expect(tell).not.toHaveBeenCalled();
+    expect(captureTab).not.toHaveBeenCalled();
+    expect(openWindow).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(Object.keys(sessionStored)).toEqual([]);
+  });
+
+  it('never takes an automatic screenshot on runAiFillRemaining even when pageText is short and no memory values were filled', async () => {
+    const sparseSnap: DomSnapshot = {
+      ...sampleSnapshot,
+      pageText: 'hi',
+    };
+    let sentBody = '';
+    const captureTab = vi.fn(async () => {
+      throw new Error('must never call captureTab automatically');
+    });
+    globalThis.fetch = vi.fn(async (_url, init) => {
+      sentBody = String(init?.body ?? '');
+      return sseResponse([
+        {
+          data: JSON.stringify({
+            choices: [
+              {
+                delta: {
+                  content: JSON.stringify({
+                    actions: [{ op: 'fill', index: 1, value: 'Alice', label: 'Customer name' }],
+                  }),
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        },
+        { data: '[DONE]' },
+      ]);
+    }) as typeof fetch;
+
+    await runAiFillRemaining(
+      { id: 42, url: sparseSnap.url } as chrome.tabs.Tab,
+      {
+        ensureInjected: vi.fn(async () => true),
+        tell: vi.fn(async (_tabId, msg) => {
+          if (msg.type === 'snapshot-page') return { ok: true, snapshot: sparseSnap };
+          return { ok: true };
+        }),
+        captureTab,
+        openWindow: vi.fn(async () => true),
+      },
+      'page',
+    );
+
+    expect(captureTab).not.toHaveBeenCalled();
+    expect(sentBody).toContain('Customer name');
+    expect(sentBody).toContain('hi');
+    expect(sentBody).not.toContain('image_url');
+  });
+
+  it('reports cantReadPage without capturing or calling AI when there are no fields to send', async () => {
+    const emptySnap: DomSnapshot = {
+      ...sampleSnapshot,
+      pageText: 'hello',
+      fields: [],
+    };
+    const captureTab = vi.fn(async () => {
+      throw new Error('must never call captureTab automatically');
+    });
+    const fetchSpy = vi.fn(async () => {
+      throw new Error('must not call fetch when no fields exist');
+    });
+    globalThis.fetch = fetchSpy as typeof fetch;
+
+    const sent: RuntimeMessage[] = [];
+    await runAiFillRemaining(
+      { id: 42, url: emptySnap.url } as chrome.tabs.Tab,
+      {
+        ensureInjected: vi.fn(async () => true),
+        tell: vi.fn(async (_tabId, msg) => {
+          sent.push(msg);
+          if (msg.type === 'snapshot-page') return { ok: true, snapshot: emptySnap };
+          return { ok: true };
+        }),
+        captureTab,
+        openWindow: vi.fn(async () => true),
+      },
+      'page',
+    );
+
+    expect(captureTab).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    const status = [...sent].reverse().find((m) => m.type === 'autofill-status');
+    expect(status?.type === 'autofill-status' && status.text).toBe(
+      "i can't read this page. take a capture if you want the ai to see it.",
+    );
   });
 });

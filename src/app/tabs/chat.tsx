@@ -760,42 +760,28 @@ export function ChatTab({
         loadMemory(),
         fetchTabFilledValues(),
       ]);
-      const hasMemoryFilledValues = filledValues.memory.length > 0;
 
-      let activeShots: Shot[] = shots.shots;
+      // Never take an automatic screenshot. An image goes to the AI only if the user took or added it.
+      const activeShots: Shot[] = shots.shots;
       let activeSnapshot: DomSnapshot | null = wantSnapshot ? latestSnapshot() : null;
-      let domOnlyFast = false;
-
-      if (!activeShots.length) {
-        if (isAutofill) {
-          const liveSnap = await fetchLiveSnapshot(scope);
-          if (liveSnap && liveSnap.fields.length > 0 && (liveSnap.pageText?.length ?? 0) >= 40) {
-            activeSnapshot = liveSnap;
-            domOnlyFast = true;
-          }
-        }
-        // Never take an automatic screenshot while memory-filled values are on the page.
-        if (!domOnlyFast && hasMemoryFilledValues) {
-          const liveSnap = activeSnapshot ?? (await fetchLiveSnapshot(scope));
-          if (liveSnap) {
-            activeSnapshot = liveSnap;
-            domOnlyFast = true;
-          } else {
-            showAutofillMessage(t(lang, 'memory.nothingFound'), 'info', 0);
-            return;
-          }
-        }
-        if (!domOnlyFast) {
-          const captured = await captureShot({
-            includeSnapshot: wantSnapshot,
-            snapshotScope: scope,
-          });
-          if (!captured) return;
-          activeShots = [captured];
-          activeSnapshot = wantSnapshot ? (captured.snapshot ?? null) : null;
-        }
-      } else if (isAutofill && (!activeSnapshot || (isFullPage && activeSnapshot.scope !== 'page'))) {
+      if (wantSnapshot && (!activeSnapshot || (isFullPage && activeSnapshot.scope !== 'page'))) {
         activeSnapshot = await fetchLiveSnapshot(scope);
+      }
+
+      if (activeSnapshot) {
+        const safety = evaluatePageSafety({
+          url: activeSnapshot.url,
+          title: activeSnapshot.title,
+          pageText: activeSnapshot.pageText,
+          fields: activeSnapshot.fields,
+          hasCaptchaFrame: activeSnapshot.hasCaptchaFrame,
+          hasPasswordOnlyForm: activeSnapshot.hasPasswordOnlyForm,
+          blockedDomains: settings.blockedDomains,
+        });
+        if (isAutofill ? !safety.allowAutofill : !safety.allowCapture) {
+          showAutofillMessage(safety.reason ?? t(lang, 'header.protectedFallback'), 'bad', 0);
+          return;
+        }
       }
 
       setMode(isAutofill ? 'autofill' : 'solve');
@@ -817,6 +803,11 @@ export function ChatTab({
             filledValues,
           )
         : null;
+
+      if (isAutofill && (!safeSnapshot || safeSnapshot.fields.length === 0)) {
+        showAutofillMessage(t(lang, 'memory.cantReadPage'), 'info', 0);
+        return;
+      }
 
       const includeAutofill = Boolean(safeSnapshot?.fields.length) && wantSnapshot;
       const hasFullViewportShot = activeShots.some((s) => !s.cropped);
@@ -843,7 +834,7 @@ export function ChatTab({
         instructionWithTabs,
         includeAutofill || needPageTextForChromeAi ? safeSnapshot : null,
         {
-          includePageText: domOnlyFast || isFullPage || needPageTextForChromeAi,
+          includePageText: true,
           profile: notesForAi,
         },
       );
@@ -890,7 +881,6 @@ export function ChatTab({
               replyLanguage: settings.replyLanguage,
               includeAutofill,
               includeSpatial,
-              includeNextActions: false,
             });
 
       preloadMarkdown();
@@ -966,7 +956,6 @@ export function ChatTab({
       keys,
       draft,
       latestSnapshot,
-      captureShot,
       resetAutofill,
       showAutofillMessage,
       fetchTabFilledValues,

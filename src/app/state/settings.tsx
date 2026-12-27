@@ -18,6 +18,7 @@ import {
   type ChromeAiStatus,
 } from '~/llm/chrome-ai';
 import { themePalette } from '~/shared/accent';
+import { CONSENT_KEY, hasValidConsent, isConsented } from '~/shared/consent';
 import {
   coerceKeys,
   coerceSettings,
@@ -180,6 +181,7 @@ export function SettingsProvider({ children }: { children: ReactNode }): JSX.Ele
   }, []);
 
   const refreshChromeAiStatus = useCallback(async () => {
+    if (!(await isConsented())) return;
     try {
       const next = await checkChromeAiAvailability();
       if (liveRef.current) setChromeAiStatus(next);
@@ -292,24 +294,38 @@ export function SettingsProvider({ children }: { children: ReactNode }): JSX.Ele
       areaName: string,
     ): void => {
       if (!live || areaName !== 'local') return;
-      if (changes[SETTINGS_KEY]?.newValue !== undefined) {
-        const coerced = coerceSettings(changes[SETTINGS_KEY].newValue);
-        const sig = JSON.stringify(coerced);
-        const selfIdx = recentSettingsWritesRef.current.indexOf(sig);
-        if (selfIdx !== -1) {
-          recentSettingsWritesRef.current.splice(0, selfIdx + 1);
-        } else if (!settingsWritingRef.current && !queuedSettingsRef.current) {
-          setSettings(coerced);
+      if (CONSENT_KEY in changes && hasValidConsent(changes[CONSENT_KEY]?.newValue)) {
+        void refreshChromeAiStatus();
+      }
+      if (SETTINGS_KEY in changes) {
+        if (changes[SETTINGS_KEY]?.newValue === undefined) {
+          queuedSettingsRef.current = null;
+          recentSettingsWritesRef.current = [];
+          setSettings(DEFAULT_SETTINGS);
+        } else {
+          const coerced = coerceSettings(changes[SETTINGS_KEY].newValue);
+          const sig = JSON.stringify(coerced);
+          const selfIdx = recentSettingsWritesRef.current.indexOf(sig);
+          if (selfIdx !== -1) {
+            recentSettingsWritesRef.current.splice(0, selfIdx + 1);
+          } else if (!settingsWritingRef.current && !queuedSettingsRef.current) {
+            setSettings(coerced);
+          }
         }
       }
-      if (changes[KEYS_KEY]?.newValue !== undefined) {
-        const coerced = coerceKeys(changes[KEYS_KEY].newValue);
-        const sig = JSON.stringify(coerced);
-        const selfIdx = recentKeysWritesRef.current.indexOf(sig);
-        if (selfIdx !== -1) {
-          recentKeysWritesRef.current.splice(0, selfIdx + 1);
+      if (KEYS_KEY in changes) {
+        if (changes[KEYS_KEY]?.newValue === undefined) {
+          recentKeysWritesRef.current = [];
+          setKeys(DEFAULT_KEYS);
         } else {
-          setKeys(coerced);
+          const coerced = coerceKeys(changes[KEYS_KEY].newValue);
+          const sig = JSON.stringify(coerced);
+          const selfIdx = recentKeysWritesRef.current.indexOf(sig);
+          if (selfIdx !== -1) {
+            recentKeysWritesRef.current.splice(0, selfIdx + 1);
+          } else {
+            setKeys(coerced);
+          }
         }
       }
     };
@@ -319,7 +335,7 @@ export function SettingsProvider({ children }: { children: ReactNode }): JSX.Ele
       live = false;
       chrome.storage.onChanged?.removeListener(onChanged);
     };
-  }, []);
+  }, [refreshChromeAiStatus]);
 
   useEffect(() => {
     applyAppearance(settings.theme, settings.accent);

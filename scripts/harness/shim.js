@@ -21,8 +21,34 @@
 
   // ------------------------------------------------------------- storage
   const storageListeners = [];
+  const hasValidConsentRaw = (raw) => {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+    return raw.version === 1 && typeof raw.date === 'string' && Number.isFinite(Date.parse(raw.date));
+  };
+  const isConsentedInHarness = () => {
+    try {
+      const raw = localStorage.getItem('local:consent');
+      return raw ? hasValidConsentRaw(JSON.parse(raw)) : false;
+    } catch {
+      return false;
+    }
+  };
+  const syncBadge = () => {
+    window.__harnessBadgeText = isConsentedInHarness() ? '' : '!';
+  };
+  syncBadge();
   const area = (prefix, areaName) => ({
     async get(keys) {
+      if (keys === null || keys === undefined) {
+        const out = {};
+        for (let i = 0; i < localStorage.length; i += 1) {
+          const fullKey = localStorage.key(i);
+          if (fullKey && fullKey.startsWith(prefix)) {
+            out[fullKey.slice(prefix.length)] = JSON.parse(localStorage.getItem(fullKey));
+          }
+        }
+        return out;
+      }
       const names =
         typeof keys === 'string'
           ? [keys]
@@ -44,12 +70,45 @@
         localStorage.setItem(prefix + name, JSON.stringify(value));
         changes[name] = { oldValue, newValue: value };
       }
+      if (areaName === 'local') syncBadge();
       channel.postMessage({ kind: 'storage-changed', areaName, changes });
       for (const fn of storageListeners) fn(changes, areaName);
     },
     async remove(keys) {
+      const changes = {};
       for (const name of typeof keys === 'string' ? [keys] : keys) {
-        localStorage.removeItem(prefix + name);
+        const prevRaw = localStorage.getItem(prefix + name);
+        if (prevRaw !== null) {
+          changes[name] = { oldValue: JSON.parse(prevRaw), newValue: undefined };
+          localStorage.removeItem(prefix + name);
+        }
+      }
+      if (areaName === 'local') syncBadge();
+      if (Object.keys(changes).length > 0) {
+        channel.postMessage({ kind: 'storage-changed', areaName, changes });
+        for (const fn of storageListeners) fn(changes, areaName);
+      }
+    },
+    async clear() {
+      const changes = {};
+      const toRemove = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const fullKey = localStorage.key(i);
+        if (fullKey && fullKey.startsWith(prefix)) toRemove.push(fullKey);
+      }
+      for (const fullKey of toRemove) {
+        const name = fullKey.slice(prefix.length);
+        const prevRaw = localStorage.getItem(fullKey);
+        changes[name] = {
+          oldValue: prevRaw !== null ? JSON.parse(prevRaw) : undefined,
+          newValue: undefined,
+        };
+        localStorage.removeItem(fullKey);
+      }
+      if (areaName === 'local') syncBadge();
+      if (Object.keys(changes).length > 0) {
+        channel.postMessage({ kind: 'storage-changed', areaName, changes });
+        for (const fn of storageListeners) fn(changes, areaName);
       }
     },
   });
@@ -59,6 +118,7 @@
   const isWorkerHost = window.top === window;
   let pendingMountNonce = null;
   let panelAuthorized = false;
+  let windowOpenMem = false;
 
   /** delivers a message to top-frame listeners and returns the first defined reply. */
   async function deliverLocal(message) {
@@ -84,11 +144,28 @@
     return replies.find((value) => value !== undefined);
   }
 
+  const UNCONSENTED_TYPES = new Set([
+    'content-ready',
+    'register-panel-mount',
+    'panel-ready',
+    'window-state',
+    'close-window',
+    'shortcut-triggered',
+    'withdraw-consent',
+    'erase-everything',
+  ]);
+
   async function handleInWorker(message) {
+    if (!UNCONSENTED_TYPES.has(message.type) && !isConsentedInHarness()) {
+      return { ok: false, error: 'consent required.' };
+    }
     switch (message.type) {
       case 'content-ready': {
-        const stored = await area('session:').get('window-open');
-        return { ok: true, open: stored['window-open'] === true };
+        if (!isConsentedInHarness()) {
+          return { ok: true, open: windowOpenMem };
+        }
+        const stored = await area('session:', 'session').get('window-open');
+        return { ok: true, open: stored['window-open'] === true || windowOpenMem };
       }
       case 'register-panel-mount': {
         if (typeof message.nonce === 'string' && /^[0-9a-f]{32}$/.test(message.nonce)) {
@@ -112,8 +189,11 @@
         if (!authorized) {
           return { commands: [], authorized: false };
         }
-        const stored = await area('session:').get('pending-work');
-        await area('session:').remove('pending-work');
+        if (!isConsentedInHarness()) {
+          return { commands: [], authorized: true, tabId: 1, session: null };
+        }
+        const stored = await area('session:', 'session').get('pending-work');
+        await area('session:', 'session').remove('pending-work');
         return { ...(stored['pending-work'] ?? { commands: [] }), authorized: true, tabId: 1 };
       }
       case 'capture-tab': {
@@ -153,6 +233,11 @@
       case 'undo-autofill':
         return deliverLocal(message);
       case 'shortcut-triggered':
+        if (!isConsentedInHarness()) {
+          windowOpenMem = true;
+          await deliverLocal({ type: 'show-window' });
+          return { ok: true };
+        }
         window.__harnessLastShortcut = message.action;
         return { ok: true };
       case 'open-chrome-shortcuts':
@@ -343,11 +428,37 @@
         await deliverLocal({ type: 'hide-remember-bubble' });
         return { ok: true };
       }
+      case 'withdraw-consent': {
+        await area('local:', 'local').remove('consent');
+        await area('session:', 'session').clear();
+        await deliverLocal({ type: 'hide-remember-bubble' });
+        await deliverLocal({ type: 'clear-suggestions' });
+        await deliverLocal({ type: 'clear-guidance' });
+        await deliverLocal({ type: 'cancel-circle-select' });
+        syncBadge();
+        return { ok: true };
+      }
+      case 'erase-everything': {
+        await deliverLocal({ type: 'hide-remember-bubble' });
+        await deliverLocal({ type: 'clear-suggestions' });
+        await deliverLocal({ type: 'clear-guidance' });
+        await deliverLocal({ type: 'cancel-circle-select' });
+        await area('local:', 'local').clear();
+        await area('session:', 'session').clear();
+        syncBadge();
+        return { ok: true };
+      }
       case 'close-window':
-        await area('session:').set({ 'window-open': false });
+        windowOpenMem = false;
+        if (isConsentedInHarness()) {
+          await area('session:', 'session').set({ 'window-open': false });
+        }
         return { ok: true };
       case 'window-state':
-        await area('session:').set({ 'window-open': message.open });
+        windowOpenMem = message.open;
+        if (isConsentedInHarness()) {
+          await area('session:', 'session').set({ 'window-open': message.open });
+        }
         return { ok: true };
       default:
         return undefined;
@@ -361,6 +472,7 @@
     return localPromise;
   }
   window.__harnessDeliver = deliver;
+  window.__harnessDeliverLocal = deliverLocal;
   window.__harnessSend = handleInWorker;
 
   channel.addEventListener('message', async (event) => {
@@ -370,11 +482,15 @@
       return;
     }
     if (data.kind === 'to-worker' && isWorkerHost) {
+      if (data.message?.type === 'panel-ready' && !pendingMountNonce && !panelAuthorized) {
+        return;
+      }
       const reply = await handleInWorker(data.message);
       channel.postMessage({ kind: 'reply', id: data.id, reply });
       return;
     }
     if (data.kind === 'storage-changed') {
+      if (data.areaName === 'local') syncBadge();
       for (const fn of storageListeners) fn(data.changes, data.areaName);
       return;
     }

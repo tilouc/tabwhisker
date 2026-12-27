@@ -234,7 +234,6 @@ export async function prepareChatFollowUp(input: {
     replyLanguage: settings.replyLanguage,
     includeAutofill,
     includeSpatial,
-    includeNextActions: false,
   });
 
   return {

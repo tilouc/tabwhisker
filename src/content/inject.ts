@@ -7,9 +7,11 @@
 // and startup cost near zero.
 
 import { DEFAULT_ACCENT, themePalette } from '~/shared/accent';
+import { CONSENT_KEY, hasValidConsent } from '~/shared/consent';
 import {
   coerceSettings,
   createWindowGeometry,
+  DEFAULT_SETTINGS,
   resizeGeometry,
   SETTINGS_KEY,
   type Geometry,
@@ -111,7 +113,7 @@ function isEditableHostField(el: Element | null): el is HTMLElement {
   return el.isContentEditable || el.getAttribute('role') === 'textbox';
 }
 
-function createActiveFieldTracker(): {
+function createActiveFieldTracker(isConsented: () => boolean): {
   read(): ActiveFieldReply;
   replace(value: string): AckReply;
 } {
@@ -121,6 +123,7 @@ function createActiveFieldTracker(): {
   document.addEventListener(
     'focusin',
     (event) => {
+      if (!isConsented()) return;
       const target = event.target instanceof Element ? event.target : document.activeElement;
       if (isEditableHostField(target)) {
         if (isSensitiveField(extractSafetyMeta(target))) {
@@ -134,6 +137,7 @@ function createActiveFieldTracker(): {
   );
 
   const resolve = (): HTMLElement | null => {
+    if (!isConsented()) return null;
     const active = document.activeElement;
     if (isEditableHostField(active)) {
       if (isSensitiveField(extractSafetyMeta(active))) return null;
@@ -153,6 +157,7 @@ function createActiveFieldTracker(): {
 
   return {
     read(): ActiveFieldReply {
+      if (!isConsented()) return { ok: false, error: 'consent required.' };
       const el = resolve();
       if (!el) {
         return { ok: false, error: 'click inside a text field on the page first.' };
@@ -169,6 +174,7 @@ function createActiveFieldTracker(): {
       return { ok: true, text, label };
     },
     replace(value: string): AckReply {
+      if (!isConsented()) return { ok: false, error: 'consent required.' };
       const el = resolve();
       if (!el) {
         return { ok: false, error: 'active text field is no longer available.' };
@@ -218,12 +224,24 @@ function createActiveFieldTracker(): {
  * overlay highlights, and custom shortcuts when focus is inside the iframe.
  */
 function setupSubframe(): void {
+  let consented = false;
+  let consentHydrated = false;
   let shortcuts: ShortcutMap = { ...DEFAULT_SHORTCUTS };
   let frameTheme: ThemeMode = 'dark';
   let frameAccent = DEFAULT_ACCENT;
   let overlay: AutofillOverlayController | null = null;
-  const activeField = createActiveFieldTracker();
+  const activeField = createActiveFieldTracker(() => consented);
   const isRuntimeAlive = (): boolean => Boolean(chrome?.runtime?.id);
+
+  const ensureSubframeConsented = async (): Promise<boolean> => {
+    if (consentHydrated) return consented;
+    const stored = await chrome.storage.local
+      .get(CONSENT_KEY)
+      .catch(() => ({} as Record<string, unknown>));
+    consented = hasValidConsent(stored[CONSENT_KEY]);
+    consentHydrated = true;
+    return consented;
+  };
 
   let subframeHost: HTMLDivElement | null = null;
   let promoteSubframeHost: (() => void) | null = null;
@@ -253,7 +271,9 @@ function setupSubframe(): void {
     hasOverlay: () => overlay !== null,
   });
 
-  void chrome.storage.local.get([SETTINGS_KEY]).then((stored) => {
+  void chrome.storage.local.get([CONSENT_KEY, SETTINGS_KEY]).then((stored) => {
+    consented = hasValidConsent(stored[CONSENT_KEY]);
+    consentHydrated = true;
     if (stored[SETTINGS_KEY]) {
       const coerced = coerceSettings(stored[SETTINGS_KEY]);
       shortcuts = coerced.shortcuts;
@@ -265,12 +285,23 @@ function setupSubframe(): void {
 
   chrome.storage.onChanged?.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
-    if (changes[SETTINGS_KEY]?.newValue) {
-      const coerced = coerceSettings(changes[SETTINGS_KEY].newValue);
+    if (CONSENT_KEY in changes) {
+      consentHydrated = true;
+      consented = hasValidConsent(changes[CONSENT_KEY]?.newValue);
+      if (!consented) {
+        overlay?.clear();
+        overlay?.hideStatus();
+        overlay?.clearLocalFilledMemoryValues();
+      }
+    }
+    if (SETTINGS_KEY in changes) {
+      const raw = changes[SETTINGS_KEY]?.newValue;
+      const coerced = raw ? coerceSettings(raw) : DEFAULT_SETTINGS;
       shortcuts = coerced.shortcuts;
       frameTheme = coerced.theme;
       frameAccent = coerced.accent;
       overlay?.setTheme(frameTheme, frameAccent);
+      overlay?.setLanguage(coerced.uiLanguage);
     }
   });
 
@@ -298,7 +329,10 @@ function setupSubframe(): void {
   };
   window.addEventListener('keydown', onPageKeyDown, true);
 
-  chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
+  const handleSubframeMessage = (
+    message: RuntimeMessage,
+    sendResponse: (response?: unknown) => void,
+  ): boolean => {
     switch (message.type) {
       case 'snapshot-page': {
         try {
@@ -419,6 +453,34 @@ function setupSubframe(): void {
       default:
         return false;
     }
+  };
+
+  chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
+    if (
+      message.type === 'snapshot-page' ||
+      message.type === 'set-suggestions' ||
+      message.type === 'accept-suggestions' ||
+      message.type === 'apply-autofill' ||
+      message.type === 'undo-autofill' ||
+      message.type === 'read-active-field' ||
+      message.type === 'replace-active-field'
+    ) {
+      if (!consentHydrated) {
+        void ensureSubframeConsented().then((ok) => {
+          if (!ok) {
+            sendResponse({ ok: false, error: 'consent required.' } satisfies AckReply);
+            return;
+          }
+          handleSubframeMessage(message, sendResponse);
+        });
+        return true;
+      }
+      if (!consented) {
+        sendResponse({ ok: false, error: 'consent required.' } satisfies AckReply);
+        return false;
+      }
+    }
+    return handleSubframeMessage(message, sendResponse);
   });
 
   window.addEventListener('pagehide', () => {
@@ -436,7 +498,7 @@ function setupSubframe(): void {
     location.protocol === 'blob:';
   if (isOpaqueOrSrcdoc) {
     const announceIfInteractive = (): void => {
-      if (!isRuntimeAlive()) return;
+      if (!isRuntimeAlive() || !consented) return;
       if (document.querySelector('input, textarea, select, button, [role="button"], [contenteditable]')) {
         chrome.runtime.sendMessage({ type: 'frame-alive' } satisfies RuntimeMessage).catch(() => { });
       }
@@ -512,15 +574,27 @@ function mountPopoverHost(host: HTMLDivElement): () => void {
 function setupTopFrame(): void {
   // initialize synchronously with defaults so chrome.runtime.onMessage and
   // keyboard shortcuts are live immediately before storage finishes hydrating.
+  let consented = false;
+  let consentHydrated = false;
   let saveTimer: number | undefined;
   const isRuntimeAlive = (): boolean => Boolean(chrome?.runtime?.id);
   const currentViewport = () => ({ width: window.innerWidth, height: window.innerHeight });
+
+  const ensureConsented = async (): Promise<boolean> => {
+    if (consentHydrated) return consented;
+    const stored = await chrome.storage.local
+      .get(CONSENT_KEY)
+      .catch(() => ({} as Record<string, unknown>));
+    consented = hasValidConsent(stored[CONSENT_KEY]);
+    consentHydrated = true;
+    return consented;
+  };
 
   const geom = createWindowGeometry(undefined, (preferred) => {
     if (saveTimer !== undefined) clearTimeout(saveTimer);
     saveTimer = window.setTimeout(() => {
       saveTimer = undefined;
-      if (!isRuntimeAlive()) return;
+      if (!isRuntimeAlive() || !consented) return;
       void chrome.storage.local.set({ [GEOMETRY_KEY]: preferred });
     }, SAVE_DELAY_MS);
   });
@@ -728,7 +802,7 @@ function setupTopFrame(): void {
   });
   const promoteHostToTopLayer = mountPopoverHost(host);
 
-  const activeField = createActiveFieldTracker();
+  const activeField = createActiveFieldTracker(() => consented);
   let remoteSuggestionsActive = false;
   let remoteSuggestionStyle: SuggestionStyle | null = null;
 
@@ -839,13 +913,17 @@ function setupTopFrame(): void {
   // worker whether this tab already had tabwhisker open (saves a full IPC RTT
   // on every reload and same-tab navigation).
   void Promise.all([
-    chrome.storage.local.get([GEOMETRY_KEY, SETTINGS_KEY]).catch(() => ({} as Record<string, unknown>)),
+    chrome.storage.local
+      .get([CONSENT_KEY, GEOMETRY_KEY, SETTINGS_KEY])
+      .catch(() => ({} as Record<string, unknown>)),
     isRuntimeAlive()
       ? chrome.runtime
         .sendMessage({ type: 'content-ready' } satisfies RuntimeMessage)
         .catch(() => undefined)
       : Promise.resolve(undefined),
   ]).then(([stored, readyReply]) => {
+    consented = hasValidConsent(stored[CONSENT_KEY]);
+    consentHydrated = true;
     if (stored[GEOMETRY_KEY]) {
       geom.hydrate(stored[GEOMETRY_KEY], currentViewport());
       paint();
@@ -886,8 +964,22 @@ function setupTopFrame(): void {
 
   chrome.storage.onChanged?.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
-    if (changes[SETTINGS_KEY]?.newValue) {
-      const coerced = coerceSettings(changes[SETTINGS_KEY].newValue);
+    if (CONSENT_KEY in changes) {
+      consentHydrated = true;
+      consented = hasValidConsent(changes[CONSENT_KEY]?.newValue);
+      if (!consented) {
+        remoteSuggestionsActive = false;
+        autofillOverlay.clear();
+        autofillOverlay.hideStatus();
+        autofillOverlay.clearLocalFilledMemoryValues();
+        rememberBubble.hide();
+        guidanceLayer.clear();
+        circleSelect.cancel(false);
+      }
+    }
+    if (SETTINGS_KEY in changes) {
+      const raw = changes[SETTINGS_KEY]?.newValue;
+      const coerced = raw ? coerceSettings(raw) : DEFAULT_SETTINGS;
       shortcuts = coerced.shortcuts;
       applyWindowTheme(coerced.theme, coerced.accent);
       autofillOverlay.setLanguage(coerced.uiLanguage);
@@ -1127,7 +1219,26 @@ function setupTopFrame(): void {
 
   // ----------------------------------------------- messages from the worker
 
-  chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
+  const TOP_FRAME_CONSENTED_MESSAGES = new Set<string>([
+    'snapshot-page',
+    'read-page-context',
+    'get-local-filled-values',
+    'show-remember-bubble',
+    'set-suggestions',
+    'set-remote-suggestions',
+    'accept-suggestions',
+    'apply-autofill',
+    'undo-autofill',
+    'set-guidance',
+    'start-circle-select',
+    'read-active-field',
+    'replace-active-field',
+  ]);
+
+  const handleTopFrameMessage = (
+    message: RuntimeMessage,
+    sendResponse: (response?: unknown) => void,
+  ): boolean => {
     switch (message.type) {
       case 'show-window':
         setOpen(true, false);
@@ -1353,6 +1464,26 @@ function setupTopFrame(): void {
       default:
         return false;
     }
+  };
+
+  chrome.runtime.onMessage.addListener((message: RuntimeMessage, _sender, sendResponse) => {
+    if (TOP_FRAME_CONSENTED_MESSAGES.has(message.type)) {
+      if (!consentHydrated) {
+        void ensureConsented().then((ok) => {
+          if (!ok) {
+            sendResponse({ ok: false, error: 'consent required.' } satisfies AckReply);
+            return;
+          }
+          handleTopFrameMessage(message, sendResponse);
+        });
+        return true;
+      }
+      if (!consented) {
+        sendResponse({ ok: false, error: 'consent required.' } satisfies AckReply);
+        return false;
+      }
+    }
+    return handleTopFrameMessage(message, sendResponse);
   });
 
   // a page that unloads takes the window with it; make sure the last position
@@ -1367,7 +1498,7 @@ function setupTopFrame(): void {
     if (saveTimer !== undefined) {
       clearTimeout(saveTimer);
       saveTimer = undefined;
-      if (isRuntimeAlive()) {
+      if (isRuntimeAlive() && consented) {
         void chrome.storage.local.set({ [GEOMETRY_KEY]: geom.preferred });
       }
     }

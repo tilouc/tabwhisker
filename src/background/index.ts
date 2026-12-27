@@ -46,6 +46,7 @@ import {
   upsertMemoryAnswer,
   type FilledValueRecord,
 } from '~/shared/memory';
+import { CONSENT_KEY, isConsented, revokeConsent } from '~/shared/consent';
 import {
   EMPTY_PENDING,
   isInjectable,
@@ -187,7 +188,9 @@ async function savePanelAuth(auth: PanelAuthStore): Promise<void> {
     }
   }
   panelAuthCache = auth;
-  await chrome.storage.session.set({ [PANEL_AUTH_KEY]: auth }).catch(() => {});
+  if (await isConsented()) {
+    await chrome.storage.session.set({ [PANEL_AUTH_KEY]: auth }).catch(() => {});
+  }
 }
 
 async function clearPanelAuthForTab(tabId: number, beforeTimestamp?: number): Promise<void> {
@@ -356,7 +359,9 @@ async function setOpenForTab(tabId: number, open: boolean): Promise<void> {
     } else {
       tabs.delete(tabId);
     }
-    await chrome.storage.session.set({ [OPEN_TABS_KEY]: [...tabs] }).catch(() => {});
+    if (await isConsented()) {
+      await chrome.storage.session.set({ [OPEN_TABS_KEY]: [...tabs] }).catch(() => {});
+    }
   });
 }
 
@@ -383,10 +388,15 @@ async function readPending(): Promise<Pending> {
  * did travel the same path, and neither can be applied twice.
  */
 async function enqueue(addition: Partial<Pending>): Promise<void> {
+  if (!(await isConsented())) return;
+  let queued = false;
   await withPendingLock(async () => {
+    if (!(await isConsented())) return;
     const next = queuePending(await readPending(), addition);
     await chrome.storage.session.set({ [PENDING_KEY]: next });
+    queued = true;
   });
+  if (!queued) return;
   // no receiver yet is the normal case here, not an error.
   chrome.runtime.sendMessage({ type: 'ui-poke' } satisfies RuntimeMessage).catch(() => {});
 }
@@ -1199,6 +1209,11 @@ async function dispatchShortcutAction(
   tab?: chrome.tabs.Tab | null,
 ): Promise<void> {
   if (!dedupeAction(action)) return;
+  if (!(await isConsented())) {
+    if (action === 'toggleWindow') await toggleWindow(tab);
+    else await openWindow(tab);
+    return;
+  }
   switch (action) {
     case 'toggleWindow':
       await toggleWindow(tab);
@@ -1245,6 +1260,7 @@ async function ensureChromeAiDefaultOnce(): Promise<void> {
   try {
     const stored = await chrome.storage.local.get([CHROME_AI_DEFAULT_MIGRATION_KEY, SETTINGS_KEY]);
     if (stored[CHROME_AI_DEFAULT_MIGRATION_KEY] === true) return;
+    if (!(SETTINGS_KEY in stored)) return;
     const current = coerceSettings(stored[SETTINGS_KEY]);
     if (current.provider !== 'chrome-ai') {
       await saveSettings({ ...current, provider: 'chrome-ai' });
@@ -1255,12 +1271,76 @@ async function ensureChromeAiDefaultOnce(): Promise<void> {
   }
 }
 
-void ensureChromeAiDefaultOnce();
-void runOneTimeLegacyUpgrade();
+async function setConsentBadge(consentedNow: boolean): Promise<void> {
+  try {
+    if (consentedNow) {
+      await chrome.action?.setBadgeText?.({ text: '' });
+    } else {
+      await chrome.action?.setBadgeBackgroundColor?.({ color: '#d42675' });
+      await chrome.action?.setBadgeText?.({ text: '!' });
+    }
+  } catch {
+    // ignore in environments without chrome.action
+  }
+}
+
+async function clearRuntimePendingState(): Promise<void> {
+  for (const timer of pendingRememberGraceTimers.values()) {
+    clearTimeout(timer);
+  }
+  pendingRememberGraceTimers.clear();
+  pendingCircle = null;
+  for (const state of tabFrames.values()) {
+    state.snapshotRoutes.clear();
+    state.snapshots.clear();
+    state.lastSuggestedPlan = undefined;
+    state.lastSuggestedSource = undefined;
+    state.frameSnapshotOwners.clear();
+    state.suggestionFrames.clear();
+    state.suggestionCdpEnabled = false;
+    state.cdpActiveApplyFrames.clear();
+    state.undoBatches.clear();
+    state.lastUndoKey = undefined;
+  }
+}
+
+async function broadcastCleanupToOpenTabs(): Promise<void> {
+  try {
+    const tabs = await chrome.tabs.query({ url: ['http://*/*', 'https://*/*'] });
+    await Promise.all(
+      tabs.map(async (tab) => {
+        if (tab.id === undefined) return;
+        await Promise.all([
+          tellFrame(tab.id, 0, { type: 'hide-remember-bubble' }),
+          routeClearSuggestions(tab.id),
+          tellFrame(tab.id, 0, { type: 'clear-guidance' }),
+          tellFrame(tab.id, 0, { type: 'cancel-circle-select' }),
+        ]);
+      }),
+    );
+  } catch {
+    // ignore tab cleanup errors
+  }
+}
+
+async function syncConsentState(): Promise<void> {
+  const ok = await isConsented();
+  await setConsentBadge(ok);
+  if (ok) {
+    await ensureChromeAiDefaultOnce();
+    await runOneTimeLegacyUpgrade();
+  }
+}
+
+void syncConsentState();
+
+chrome.storage?.onChanged?.addListener((changes, areaName) => {
+  if (areaName !== 'local' || !(CONSENT_KEY in changes)) return;
+  void syncConsentState();
+});
 
 chrome.runtime.onInstalled.addListener(() => {
-  void ensureChromeAiDefaultOnce();
-  void runOneTimeLegacyUpgrade();
+  void syncConsentState();
   const menuTitle = (key: string, fallback: string): string =>
     chrome.i18n?.getMessage?.(key) || fallback;
   chrome.contextMenus.removeAll(() => {
@@ -1305,21 +1385,36 @@ chrome.commands.onCommand.addListener((command, tab) => {
 });
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
-  if (info.menuItemId === AUTOFILL_PAGE_MENU_ID) {
-    void triggerDirectAutofill(tab, 'page');
-    return;
-  }
-  if (info.menuItemId !== MENU_ID || !info.selectionText) return;
-  const quote: Quote = {
-    text: info.selectionText,
-    pageTitle: tab?.title ?? '',
-    pageUrl: info.pageUrl ?? tab?.url ?? '',
-  };
   void (async () => {
+    if (!(await isConsented())) {
+      await openWindow(tab);
+      return;
+    }
+    if (info.menuItemId === AUTOFILL_PAGE_MENU_ID) {
+      await triggerDirectAutofill(tab, 'page');
+      return;
+    }
+    if (info.menuItemId !== MENU_ID || !info.selectionText) return;
+    const quote: Quote = {
+      text: info.selectionText,
+      pageTitle: tab?.title ?? '',
+      pageUrl: info.pageUrl ?? tab?.url ?? '',
+    };
     await openWindow(tab);
     await enqueue({ quote });
   })();
 });
+
+const UNCONSENTED_MESSAGE_TYPES = new Set<string>([
+  'content-ready',
+  'register-panel-mount',
+  'panel-ready',
+  'window-state',
+  'close-window',
+  'shortcut-triggered',
+  'withdraw-consent',
+  'erase-everything',
+]);
 
 chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse) => {
   if (!isOwnExtension(sender)) return false;
@@ -1327,6 +1422,25 @@ chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse)
   const message = rawMessage as RuntimeMessage;
   if (typeof message.type !== 'string') return false;
 
+  if (!UNCONSENTED_MESSAGE_TYPES.has(message.type)) {
+    void (async () => {
+      if (!(await isConsented())) {
+        sendResponse({ ok: false, error: 'consent required.' } satisfies AckReply);
+        return;
+      }
+      dispatchRuntimeMessage(message, sender, sendResponse);
+    })();
+    return true;
+  }
+
+  return dispatchRuntimeMessage(message, sender, sendResponse);
+});
+
+function dispatchRuntimeMessage(
+  message: RuntimeMessage,
+  sender: chrome.runtime.MessageSender,
+  sendResponse: (response?: unknown) => void,
+): boolean {
   switch (message.type) {
     case 'content-ready': {
       void (async () => {
@@ -1400,6 +1514,16 @@ chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse)
         }
         const tabId = sender.tab?.id;
         const tabIdProp = tabId !== undefined ? { tabId } : {};
+        if (!(await isConsented())) {
+          sendResponse({
+            commands: [],
+            authorized: true,
+            ...tabIdProp,
+            session: null,
+            buildId: BUILD_ID,
+          } satisfies PanelReadyReply);
+          return;
+        }
         const sessionKey = tabSessionStorageKey(tabId);
         // only the active tab's panel should drain queued commands/quotes so an
         // open window in a background tab cannot steal work meant for the front.
@@ -2217,6 +2341,38 @@ chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse)
       return true;
     }
 
+    case 'withdraw-consent': {
+      void (async () => {
+        if (!(await isAuthorizedPanelSender(sender))) {
+          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
+          return;
+        }
+        await clearRuntimePendingState();
+        await revokeConsent();
+        await chrome.storage.session.clear().catch(() => {});
+        await broadcastCleanupToOpenTabs();
+        await syncConsentState();
+        sendResponse({ ok: true } satisfies AckReply);
+      })();
+      return true;
+    }
+
+    case 'erase-everything': {
+      void (async () => {
+        if (!(await isAuthorizedPanelSender(sender))) {
+          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies AckReply);
+          return;
+        }
+        await clearRuntimePendingState();
+        await broadcastCleanupToOpenTabs();
+        await chrome.storage.local.clear().catch(() => {});
+        await chrome.storage.session.clear().catch(() => {});
+        await syncConsentState();
+        sendResponse({ ok: true } satisfies AckReply);
+      })();
+      return true;
+    }
+
     case 'window-state': {
       if (!isTopFrameContentSender(sender) || typeof message.open !== 'boolean') {
         sendResponse({ ok: false, error: 'unauthorized window state.' } satisfies AckReply);
@@ -2234,7 +2390,7 @@ chrome.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse)
     default:
       return false;
   }
-});
+}
 
 // keep the window open across reloads and navigations within the same tab,
 // without disturbing unrelated tabs.
@@ -2250,18 +2406,21 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
       state.suggestionCdpEnabled = false;
       state.cdpActiveApplyFrames.clear();
     }
-    void clearTabFilledValues(tabId);
-    // Point 4: never delete unsubmitted answers immediately on loading (submit may arrive right after).
     clearGraceTimer(tabId);
-    void withPendingRememberLock(async () => {
-      const pending = await loadPendingRemember(tabId);
-      const outcome = transitionPendingRemember(pending, 'loading');
-      if (outcome.action === 'clear' || !outcome.nextState) {
-        await clearPendingRemember(tabId);
-      } else {
-        await savePendingRemember(tabId, outcome.nextState);
-      }
-    });
+    void (async () => {
+      if (!(await isConsented())) return;
+      await clearTabFilledValues(tabId);
+      // Point 4: never delete unsubmitted answers immediately on loading (submit may arrive right after).
+      await withPendingRememberLock(async () => {
+        const pending = await loadPendingRemember(tabId);
+        const outcome = transitionPendingRemember(pending, 'loading');
+        if (outcome.action === 'clear' || !outcome.nextState) {
+          await clearPendingRemember(tabId);
+        } else {
+          await savePendingRemember(tabId, outcome.nextState);
+        }
+      });
+    })();
     return;
   }
   if (info.status !== 'complete') return;
@@ -2269,6 +2428,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
     if (await isOpenForTab(tabId)) {
       await showIn(tab);
     }
+    if (!(await isConsented())) return;
     // Override #4 & Point 4: background pushes the bubble only when submitted answers are waiting,
     // or waits a short grace period for an in-flight submit message before clearing on simple reload.
     await withPendingRememberLock(async () => {

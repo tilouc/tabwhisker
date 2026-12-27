@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { prepareChatFollowUp } from '~/app/tabs/shared';
 import {
   AUTOFILL_FULL_PAGE_WITHOUT_NOTE,
@@ -385,5 +386,12 @@ describe('prepareChatFollowUp page text inclusion', () => {
     expect(prepared.activeSnapshot).toBeNull();
     expect(userText).toContain('what is my balance?');
     expect(userText).not.toContain('Account balance: 12345 EUR');
+  });
+
+  it('removes NEXT_ACTIONS_PROTOCOL and includeNextActions from prompts.ts', () => {
+    const src = readFileSync('src/llm/prompts.ts', 'utf8');
+    expect(src).not.toContain('NEXT_ACTIONS_PROTOCOL');
+    expect(src).not.toContain('includeNextActions');
+    expect(src.toLowerCase()).not.toContain('browser agent');
   });
 });

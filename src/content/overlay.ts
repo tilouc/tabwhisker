@@ -1428,7 +1428,9 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
   const clear = (): void => {
     activePlan = null;
     activeSource = undefined;
+    lastCatUndo = null;
     hideCat(true);
+    hideLongNotice();
     clearAllExitingCats();
     if (flashTimer !== null) {
       clearTimeout(flashTimer);

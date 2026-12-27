@@ -696,7 +696,16 @@ describe('per-tab session persistence', () => {
         for (const k of Array.isArray(keys) ? keys : [keys]) backing.delete(k);
       }),
     };
-    (globalThis as { chrome?: unknown }).chrome = { storage: { session: sessionArea } };
+    (globalThis as { chrome?: unknown }).chrome = {
+      storage: {
+        local: {
+          get: vi.fn(async () => ({
+            consent: { version: 1, date: '2026-12-27T00:00:00.000Z' },
+          })),
+        },
+        session: sessionArea,
+      },
+    };
 
     try {
       await patchTabSession(101, {

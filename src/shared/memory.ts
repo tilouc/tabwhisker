@@ -11,6 +11,7 @@ import {
   type DomSnapshot,
   type SnapshotField,
 } from './autofill';
+import { isConsented } from './consent';
 
 export const MEMORY_KEY = 'memory';
 export const OLD_SITE_CACHE_KEY = 'site-cache';
@@ -201,7 +202,7 @@ export function normalizeQuestion(raw: string | undefined): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\((?:required|optional|obligatoire|facultatif)\)/gi, ' ')
-    .replace(/[*•:?!,;.'"()[\]{}/\\|_+&-]+/g, ' ')
+    .replace(/[*•:?!,;.'’‘"“”()[\]{}/\\|_+&-]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 120);
@@ -883,17 +884,32 @@ export function hasKnownPersonField(fields: readonly FormFieldSummary[]): boolea
 }
 
 const APPLICATION_TITLE_ALLOW_RE =
-  /\b(?:candidature|candidater|postuler|admission|admissions|inscription|stage|alternance|application\s+form|apply|internship)\b/;
+  /\b(?:candidature|candidater|postuler|admissions?|job\s+application|internship\s+application|student\s+application|application\s+form|apply\s+for|apply\s+to|demande\s+de\s+stage|dossier\s+d\s+inscription)\b/;
 
 const APPLICATION_TITLE_BLOCK_RE =
-  /\b(?:newsletter|infolettre|login|connexion|sign\s+in|register|checkout|paiement|payment|rechercher|search|recherche|chercher)\b/;
+  /\b(?:newsletter|infolettre|login|log\s+in|connexion|se\s+connecter|sign\s+in|signin|search|rechercher|recherche|chercher|payment|paiement|checkout)\b/;
 
-/** whole-word check for application / multi-step form titles (excludes newsletters, logins, search, payment). */
-export function isApplicationTitle(rawTitle: string | undefined): boolean {
+/** true when a title/heading names newsletter, login, search, or payment. */
+export function isBlockedApplicationTitle(rawTitle: string | undefined): boolean {
   const norm = normalizeQuestion(rawTitle);
   if (!norm) return false;
-  if (APPLICATION_TITLE_BLOCK_RE.test(norm)) return false;
-  return APPLICATION_TITLE_ALLOW_RE.test(norm);
+  return APPLICATION_TITLE_BLOCK_RE.test(norm);
+}
+
+/**
+ * whole-word check for application / multi-step form titles.
+ * if ANY supplied title (page or heading) says newsletter, login, search, or
+ * payment, the answer is false even if another title says yes.
+ */
+export function isApplicationTitle(...rawTitles: (string | undefined)[]): boolean {
+  let matched = false;
+  for (const rawTitle of rawTitles) {
+    const norm = normalizeQuestion(rawTitle);
+    if (!norm) continue;
+    if (APPLICATION_TITLE_BLOCK_RE.test(norm)) return false;
+    if (APPLICATION_TITLE_ALLOW_RE.test(norm)) matched = true;
+  }
+  return matched;
 }
 
 const REMEMBER_EXCLUDED_RE =
@@ -1659,6 +1675,7 @@ export async function recordTabFilledValues(
   }
   const next: TabFilledValues = { memory: nextMem, ai: nextAi };
   try {
+    if (!(await isConsented())) return emptyTabFilledValues();
     await chrome.storage.session.set({ [filledValuesSessionKey(tabId)]: next });
   } catch {
     // ignore in environments without storage.session
@@ -1768,11 +1785,17 @@ export function buildRememberCandidates(
     context.hasPersonFieldInForm !== undefined
       ? context.hasPersonFieldInForm
       : hasKnownPersonField(fields.map((f) => ({ ...f, label: f.label ?? '' })));
-  const hasAppTitle =
-    context.hasApplicationTitle === true ||
-    isApplicationTitle(context.pageTitle) ||
-    isApplicationTitle(context.formTitle);
-  if (!hasPerson && !hasAppTitle) return [];
+  const pageBlocked =
+    isBlockedApplicationTitle(context.pageTitle) ||
+    isBlockedApplicationTitle(context.formTitle);
+  const baseAppTitle =
+    !pageBlocked &&
+    (context.hasApplicationTitle === true ||
+      isApplicationTitle(context.pageTitle, context.formTitle));
+  const anyFieldAppTitle =
+    !pageBlocked &&
+    fields.some((f) => isApplicationTitle(context.pageTitle, context.formTitle, f.section, f.group));
+  if (!hasPerson && !baseAppTitle && !anyFieldAppTitle) return [];
   const domain =
     topLevelDomain(context.topLevelDomain ?? undefined) ??
     (context.topLevelDomain ? context.topLevelDomain.trim().toLowerCase().replace(/^www\./, '') : null);
@@ -1789,6 +1812,16 @@ export function buildRememberCandidates(
   const byKey = new Map<string, PendingRememberCandidate>();
   for (const field of fields) {
     if (!isMemoryEligibleField(field)) continue;
+    if (!hasPerson) {
+      const fieldBlocked =
+        pageBlocked ||
+        isBlockedApplicationTitle(field.section) ||
+        isBlockedApplicationTitle(field.group);
+      const fieldHasApp =
+        !fieldBlocked &&
+        (baseAppTitle || isApplicationTitle(context.pageTitle, context.formTitle, field.section, field.group));
+      if (!fieldHasApp) continue;
+    }
     if (isExcludedFromRememberBubble(field)) continue;
     const val = (field.value ?? '').trim().slice(0, MAX_MEMORY_VALUE_LEN);
     if (val.length < 2) continue;
@@ -2049,6 +2082,7 @@ export async function savePendingRemember(tabId: number, state: PendingRememberS
       await chrome.storage.session.remove(key);
       return;
     }
+    if (!(await isConsented())) return;
     await chrome.storage.session.set({ [key]: clean });
   } catch {
     // ignore

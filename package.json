@@ -1,14 +1,15 @@
 {
   "name": "tabwhisker",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
-  "description": "a quiet floating copilot that reads the page, answers, and fills it in.",
+  "description": "never type the same thing twice. a cat remembers your answers and fills your forms. your answers stay in your browser.",
   "license": "MIT",
   "type": "module",
   "scripts": {
     "icons": "node scripts/icons.mjs",
     "build": "node scripts/build.mjs",
     "build:cdp": "node scripts/build.mjs --cdp",
+    "zip": "node scripts/zip.mjs",
     "dev": "vite build --watch",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

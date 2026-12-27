@@ -46,6 +46,7 @@ export function AutofillSettingsSection({
   const [confirmErase, setConfirmErase] = useState(false);
 
   const totalAnswers = countMemoryAnswers(mem.memory);
+  const hasMemoryToErase = totalAnswers > 0 || mem.memory.ignoredSites.length > 0;
 
   const filteredEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -270,7 +271,7 @@ export function AutofillSettingsSection({
               tone="quiet"
               size="sm"
               data-action="memory-erase-all"
-              disabled={totalAnswers === 0}
+              disabled={!hasMemoryToErase}
               onClick={() => setConfirmErase(true)}
             >
               {t(lang, 'memory.eraseAll')}

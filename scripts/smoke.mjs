@@ -376,6 +376,26 @@ const server = createServer((request, response) => {
     response.end('<!doctype html><html><body style="font-family:system-ui;padding:32px"><h1>thank you</h1></body></html>');
     return;
   }
+  if (url.pathname === '/part-a-newsletter') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>inscription</title></head><body style="font-family:system-ui;padding:32px"><h1>inscription à la newsletter</h1><form><label>email<input id="pa-nl-email" type="email" /></label><label>centre d'intérêt<input id="pa-nl-int" type="text" /></label></form></body></html>`);
+    return;
+  }
+  if (url.pathname === '/part-a-filters') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>shop</title></head><body style="font-family:system-ui;padding:32px"><h1>apply filters</h1><form><label>max price<input id="pa-max" type="text" /></label></form></body></html>`);
+    return;
+  }
+  if (url.pathname === '/part-a-forum') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>forum</title></head><body style="font-family:system-ui;padding:32px"><h1>mon stage chez x, votre avis ?</h1><form><label>subject<input id="pa-subj" type="text" /></label><label>reply<textarea id="pa-reply" rows="3"></textarea></label></form></body></html>`);
+    return;
+  }
+  if (url.pathname === '/sparse-form') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>form</title></head><body style="font-family:system-ui;padding:32px"><h1>form</h1><form><label>note<input id="sp-note" type="text" /></label></form></body></html>`);
+    return;
+  }
   if (url.pathname === '/favicon.ico') {
     response.writeHead(204).end();
     return;
@@ -499,6 +519,106 @@ try {
     brand.hasMark && brand.nameText === 'tabwhisker',
     JSON.stringify(brand),
   );
+
+  // --------------------------------------------------------------- consent gate (1.b)
+  say('\nbefore consent: badge, card, zero reads/fills/writes');
+  const preConsentState = await page.evaluate(async () => {
+    const snapReply = await window.__harnessSend({ type: 'snapshot-page', scope: 'page' });
+    const capReply = await window.__harnessSend({ type: 'capture-tab' });
+    const applyReply = await window.__harnessSend({
+      type: 'apply-autofill',
+      plan: { snapshotId: 'fake', actions: [{ op: 'fill', index: 1, value: 'nope' }] },
+    });
+    const remReply = await window.__harnessSend({
+      type: 'remember-candidates-update',
+      candidates: [{ questionKey: 'self:city', displayLabel: 'city', personScope: 'self', value: 'Lille', checked: true, isConflict: false, mode: 'add' }],
+    });
+    return {
+      badge: window.__harnessBadgeText,
+      storageKeys: Object.keys(localStorage),
+      snapOk: snapReply?.ok,
+      capOk: capReply?.ok,
+      applyOk: applyReply?.ok,
+      remOk: remReply?.ok,
+    };
+  });
+  // Click in a page field and press Tab before yes -> nothing happens
+  await page.click('#answer-working');
+  await page.keyboard.press('Tab');
+  await page.keyboard.type('x');
+  await page.click('h1');
+  await pause(300);
+  const preConsentCard = await frame.evaluate(() => {
+    const card = document.querySelector('[data-consent-card]');
+    const privacy = document.querySelector('[data-consent-privacy-link]');
+    return {
+      hasCard: Boolean(card),
+      text: card?.textContent ?? '',
+      privacyHref: privacy?.getAttribute('href') ?? '',
+      hasMiniForm: Boolean(document.querySelector('[data-memory-welcome]')),
+      hasChatInput: Boolean(document.querySelector('[data-chat-input]')),
+      hasFillBtn: Boolean(document.querySelector('[data-action="chat-autofill"]')),
+      hasChatSend: Boolean(document.querySelector('[data-chat-send]')),
+    };
+  });
+  check(
+    'before yes: badge is !, card replaces mini-form/fill/chat, worker refuses reads/fills/capture, and storage is empty',
+    preConsentState.badge === '!' &&
+      preConsentState.storageKeys.length === 0 &&
+      preConsentState.snapOk === false &&
+      preConsentState.capOk === false &&
+      preConsentState.applyOk === false &&
+      preConsentState.remOk === false &&
+      preConsentCard.hasCard &&
+      preConsentCard.text.includes('before we start') &&
+      preConsentCard.text.includes('your saved list is never sent.') &&
+      preConsentCard.text.includes('you can see and erase your answers in settings.') &&
+      preConsentCard.privacyHref === 'https://github.com/tilouc/tabwhisker/blob/main/PRIVACY.md' &&
+      !preConsentCard.hasMiniForm &&
+      !preConsentCard.hasChatInput &&
+      !preConsentCard.hasFillBtn &&
+      !preConsentCard.hasChatSend,
+    JSON.stringify({ preConsentState, preConsentCard: { ...preConsentCard, text: undefined } }),
+  );
+  // Click "not now" -> closes window, storage still empty; shortcut re-opens on consent card
+  await frame.$eval('[data-action="consent-not-now"]', (btn) => btn.click());
+  await pause(250);
+  const afterNotNow = await page.evaluate(() => ({
+    storageKeys: Object.keys(localStorage),
+    badge: window.__harnessBadgeText,
+  }));
+  await page.evaluate(() => window.__harnessSend({ type: 'shortcut-triggered', action: 'autofillPage' }));
+  await pause(350);
+  const afterShortcutPreConsent = await frame.evaluate(() => Boolean(document.querySelector('[data-consent-card]')));
+  check(
+    'not now leaves storage empty and shortcut opens window on consent card',
+    afterNotNow.storageKeys.length === 0 && afterNotNow.badge === '!' && afterShortcutPreConsent,
+    JSON.stringify({ afterNotNow, afterShortcutPreConsent }),
+  );
+  // Click "i agree, start" -> ONLY local:consent is written, badge clears, mini-form appears
+  await frame.$eval('[data-action="consent-agree"]', (btn) => btn.click());
+  await pause(450);
+  const afterAgree = await page.evaluate(() => {
+    const raw = localStorage.getItem('local:consent');
+    return {
+      keys: Object.keys(localStorage),
+      consent: raw ? JSON.parse(raw) : null,
+      badge: window.__harnessBadgeText,
+    };
+  });
+  check(
+    'clicking i agree writes only local:consent (version + date) and clears badge',
+    afterAgree.keys.length === 1 &&
+      afterAgree.keys[0] === 'local:consent' &&
+      afterAgree.consent?.version === 1 &&
+      Number.isFinite(Date.parse(afterAgree.consent?.date ?? '')) &&
+      afterAgree.badge === '',
+    JSON.stringify(afterAgree),
+  );
+  // Reset working field back to empty for subsequent smoke checks
+  await page.evaluate(() => {
+    document.getElementById('answer-working').value = '';
+  });
 
   // first open with empty memory shows mini-form for everyone + quiet optional add-key when no AI is ready
   const firstOpenCheck = await frame.evaluate(() => {
@@ -1516,6 +1636,9 @@ try {
   check('cross-origin iframe loads from second origin', Boolean(extFrame));
   if (extFrame) {
     await extFrame.evaluate(shim);
+    await extFrame.evaluate(() => {
+      localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+    });
     await extFrame.addScriptTag({ url: `${iframeOrigin}/content.js` });
     await pause(300);
     const iframeResult = await extFrame.evaluate(async () => {
@@ -2136,6 +2259,7 @@ try {
   if (extStage2Frame) {
     await extStage2Frame.evaluate(shim);
     await extStage2Frame.evaluate((mem) => {
+      localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
       localStorage.setItem('local:memory', JSON.stringify(mem));
       chrome.runtime.sendMessage = (message) => window.__relayToTopWorker(message);
     }, seedMemory);
@@ -2227,6 +2351,353 @@ try {
     JSON.stringify({ ownerStatus, beforeClickOwner, beforeTabOwner, afterTabOwner }),
   );
   await ownerPage.close();
+
+  // ------------------------------------------------ release 1.0.0 checks (1.a, 1.b live tabs, withdraw, erase all, erase everything, no auto-screenshot)
+  say('\nrelease 1.0.0: part a table, live consent/withdraw across tabs, erase all/everything, no auto-screenshot');
+
+  // Part 1.a real browser pages: newsletter, apply filters, forum
+  const partAPage = await browser.newPage();
+  await partAPage.evaluateOnNewDocument(() => {
+    window.__paShadows = [];
+    const origAttach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      const sr = origAttach.call(this, init);
+      if (this.id === 'tabwhisker-host') window.__paShadows.push(sr);
+      return sr;
+    };
+  });
+  await partAPage.evaluateOnNewDocument(shim);
+  for (const [path, actions] of [
+    ['/part-a-newsletter', [['#pa-nl-email', 'a@b.fr'], ['#pa-nl-int', 'ia']]],
+    ['/part-a-filters', [['#pa-max', '200 euros']]],
+    ['/part-a-forum', [['#pa-subj', 'mon retour'], ['#pa-reply', 'tres bon stage chez x']]],
+  ]) {
+    await partAPage.goto(`${origin}${path}`, { waitUntil: 'load' });
+    await partAPage.evaluate((mem) => {
+      localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+      localStorage.setItem('local:memory', JSON.stringify(mem));
+      localStorage.removeItem('session:pending-remember:1');
+    }, seedMemory);
+    await partAPage.addScriptTag({ url: `${origin}/content.js` });
+    await pause(200);
+    for (const [sel, text] of actions) {
+      await partAPage.click(sel);
+      await partAPage.keyboard.type(text);
+    }
+    await partAPage.click('h1');
+    await pause(400);
+    const hasBubble = await partAPage.evaluate(
+      () => Boolean(window.__paShadows[window.__paShadows.length - 1]?.querySelector('[data-remember-toggle]')),
+    );
+    check(`part 1.a ${path} stays silent with no remember bubble`, !hasBubble);
+  }
+  await partAPage.close();
+
+  // Live multi-tab consent + upgrade with existing memory + live withdraw + erase all (ignored sites only) + erase everything
+  const tabA = await browser.newPage();
+  const tabB = await browser.newPage();
+  for (const p of [tabA, tabB]) {
+    await p.evaluateOnNewDocument(() => {
+      window.__liveShadows = [];
+      const origAttach = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function (init) {
+        const sr = origAttach.call(this, init);
+        if (this.id === 'tabwhisker-host') window.__liveShadows.push(sr);
+        return sr;
+      };
+    });
+    await p.evaluateOnNewDocument(shim);
+  }
+  await tabA.goto(`${origin}/cat-light`, { waitUntil: 'load' });
+  await tabB.goto(`${origin}/cat-light`, { waitUntil: 'load' });
+  // Simulate an older install that already has memory but NO consent
+  await tabA.evaluate((mem) => {
+    localStorage.clear();
+    localStorage.setItem('local:memory', JSON.stringify(mem));
+  }, seedMemory);
+  await tabA.addScriptTag({ url: `${origin}/content.js` });
+  await tabB.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  // Before yes: clicking #c-email in tabB shows NO cat
+  await tabB.bringToFront();
+  await tabB.click('#c-email');
+  await pause(220);
+  const tabBCatBeforeYes = await tabB.evaluate(() => Boolean(window.__liveShadows[0]?.querySelector('.tw-cat-svg')));
+  // Open window in tabA ONLY so it never covers tabB's form fields -> consent card shown even though memory exists
+  await tabA.bringToFront();
+  await tabA.evaluate(() => window.__harnessDeliverLocal({ type: 'show-window' }));
+  await pause(800);
+  const frameA = tabA.frames().find((f) => f.url().startsWith(panelUrl));
+  const upgradeHasCard = await frameA.evaluate(() => Boolean(document.querySelector('[data-consent-card]')));
+  await frameA.$eval('[data-action="consent-agree"]', (btn) => btn.click());
+  await pause(450);
+  // Memory kept after agreeing!
+  const upgradeKeptMemory = await frameA.evaluate(() =>
+    Boolean(document.querySelector('[data-memory-summary]')),
+  );
+  // WITHOUT reloading tabB, click #c-city then #c-email -> cat peeks immediately!
+  await tabB.bringToFront();
+  await tabB.click('#c-city');
+  await pause(120);
+  await tabB.click('#c-email');
+  await pause(350);
+  const tabBCatAfterYesNoReload = await tabB.evaluate(() => ({
+    hasCat: Boolean(window.__liveShadows[0]?.querySelector('.tw-cat-svg')),
+    activeId: document.activeElement?.id,
+    hasConsent: Boolean(localStorage.getItem('local:consent')),
+    hasMemory: Boolean(localStorage.getItem('local:memory')),
+  }));
+  check(
+    'upgrade shows consent card once, keeps memory, and cat works in already-open tab without reload after yes',
+    !tabBCatBeforeYes && upgradeHasCard && upgradeKeptMemory && tabBCatAfterYesNoReload.hasCat,
+    JSON.stringify({ tabBCatBeforeYes, upgradeHasCard, upgradeKeptMemory, tabBCatAfterYesNoReload }),
+  );
+
+  // Trigger a remember bubble on tabB as well, then withdraw consent from tabA settings!
+  await tabB.bringToFront();
+  await tabB.click('#c-stack');
+  await tabB.keyboard.type('svelte');
+  await tabB.click('h1');
+  await pause(420);
+  await tabB.click('#c-email');
+  await pause(260);
+  const tabBBeforeWithdraw = await tabB.evaluate(() => ({
+    hasCat: Boolean(window.__liveShadows[0]?.querySelector('.tw-cat-svg')),
+    hasBubble: Boolean(window.__liveShadows[0]?.querySelector('[data-remember-toggle]')),
+  }));
+
+  await tabA.bringToFront();
+  await frameA.$eval('[data-tab="settings"]', (btn) => btn.click());
+  await pause(300);
+  await frameA.$eval('[data-action="withdraw-consent"]', (btn) => btn.click());
+  await pause(180);
+  const withdrawOffersErase = await frameA.evaluate(() =>
+    Boolean(document.querySelector('[data-withdraw-confirm] [data-action="erase-everything-confirm"]')),
+  );
+  await frameA.$eval('[data-action="withdraw-consent-confirm"]', (btn) => btn.click());
+  await pause(450);
+  await tabB.bringToFront();
+  const tabBAfterWithdraw = await tabB.evaluate(() => ({
+    hasCat: Boolean(window.__liveShadows[0]?.querySelector('.tw-cat-svg')),
+    hasBubble: Boolean(window.__liveShadows[0]?.querySelector('[data-remember-toggle]')),
+    hasConsent: Boolean(localStorage.getItem('local:consent')),
+    hasMemory: Boolean(localStorage.getItem('local:memory')),
+  }));
+  await tabB.click('#c-phone');
+  await pause(200);
+  const tabBClickAfterWithdraw = await tabB.evaluate(() =>
+    Boolean(window.__liveShadows[0]?.querySelector('.tw-cat-svg')),
+  );
+  check(
+    'withdraw stops everything immediately in open tab (cat and bubble vanish), offers erase everything, and keeps memory',
+    tabBBeforeWithdraw.hasCat &&
+      tabBBeforeWithdraw.hasBubble &&
+      withdrawOffersErase &&
+      !tabBAfterWithdraw.hasCat &&
+      !tabBAfterWithdraw.hasBubble &&
+      !tabBAfterWithdraw.hasConsent &&
+      tabBAfterWithdraw.hasMemory &&
+      !tabBClickAfterWithdraw,
+    JSON.stringify({ tabBBeforeWithdraw, withdrawOffersErase, tabBAfterWithdraw, tabBClickAfterWithdraw }),
+  );
+
+  // Agree again, test `erase all` when only ignoredSites is left, then test `erase everything`
+  await tabA.bringToFront();
+  await frameA.$eval('[data-action="consent-agree"]', (btn) => btn.click());
+  await pause(400);
+  await tabA.evaluate(async () => {
+    await chrome.storage.local.set({
+      memory: { entries: {}, sitePreferences: {}, ignoredSites: ['muted.fr'] },
+      settings: { provider: 'openai', aiNotes: 'short tone', autofillMode: 'suggest', uiLanguage: 'en' },
+      keys: { openai: 'sk-test-12345678901234567890' },
+    });
+    await chrome.storage.session.set({ 'tab-session:1': { tab: 'settings', solve: { entries: [{ id: 1, role: 'user', text: 'hi' }], answer: '', note: '', mode: 'solve', nextActions: [], attachedTabs: [], shots: [], hydratedAutofillAt: 0 } } });
+  });
+  await frameA.$eval('[data-tab="settings"]', (btn) => btn.click());
+  await pause(300);
+  const eraseAllBtnDisabled = await frameA.$eval(
+    '[data-action="memory-erase-all"]',
+    (btn) => btn.disabled,
+  );
+  await frameA.$eval('[data-action="memory-erase-all"]', (btn) => btn.click());
+  await pause(120);
+  await frameA.$eval('[data-action="memory-erase-confirm"]', (btn) => btn.click());
+  await pause(250);
+  const ignoredAfterEraseAll = await tabA.evaluate(() =>
+    JSON.parse(localStorage.getItem('local:memory') || '{}').ignoredSites ?? [],
+  );
+  check(
+    'erase all works when only ignored sites are left',
+    eraseAllBtnDisabled === false && ignoredAfterEraseAll.length === 0,
+    JSON.stringify({ eraseAllBtnDisabled, ignoredAfterEraseAll }),
+  );
+
+  // Seed again then click `erase everything`
+  await tabA.evaluate(async () => {
+    await chrome.storage.local.set({
+      memory: { entries: {}, sitePreferences: {}, ignoredSites: ['muted2.fr'] },
+      settings: { provider: 'openai', aiNotes: 'keep me?', autofillMode: 'suggest', uiLanguage: 'en' },
+      keys: { openai: 'sk-test-12345678901234567890' },
+    });
+    await chrome.storage.session.set({ 'tab-session:1': { tab: 'settings', solve: { entries: [{ id: 1, role: 'user', text: 'secret chat' }] } } });
+  });
+  await pause(150);
+  await frameA.$eval('[data-action="erase-everything"]', (btn) => btn.click());
+  await pause(120);
+  await frameA.$eval('[data-action="erase-everything-confirm"]', (btn) => btn.click());
+  await pause(450);
+  const afterEraseEverything = await tabA.evaluate(() => ({
+    allKeys: Object.keys(localStorage),
+    badge: window.__harnessBadgeText,
+  }));
+  const cardBackAfterErase = await frameA.evaluate(() =>
+    Boolean(document.querySelector('[data-consent-card]')),
+  );
+  check(
+    'erase everything wipes all local and session storage and brings back consent card',
+    afterEraseEverything.allKeys.length === 0 &&
+      afterEraseEverything.badge === '!' &&
+      cardBackAfterErase,
+    JSON.stringify({ afterEraseEverything, cardBackAfterErase }),
+  );
+  await tabA.close();
+  await tabB.close();
+
+  // Point 1 (5-corrections): type a question, send it, withdraw, wait 2 seconds, verify no word remains in session/local storage while memory and settings are kept
+  const withdrawChatPage = await browser.newPage();
+  await withdrawChatPage.evaluateOnNewDocument(shim);
+  await withdrawChatPage.goto(`${origin}/apply`, { waitUntil: 'load' });
+  await withdrawChatPage.evaluate((mem) => {
+    localStorage.clear();
+    localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+    localStorage.setItem('local:memory', JSON.stringify(mem));
+    localStorage.setItem('local:settings', JSON.stringify({ provider: 'openai', aiNotes: 'keepmynotes', autofillMode: 'suggest', uiLanguage: 'en' }));
+    localStorage.setItem('local:keys', JSON.stringify({ openai: 'sk-test-12345678901234567890' }));
+    localStorage.setItem('local:geometry', JSON.stringify({ x: 760, y: 24, width: 460, height: 620, opacity: 1 }));
+  }, seedMemory);
+  await withdrawChatPage.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await withdrawChatPage.evaluate(() => window.__harnessDeliverLocal({ type: 'show-window' }));
+  await pause(800);
+  const wcFrame = withdrawChatPage.frames().find((f) => f.url().startsWith(panelUrl));
+  await wcFrame.evaluate(() => {
+    window.fetch = async () => {
+      const payload =
+        'data: {"choices":[{"delta":{"content":"reponse pour ton dossier"},"finish_reason":"stop"}]}\n\n' +
+        'data: [DONE]\n\n';
+      return new Response(payload, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+  });
+  await wcFrame.evaluate((text) => {
+    const area = document.querySelector('[data-chat-input]');
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(area, text);
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  }, 'comment preparer mon dossier ZephQuokka');
+  await wcFrame.$eval('[data-chat-send]', (btn) => btn.click());
+  await pause(500);
+  // Also type a follow-up draft right before switching tabs so the 150ms draft timer fires around withdrawal
+  await wcFrame.evaluate((text) => {
+    const area = document.querySelector('[data-chat-input]');
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(area, text);
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+  }, 'brouillon ZephQuokka');
+  const beforeWithdrawSession = await withdrawChatPage.evaluate(() =>
+    localStorage.getItem('session:tab-session:1') ?? '',
+  );
+  await wcFrame.$eval('[data-tab="settings"]', (btn) => btn.click());
+  await pause(250);
+  await wcFrame.$eval('[data-action="withdraw-consent"]', (btn) => btn.click());
+  await pause(120);
+  await wcFrame.$eval('[data-action="withdraw-consent-confirm"]', (btn) => btn.click());
+  await pause(2100);
+  const afterWithdrawChat = await withdrawChatPage.evaluate(() => {
+    const sessionKeys = [];
+    const allValues = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('session:')) sessionKeys.push(k);
+      if (k) allValues.push(localStorage.getItem(k) ?? '');
+    }
+    const joined = allValues.join('\n').toLowerCase();
+    const forbidden = ['comment', 'preparer', 'dossier', 'zephquokka', 'brouillon', 'reponse'];
+    const leaked = forbidden.filter((word) => joined.includes(word));
+    const mem = localStorage.getItem('local:memory') ?? '';
+    const settingsRaw = localStorage.getItem('local:settings') ?? '{}';
+    let aiNotes = '';
+    try {
+      aiNotes = JSON.parse(settingsRaw).aiNotes ?? '';
+    } catch {
+      aiNotes = '';
+    }
+    return {
+      sessionKeys,
+      leaked,
+      hasMemoryEmail: mem.includes('louis.camara@ecole.fr'),
+      aiNotes,
+      hasConsent: localStorage.getItem('local:consent') !== null,
+    };
+  });
+  check(
+    'withdraw clears all session storage (chat question, reply, draft), waits 2s with no word left, and keeps memory and settings',
+    beforeWithdrawSession.includes('ZephQuokka') &&
+      afterWithdrawChat.sessionKeys.length === 0 &&
+      afterWithdrawChat.leaked.length === 0 &&
+      !afterWithdrawChat.hasConsent &&
+      afterWithdrawChat.hasMemoryEmail &&
+      afterWithdrawChat.aiNotes === 'keepmynotes',
+    JSON.stringify({ hadQuestionBefore: beforeWithdrawSession.includes('ZephQuokka'), afterWithdrawChat }),
+  );
+  await withdrawChatPage.close();
+
+  // User Answer 1: sparse form page (< 40 chars text), click fill -> fill the rest with ai -> NO image sent & NO capture!
+  const sparsePage = await browser.newPage();
+  await sparsePage.evaluateOnNewDocument(shim);
+  let sparseCaptured = false;
+  await sparsePage.exposeFunction('__harnessCapture', async () => {
+    sparseCaptured = true;
+    throw new Error('capture must not be called');
+  });
+  await sparsePage.goto(`${origin}/sparse-form`, { waitUntil: 'load' });
+  await sparsePage.evaluate(() => {
+    localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+    localStorage.setItem('local:settings', JSON.stringify({ provider: 'openai', autofillMode: 'suggest', uiLanguage: 'en' }));
+    localStorage.setItem('local:keys', JSON.stringify({ openai: 'sk-test-12345678901234567890' }));
+    localStorage.setItem('local:geometry', JSON.stringify({ x: 760, y: 24, width: 460, height: 620, opacity: 1 }));
+  });
+  await sparsePage.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await sparsePage.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+  await pause(800);
+  const sparseFrame = sparsePage.frames().find((f) => f.url().startsWith(panelUrl));
+  await sparseFrame.evaluate(() => {
+    window.__capturedBodies = [];
+    window.fetch = async (_url, init) => {
+      window.__capturedBodies.push(String(init?.body ?? ''));
+      const payload =
+        'data: {"choices":[{"delta":{"content":"Done.\\n<AUTOFILL>[]</AUTOFILL>"},"finish_reason":"stop"}]}\n\n' +
+        'data: [DONE]\n\n';
+      return new Response(payload, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+    };
+  });
+  await sparseFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
+  await pause(450);
+  await sparseFrame.$eval('[data-action="fill-rest-with-ai"]', (btn) => btn.click());
+  await pause(600);
+  const sparseResult = await sparseFrame.evaluate(() => ({
+    count: window.__capturedBodies.length,
+    body: window.__capturedBodies[0] ?? '',
+  }));
+  check(
+    'no auto-screenshot: fill the rest with ai on sparse page sends fields and short text with no image',
+    !sparseCaptured &&
+      sparseResult.count === 1 &&
+      sparseResult.body.includes('note') &&
+      !sparseResult.body.includes('image_url'),
+    JSON.stringify({ sparseCaptured, count: sparseResult.count, hasImage: sparseResult.body.includes('image_url') }),
+  );
+  await sparsePage.close();
 
   // ----------------------------------------------------------------- errors
   say('');

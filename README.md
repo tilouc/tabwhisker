@@ -1,17 +1,46 @@
 # tabwhisker
 
-a quiet floating copilot that reads the page, answers, and fills it in.
+never type the same thing twice: a black cat remembers your form answers in your browser and fills them when you press `tab`.
 
-## what it does
+![tabwhisker demo](store/demo.gif)
 
-- **chat**: capture the active tab (`alt+shift+s`), select part of the page (`alt+shift+c`), add other open tabs (`@tab`), upload images or text files, toggle think longer (on supported models), or ask directly about the page you're on.
-- **fill**: fill the whole page (`alt+shift+f`), press `tab` to fill suggested fields one by one, `esc` to clear suggestions, or undo directly on the page (`alt+shift+z`).
-- **privacy**: tabwhisker has no server. api keys, chats, and your local profile stay in your browser and go only to the model provider you pick. banking, crypto, checkout, login, password vault, gov/health, cloud console, captcha, adult, and weapon sites are always blocked.
-- **languages**: runs in 9 interface languages (`en`, `fr`, `es`, `de`, `it`, `pt`, `ja`, `ko`, `zh`), plus configurable reply language.
+## how it works
+
+1. click in a field
+2. the cat comes out
+3. press `tab`
+4. say yes to what you want to keep
+
+nothing runs until you click `i agree, start` on the first open.
+
+## install
+
+from the chrome web store: [STORE_LINK]
+
+by hand from `dist/`:
+
+```sh
+npm install
+npm run build
+```
+
+open `chrome://extensions`, turn on developer mode, click `load unpacked`, and pick `dist/`.
+
+## privacy
+
+tabwhisker has no server, no account, and no ads.
+your answers stay inside your browser and are saved only when you say yes.
+passwords, payment cards, one-time codes, and blocked sites are never read or filled. read [PRIVACY.md](PRIVACY.md) for the details.
+
+## optional ai
+
+the cat and your saved answers work with no ai and no api key.
+if you want help on a new question, you can use chrome's built-in gemini nano, or add your own key for anthropic, openai, google, or a local server like ollama.
+images and other tabs are sent only when you take or add them yourself.
 
 ## shortcuts
 
-edit any shortcut in **settings -> keyboard shortcuts** or `chrome://extensions/shortcuts`.
+you can change any shortcut in `settings -> keyboard shortcuts` or at `chrome://extensions/shortcuts`.
 
 | action | default |
 | --- | --- |
@@ -23,24 +52,17 @@ edit any shortcut in **settings -> keyboard shortcuts** or `chrome://extensions/
 | clear suggestions | `esc` |
 | undo fill | `alt+shift+z` |
 
-## setup
-
-```sh
-npm install
-npm run build
-```
-
-open `chrome://extensions`, turn on developer mode, click **load unpacked**, and pick `dist/`.
-
 ## dev
 
 ```sh
-npm run typecheck   # typescript check
-npm test            # unit tests (vitest)
-npm run build       # chrome web store-safe build
-npm run build:cdp   # local build with opt-in cdp fallback
+npm run typecheck
+npm test
+npm run build
+npm run zip
 ```
 
 ## license
 
 mit
+
+if tabwhisker saves you some time, a star on github helps me a lot.

@@ -1,4 +1,4 @@
-// Site-level security guard, anti-abuse protection, and automatic page/playbook
+// Site-level security guard, anti-abuse protection, and automatic page
 // categorization for tabwhisker.
 //
 // Pure TypeScript with zero DOM or Chrome API dependencies so every rule runs
@@ -67,9 +67,9 @@ export interface PageGuardDecision {
   allowAutofill: boolean;
   /** whether screenshot capture / LLM solving is permitted on this page. */
   allowCapture: boolean;
-  /** whether this page may be learned or replayed in local site-cache playbooks. */
+  /** whether local memory is permitted on this page. */
   allowSiteCache: boolean;
-  /** classified page category used for UI badges, prompt context, and site-cache filters. */
+  /** classified page category used for UI badges and prompt context. */
   category: PageCategory;
   /** populated when the page is blocked. */
   blockedCategory?: BlockedCategory;
@@ -699,9 +699,9 @@ export function evaluatePageSafety(input: PageGuardInput): PageGuardDecision {
     );
   }
 
-  // 6. Allowed page -> classify into workspace category and determine site-cache eligibility
+  // 6. Allowed page -> classify into workspace category and determine local memory eligibility
   const category = classifyPageCategory(input);
-  // Quizzes & one-off emails must NEVER replay cached static answers across different questions/messages.
+  // Quizzes & one-off emails must NEVER replay saved answers across different questions/messages.
   const allowSiteCache = category !== 'quizzes' && category !== 'emails';
 
   return {

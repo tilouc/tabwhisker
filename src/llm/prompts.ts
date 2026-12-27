@@ -25,8 +25,6 @@ export interface PromptOptions {
   includeAutofill?: boolean;
   /** include [POINT]/[RECT] spatial overlay tags when a full-viewport screenshot is attached. */
   includeSpatial?: boolean;
-  /** include tap-friendly <NEXT_ACTIONS> follow-up chips. */
-  includeNextActions?: boolean;
 }
 
 const IDENTITY =
@@ -109,13 +107,6 @@ const SPATIAL_GUIDANCE_PROTOCOL = [
   'Only emit [POINT] or [RECT] when you are confident of the location in the screenshot; never mention these tags in your prose.',
 ].join('\n');
 
-const NEXT_ACTIONS_PROTOCOL = [
-  'Follow-up chips:',
-  'At the very end of your reply (right before any <AUTOFILL> block), you may append 2 or 3 tap-friendly next-step actions (each under 36 characters, lowercase) in:',
-  '<NEXT_ACTIONS>["inspect the html file","open settings","check edge cases"]</NEXT_ACTIONS>',
-  'Clicking a chip launches the browser agent on the current tab (so chips can ask to open, inspect, navigate, or act on things on the page). Never mention this tag in your prose.',
-].join('\n');
-
 /** the instruction that makes the reply-language setting real. */
 export function languageRule(replyLanguage: string): string {
   const choice = replyLanguage.trim().toLowerCase();
@@ -153,7 +144,6 @@ export function solvePrompt(options: PromptOptions): string {
     '',
     FORMATTING,
     ...(options.includeSpatial ? ['', SPATIAL_GUIDANCE_PROTOCOL] : []),
-    ...(options.includeNextActions ? ['', NEXT_ACTIONS_PROTOCOL] : []),
     ...(options.includeAutofill ? ['', AUTOFILL_PROTOCOL] : []),
   ].join('\n');
 }
@@ -196,7 +186,6 @@ export function chatPrompt(options: PromptOptions): string {
     '',
     FORMATTING,
     ...(options.includeSpatial ? ['', SPATIAL_GUIDANCE_PROTOCOL] : []),
-    ...(options.includeNextActions ? ['', NEXT_ACTIONS_PROTOCOL] : []),
     ...(options.includeAutofill ? ['', AUTOFILL_PROTOCOL] : []),
   ].join('\n');
 }

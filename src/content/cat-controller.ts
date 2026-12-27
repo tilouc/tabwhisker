@@ -3,11 +3,13 @@
 // run before the user's first focusin inside an eligible text/textarea field.
 
 import { isSensitiveField, type AutofillMode } from '~/shared/autofill';
+import { CONSENT_KEY, hasValidConsent } from '~/shared/consent';
 import type { UiLanguage } from '~/shared/i18n';
 import {
   buildRememberCandidates,
   coerceMemoryStore,
   isApplicationTitle,
+  isBlockedApplicationTitle,
   loadMemory,
   matchFieldFromMemory,
   MEMORY_KEY,
@@ -52,6 +54,8 @@ export function attachLazyCatController(options: {
   getOverlay: () => AutofillOverlayController;
   hasOverlay: () => boolean;
 }): CatController {
+  let consentChecked = false;
+  let consented = false;
   let hydrated = false;
   let hydrating: Promise<void> | null = null;
   let storageSubscribed = false;
@@ -69,16 +73,81 @@ export function attachLazyCatController(options: {
 
   const isRuntimeAlive = (): boolean => Boolean(chrome?.runtime?.id);
 
+  const onChangeCapture = (event: Event): void => {
+    if (!consented) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!isCatEligibleDomInput(target, options.getHostEl())) return;
+    captureDirtyField(target);
+  };
+
+  const onFocusOutCapture = (event: FocusEvent): void => {
+    if (!consented) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (!isCatEligibleDomInput(target, options.getHostEl())) return;
+    captureDirtyField(target);
+    if (blurFlushTimer !== null) clearTimeout(blurFlushTimer);
+    blurFlushTimer = window.setTimeout(() => {
+      blurFlushTimer = null;
+      flushCandidates(false);
+    }, 250);
+  };
+
+  const onSubmitCapture = (event: SubmitEvent): void => {
+    if (!consented) return;
+    const form = event.target;
+    if (form instanceof HTMLFormElement) {
+      for (const el of form.querySelectorAll('input, textarea')) {
+        if (isCatEligibleDomInput(el, options.getHostEl())) {
+          captureDirtyField(el);
+        }
+      }
+    }
+    if (blurFlushTimer !== null) {
+      clearTimeout(blurFlushTimer);
+      blurFlushTimer = null;
+    }
+    flushCandidates(true);
+  };
+
+  const detachFormWatcher = (): void => {
+    if (!formWatcherAttached) return;
+    formWatcherAttached = false;
+    document.removeEventListener('change', onChangeCapture, { capture: true });
+    document.removeEventListener('focusout', onFocusOutCapture, { capture: true });
+    document.removeEventListener('submit', onSubmitCapture, { capture: true });
+  };
+
   const subscribeStorageOnce = (): void => {
     if (storageSubscribed || !chrome?.storage?.onChanged) return;
     storageSubscribed = true;
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== 'local') return;
-      if (changes[MEMORY_KEY]) {
-        memory = coerceMemoryStore(changes[MEMORY_KEY].newValue);
+      if (CONSENT_KEY in changes) {
+        consentChecked = true;
+        consented = hasValidConsent(changes[CONSENT_KEY]?.newValue);
+        if (!consented) {
+          detachFormWatcher();
+          dirtyFields.clear();
+          if (blurFlushTimer !== null) {
+            clearTimeout(blurFlushTimer);
+            blurFlushTimer = null;
+          }
+          hydrated = false;
+          memory = null;
+          if (options.hasOverlay()) {
+            options.getOverlay().clear();
+            options.getOverlay().hideStatus();
+            options.getOverlay().clearLocalFilledMemoryValues();
+          }
+          return;
+        }
       }
-      if (changes[SETTINGS_KEY]?.newValue) {
-        const coerced = coerceSettings(changes[SETTINGS_KEY].newValue);
+      if (!consented) return;
+      if (MEMORY_KEY in changes) {
+        memory = coerceMemoryStore(changes[MEMORY_KEY]?.newValue);
+      }
+      if (SETTINGS_KEY in changes) {
+        const coerced = coerceSettings(changes[SETTINGS_KEY]?.newValue);
         autofillMode = coerced.autofillMode;
         blockedDomains = coerced.blockedDomains;
         lang = coerced.uiLanguage;
@@ -89,7 +158,19 @@ export function attachLazyCatController(options: {
     });
   };
 
+  const ensureConsentChecked = async (): Promise<boolean> => {
+    subscribeStorageOnce();
+    if (consentChecked) return consented;
+    const stored = await chrome.storage.local
+      .get(CONSENT_KEY)
+      .catch(() => ({} as Record<string, unknown>));
+    consentChecked = true;
+    consented = hasValidConsent(stored[CONSENT_KEY]);
+    return consented;
+  };
+
   const ensureHydrated = async (): Promise<void> => {
+    if (!consented) return;
     if (hydrated) return;
     if (hydrating) return hydrating;
     hydrating = (async () => {
@@ -106,6 +187,7 @@ export function attachLazyCatController(options: {
               })
               .catch(() => null)),
       ]);
+      if (!consented) return;
       memory = loadedMem;
       if (storedSettings[SETTINGS_KEY]) {
         const coerced = coerceSettings(storedSettings[SETTINGS_KEY]);
@@ -150,7 +232,7 @@ export function attachLazyCatController(options: {
   };
 
   const captureDirtyField = (el: HTMLInputElement | HTMLTextAreaElement): void => {
-    if (!memory || !topDomainResolved) return;
+    if (!consented || !memory || !topDomainResolved) return;
     const val = el.value.trim();
     if (val.length < 2) {
       dirtyFields.delete(el);
@@ -186,22 +268,26 @@ export function attachLazyCatController(options: {
   };
 
   const flushCandidates = (submitted: boolean): void => {
-    if (!isRuntimeAlive() || !memory || !topDomainResolved) return;
+    if (!consented || !isRuntimeAlive() || !memory || !topDomainResolved) return;
     const flags = isPageAllowedForMemory();
     if (!flags.allowRemember) return;
 
-    const pageIsApp = isApplicationTitle(document.title);
+    const pageBlocked = isBlockedApplicationTitle(document.title);
     const refreshed: RememberFieldInput[] = [];
+    let anyPersonField = false;
+    let anyAppTitle = false;
     for (const [el, prev] of dirtyFields) {
       if (!el.isConnected) {
         dirtyFields.delete(el);
         continue;
       }
       const formFlags = inspectFormFlags(el, options.hostId);
-      const hasApp = pageIsApp || isApplicationTitle(prev.section);
+      const hasApp = !pageBlocked && isApplicationTitle(document.title, prev.section, prev.group);
       if (formFlags.hasCardFieldInForm || (!formFlags.hasPersonFieldInForm && !hasApp)) {
         continue;
       }
+      if (formFlags.hasPersonFieldInForm) anyPersonField = true;
+      if (hasApp) anyAppTitle = true;
       const initial = autoFilledValues.get(el);
       refreshed.push({
         ...prev,
@@ -215,8 +301,8 @@ export function attachLazyCatController(options: {
       allowMemory: flags.allowMemory,
       allowRemember: flags.allowRemember,
       pageTitle: document.title,
-      hasPersonFieldInForm: refreshed.length > 0,
-      hasApplicationTitle: pageIsApp,
+      hasPersonFieldInForm: anyPersonField,
+      hasApplicationTitle: anyAppTitle,
       hasCardFieldInForm: false,
     });
 
@@ -236,53 +322,12 @@ export function attachLazyCatController(options: {
   };
 
   const attachFormWatcherOnce = (): void => {
-    if (formWatcherAttached) return;
+    if (formWatcherAttached || !consented) return;
     formWatcherAttached = true;
 
-    document.addEventListener(
-      'change',
-      (event) => {
-        const target = event.target instanceof Element ? event.target : null;
-        if (!isCatEligibleDomInput(target, options.getHostEl())) return;
-        captureDirtyField(target);
-      },
-      { capture: true, passive: true },
-    );
-
-    document.addEventListener(
-      'focusout',
-      (event) => {
-        const target = event.target instanceof Element ? event.target : null;
-        if (!isCatEligibleDomInput(target, options.getHostEl())) return;
-        captureDirtyField(target);
-        if (blurFlushTimer !== null) clearTimeout(blurFlushTimer);
-        blurFlushTimer = window.setTimeout(() => {
-          blurFlushTimer = null;
-          flushCandidates(false);
-        }, 250);
-      },
-      { capture: true, passive: true },
-    );
-
-    document.addEventListener(
-      'submit',
-      (event) => {
-        const form = event.target;
-        if (form instanceof HTMLFormElement) {
-          for (const el of form.querySelectorAll('input, textarea')) {
-            if (isCatEligibleDomInput(el, options.getHostEl())) {
-              captureDirtyField(el);
-            }
-          }
-        }
-        if (blurFlushTimer !== null) {
-          clearTimeout(blurFlushTimer);
-          blurFlushTimer = null;
-        }
-        flushCandidates(true);
-      },
-      { capture: true },
-    );
+    document.addEventListener('change', onChangeCapture, { capture: true, passive: true });
+    document.addEventListener('focusout', onFocusOutCapture, { capture: true, passive: true });
+    document.addEventListener('submit', onSubmitCapture, { capture: true });
   };
 
   const onFocusIn = (event: FocusEvent): void => {
@@ -292,8 +337,9 @@ export function attachLazyCatController(options: {
     if (options.hasOverlay() && options.getOverlay().hasActiveSuggestions()) return;
 
     void (async () => {
+      if (!(await ensureConsentChecked())) return;
       await ensureHydrated();
-      if (!memory || !isRuntimeAlive()) return;
+      if (!consented || !memory || !isRuntimeAlive()) return;
       if (options.hasOverlay() && options.getOverlay().hasActiveSuggestions()) return;
       const flags = isPageAllowedForMemory();
       if (!flags.allowMemory) return;
@@ -339,12 +385,14 @@ export function attachLazyCatController(options: {
   };
 
   document.addEventListener('focusin', onFocusIn, { capture: true, passive: true });
+  subscribeStorageOnce();
 
   return {
     recordAutoFilled(el: HTMLElement, value: string): void {
       autoFilledValues.set(el, value);
     },
     dispose(): void {
+      detachFormWatcher();
       if (blurFlushTimer !== null) {
         clearTimeout(blurFlushTimer);
         blurFlushTimer = null;

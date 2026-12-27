@@ -8,6 +8,7 @@
 // and same-tab navigations seamlessly, and vanish cleanly when the tab closes.
 
 import { isAutofillScope, type AutofillScope } from './autofill';
+import { CONSENT_KEY, hasValidConsent, isConsented } from './consent';
 import type { Price } from './pricing';
 import type { TabContext } from './protocol';
 import type { Part, Turn, Usage } from './types';
@@ -462,7 +463,23 @@ function getSessionStorage(): chrome.storage.StorageArea | null {
 const memorySessions = new Map<string, TabSessionState>();
 const writeChains = new Map<string, Promise<void>>();
 const sessionGenerations = new Map<string, number>();
+let sessionEpoch = 0;
+let boundOnChanged: typeof chrome.storage.onChanged | null = null;
 let indexLock: Promise<void> = Promise.resolve();
+
+function ensureConsentListener(): void {
+  const onChanged = typeof chrome !== 'undefined' ? chrome.storage?.onChanged : undefined;
+  if (!onChanged || onChanged === boundOnChanged || typeof onChanged.addListener !== 'function') {
+    return;
+  }
+  boundOnChanged = onChanged;
+  onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && CONSENT_KEY in changes && !hasValidConsent(changes[CONSENT_KEY]?.newValue)) {
+      sessionEpoch += 1;
+      memorySessions.clear();
+    }
+  });
+}
 
 function withIndexLock(fn: () => Promise<void>): Promise<void> {
   const next = indexLock.then(fn, fn);
@@ -475,6 +492,7 @@ export function hydrateTabSessionFromRaw(
   tabId: number | null | undefined,
   raw: unknown,
 ): TabSessionState {
+  ensureConsentListener();
   const key = tabSessionStorageKey(tabId);
   sessionGenerations.set(key, (sessionGenerations.get(key) ?? 0) + 1);
   const coerced = coerceTabSession(raw);
@@ -483,9 +501,14 @@ export function hydrateTabSessionFromRaw(
 }
 
 export async function loadTabSession(tabId: number | null | undefined): Promise<TabSessionState> {
+  ensureConsentListener();
   const key = tabSessionStorageKey(tabId);
   const storage = getSessionStorage();
   if (!storage) return memorySessions.get(key) ?? emptyTabSession();
+  if (!(await isConsented())) {
+    memorySessions.delete(key);
+    return emptyTabSession();
+  }
   try {
     const stored = await storage.get(key);
     const coerced = coerceTabSession(stored[key]);
@@ -498,12 +521,14 @@ export async function loadTabSession(tabId: number | null | undefined): Promise<
 
 async function touchSessionIndex(storage: chrome.storage.StorageArea, key: string): Promise<void> {
   try {
+    if (!(await isConsented())) return;
     const stored = await storage.get(TAB_SESSION_INDEX_KEY);
     const raw = Array.isArray(stored[TAB_SESSION_INDEX_KEY]) ? stored[TAB_SESSION_INDEX_KEY] : [];
     const next = raw.filter((entry): entry is string => typeof entry === 'string' && entry !== key);
     next.push(key);
     const evicted = next.length > MAX_STORED_SESSIONS ? next.slice(0, next.length - MAX_STORED_SESSIONS) : [];
     const trimmed = next.slice(-MAX_STORED_SESSIONS);
+    if (!(await isConsented())) return;
     await storage.set({ [TAB_SESSION_INDEX_KEY]: trimmed });
     if (evicted.length > 0) {
       await storage.remove(evicted).catch(() => {});
@@ -521,8 +546,10 @@ export function patchTabSession(
     chat?: Partial<ChatSessionState>;
   },
 ): Promise<void> {
+  ensureConsentListener();
   const key = tabSessionStorageKey(tabId);
   const gen = sessionGenerations.get(key) ?? 0;
+  const epoch = sessionEpoch;
   const base = memorySessions.get(key) ?? emptyTabSession();
   const merged: TabSessionState = {
     tab: patch.tab ?? base.tab,
@@ -540,13 +567,24 @@ export function patchTabSession(
   const chained = prev
     .catch(() => {})
     .then(async () => {
-      if ((sessionGenerations.get(key) ?? 0) !== gen) return;
+      const okBefore = await isConsented();
+      if (!okBefore || (sessionGenerations.get(key) ?? 0) !== gen || sessionEpoch !== epoch) {
+        if (!okBefore) memorySessions.delete(key);
+        return;
+      }
       try {
         await storage.set({ [key]: memorySessions.get(key) ?? bounded });
+        if (!(await isConsented()) || sessionEpoch !== epoch) {
+          memorySessions.clear();
+          await storage.remove([key, TAB_SESSION_INDEX_KEY]).catch(() => {});
+          return;
+        }
         if ((sessionGenerations.get(key) ?? 0) !== gen) return;
         await withIndexLock(() => touchSessionIndex(storage, key));
       } catch {
-        if ((sessionGenerations.get(key) ?? 0) !== gen) return;
+        if ((sessionGenerations.get(key) ?? 0) !== gen || sessionEpoch !== epoch || !(await isConsented())) {
+          return;
+        }
         // Quota fallback: keep all text history & drafts even if images overflowed.
         const latest = memorySessions.get(key) ?? merged;
         const textOnly = pruneTabSession(latest, 0);
@@ -560,6 +598,7 @@ export function patchTabSession(
 }
 
 export function clearTabSession(tabId: number | null | undefined): Promise<void> {
+  ensureConsentListener();
   const key = tabSessionStorageKey(tabId);
   sessionGenerations.set(key, (sessionGenerations.get(key) ?? 0) + 1);
   memorySessions.delete(key);
@@ -572,7 +611,9 @@ export function clearTabSession(tabId: number | null | undefined): Promise<void>
     .then(async () => {
       try {
         await storage.remove(key);
+        if (!(await isConsented())) return;
         await withIndexLock(async () => {
+          if (!(await isConsented())) return;
           const stored = await storage.get(TAB_SESSION_INDEX_KEY);
           if (Array.isArray(stored[TAB_SESSION_INDEX_KEY])) {
             const next = stored[TAB_SESSION_INDEX_KEY].filter((entry) => entry !== key);

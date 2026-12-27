@@ -3,7 +3,9 @@ import { Button, INPUT_CLASSES, Note } from '~/app/components/bits';
 import { IconChevronRight, IconClose } from '~/app/components/icons';
 import { REPLY_LANGUAGES } from '~/llm/prompts';
 import { ACCENT_PRESETS, normalizeHex } from '~/shared/accent';
+import { revokeConsent } from '~/shared/consent';
 import { t, UI_LANGUAGES, type UiLanguage } from '~/shared/i18n';
+import type { RuntimeMessage } from '~/shared/protocol';
 import type { Settings } from '~/shared/settings';
 import { MAX_BLOCKED_DOMAINS, normalizeBlockedDomain } from '~/shared/site-guard';
 import { SettingsRow, SettingsSection } from './layout';
@@ -19,8 +21,42 @@ export function GeneralSettingsSection({
 }): JSX.Element {
   const [draftBlockedDomain, setDraftBlockedDomain] = useState('');
   const [blockedDomainError, setBlockedDomainError] = useState<string | null>(null);
+  const [confirmMode, setConfirmMode] = useState<'none' | 'withdraw' | 'erase'>('none');
+  const [busyPrivacyAction, setBusyPrivacyAction] = useState(false);
   const uiLangId = useId();
   const replyLangId = useId();
+
+  const handleWithdrawConsent = useCallback(async () => {
+    setBusyPrivacyAction(true);
+    try {
+      const reply = (await chrome.runtime
+        .sendMessage({ type: 'withdraw-consent' } satisfies RuntimeMessage)
+        .catch(() => null)) as { ok?: boolean } | null;
+      if (!reply?.ok) {
+        await revokeConsent().catch(() => {});
+        await chrome.storage?.session?.clear?.().catch(() => {});
+      }
+      setConfirmMode('none');
+    } finally {
+      setBusyPrivacyAction(false);
+    }
+  }, []);
+
+  const handleEraseEverything = useCallback(async () => {
+    setBusyPrivacyAction(true);
+    try {
+      const reply = (await chrome.runtime
+        .sendMessage({ type: 'erase-everything' } satisfies RuntimeMessage)
+        .catch(() => null)) as { ok?: boolean } | null;
+      if (!reply?.ok) {
+        await chrome.storage?.local?.clear?.().catch(() => {});
+        await chrome.storage?.session?.clear?.().catch(() => {});
+      }
+      setConfirmMode('none');
+    } finally {
+      setBusyPrivacyAction(false);
+    }
+  }, []);
 
   const handleAddBlockedDomain = useCallback(() => {
     const normalized = normalizeBlockedDomain(draftBlockedDomain);
@@ -185,6 +221,96 @@ export function GeneralSettingsSection({
           </div>
         </details>
       </SettingsSection>
+
+      <div className="flex flex-col gap-2 px-0.5">
+        {confirmMode === 'withdraw' ? (
+          <div data-withdraw-confirm>
+            <Note
+              tone="bad"
+              className="flex flex-col gap-2 py-2 text-2xs"
+            >
+              <span>{t(lang, 'settings.withdrawConfirm')}</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  tone="plain"
+                  size="sm"
+                  data-action="withdraw-consent-confirm"
+                  disabled={busyPrivacyAction}
+                  onClick={() => void handleWithdrawConsent()}
+                >
+                  {t(lang, 'settings.withdrawConsent')}
+                </Button>
+                <Button
+                  tone="quiet"
+                  size="sm"
+                  data-action="erase-everything-confirm"
+                  disabled={busyPrivacyAction}
+                  onClick={() => void handleEraseEverything()}
+                >
+                  {t(lang, 'settings.eraseEverything')}
+                </Button>
+                <Button
+                  tone="quiet"
+                  size="sm"
+                  data-action="withdraw-consent-cancel"
+                  disabled={busyPrivacyAction}
+                  onClick={() => setConfirmMode('none')}
+                >
+                  {t(lang, 'memory.cancel')}
+                </Button>
+              </div>
+            </Note>
+          </div>
+        ) : confirmMode === 'erase' ? (
+          <div data-erase-everything-confirm>
+            <Note
+              tone="bad"
+              className="flex flex-col gap-2 py-2 text-2xs"
+            >
+              <span>{t(lang, 'settings.eraseEverythingConfirm')}</span>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  tone="plain"
+                  size="sm"
+                  data-action="erase-everything-confirm"
+                  disabled={busyPrivacyAction}
+                  onClick={() => void handleEraseEverything()}
+                >
+                  {t(lang, 'settings.eraseEverything')}
+                </Button>
+                <Button
+                  tone="quiet"
+                  size="sm"
+                  data-action="erase-everything-cancel"
+                  disabled={busyPrivacyAction}
+                  onClick={() => setConfirmMode('none')}
+                >
+                  {t(lang, 'memory.cancel')}
+                </Button>
+              </div>
+            </Note>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button
+              tone="plain"
+              size="sm"
+              data-action="withdraw-consent"
+              onClick={() => setConfirmMode('withdraw')}
+            >
+              {t(lang, 'settings.withdrawConsent')}
+            </Button>
+            <Button
+              tone="quiet"
+              size="sm"
+              data-action="erase-everything"
+              onClick={() => setConfirmMode('erase')}
+            >
+              {t(lang, 'settings.eraseEverything')}
+            </Button>
+          </div>
+        )}
+      </div>
 
       <p className="m-0 px-0.5 text-2xs leading-snug text-subtle">
         {t(lang, 'settings.privacyFooter')}

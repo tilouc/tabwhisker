@@ -29,8 +29,8 @@ import {
   type AutofillScope,
   type DomSnapshot,
 } from '~/shared/autofill';
+import { isConsented } from '~/shared/consent';
 import { t } from '~/shared/i18n';
-import { downscaleAndAnnotate, parseDataUrl } from '~/shared/image';
 import {
   buildMemoryPlan,
   loadMemory,
@@ -56,7 +56,7 @@ import {
 } from '~/shared/settings';
 import { formatShortcutDisplay } from '~/shared/shortcuts';
 import { evaluatePageSafety } from '~/shared/site-guard';
-import { imagePart, textPart, type Part, type Request, type Turn } from '~/shared/types';
+import { textPart, type Part, type Request, type Turn } from '~/shared/types';
 
 export interface HeadlessDeps {
   ensureInjected(tab: chrome.tabs.Tab): Promise<boolean>;
@@ -124,18 +124,22 @@ function updateToolbarBadge(
 }
 
 function recordLastStatus(text: string, tone: 'busy' | 'good' | 'bad' | 'info'): void {
-  try {
-    void chrome.storage?.session
-      ?.set?.({ [LAST_AUTOFILL_STATUS_KEY]: { text, tone, at: Date.now() } })
-      ?.catch?.(() => {});
-  } catch {
-    // ignore in test environments without chrome.storage.session
-  }
+  void isConsented().then((ok) => {
+    if (!ok) return;
+    try {
+      void chrome.storage?.session
+        ?.set?.({ [LAST_AUTOFILL_STATUS_KEY]: { text, tone, at: Date.now() } })
+        ?.catch?.(() => {});
+    } catch {
+      // ignore in test environments without chrome.storage.session
+    }
+  });
 }
 
-function recordLastContext(context: Omit<LastAutofillContext, 'at'>): void {
+async function recordLastContext(context: Omit<LastAutofillContext, 'at'>): Promise<void> {
+  if (!(await isConsented())) return;
   try {
-    void chrome.storage?.session
+    await chrome.storage?.session
       ?.set?.({ [LAST_AUTOFILL_CONTEXT_KEY]: { ...context, at: Date.now() } })
       ?.catch?.(() => {});
   } catch {
@@ -190,6 +194,7 @@ export async function runHeadlessAutofill(
   scope: AutofillScope = 'viewport',
 ): Promise<void> {
   if (tab.id === undefined) return;
+  if (!(await isConsented())) return;
   const tabId = tab.id;
 
   activeRuns.get(tabId)?.abort();
@@ -267,7 +272,7 @@ export async function runHeadlessAutofill(
 
     if (memoryResult.readyCount === 0 || !memoryResult.plan) {
       const statusText = t(settings.uiLanguage, 'memory.nothingFound');
-      recordLastContext({
+      await recordLastContext({
         url: tab.url || snapshot.url,
         scope,
         mode: 'suggest',
@@ -301,7 +306,7 @@ export async function runHeadlessAutofill(
     const acceptKey = formatShortcutDisplay(settings.shortcuts.acceptSuggestion);
     const statusText = acceptKey !== 'not set' ? `${baseStatus} · ${acceptKey}` : baseStatus;
 
-    recordLastContext({
+    await recordLastContext({
       url: tab.url || snapshot.url,
       scope,
       mode: 'suggest',
@@ -335,6 +340,7 @@ export async function runAiFillRemaining(
   scope: AutofillScope = 'page',
 ): Promise<void> {
   if (tab.id === undefined) return;
+  if (!(await isConsented())) return;
   const tabId = tab.id;
 
   activeRuns.get(tabId)?.abort();
@@ -385,44 +391,18 @@ export async function runAiFillRemaining(
     const isFullPage = scope === 'page';
     const style = styleFromSettings(settings);
     const notesForAi = aiNotesText(settings);
-    const hasMemoryFilledValues = filled.memory.length > 0;
     sendStatus(isFullPage ? 'reading full page…' : 'reading visible fields…', 'busy');
 
     let snapshot: DomSnapshot | null = null;
-    let snapshotError: string | null = null;
-    let imageBase64: string | null = null;
-
     const snapReply = (await deps.tell(tabId, {
       type: 'snapshot-page',
       scope,
     })) as SnapshotReply | null;
     if (snapReply?.ok) snapshot = snapReply.snapshot;
-    else if (snapReply && !snapReply.ok) snapshotError = snapReply.error;
-
-    if (!snapshot) {
-      // Never take an automatic screenshot while memory-filled values are on the page.
-      if (hasMemoryFilledValues) {
-        sendStatus(snapshotError ?? 'could not read remaining fields without taking a screenshot.', 'info');
-        return;
-      }
-      const captured = await deps.captureTab(tab, true, scope);
-      if (controller.signal.aborted) return;
-      if (captured?.ok) {
-        snapshot = captured.snapshot ?? null;
-        if (snapshot) {
-          const somFields = !isFullPage && snapshot.fields.length ? snapshot.fields : [];
-          const rendered = await downscaleAndAnnotate(captured.dataUrl, somFields, {
-            accent: settings.accent,
-            includeClean: false,
-          });
-          imageBase64 = parseDataUrl(rendered.annotated ?? rendered.clean)?.base64 ?? null;
-        }
-      }
-    }
 
     if (controller.signal.aborted) return;
     if (!snapshot) {
-      sendStatus(snapshotError ?? 'could not read this page — refresh the tab and try again.', 'bad');
+      sendStatus(t(settings.uiLanguage, 'memory.cantReadPage'), 'info');
       return;
     }
 
@@ -447,25 +427,9 @@ export async function runAiFillRemaining(
       allowMemory: pageDecision.allowSiteCache,
     });
     const safeSnapshot = redactSnapshotForAi(unmatchedSnapshot, memory, filled);
-    const domOnlyFast =
-      safeSnapshot.fields.length > 0 && (safeSnapshot.pageText?.length ?? 0) >= 40;
-
-    // Never take an automatic screenshot when memory-filled values are on the page.
-    if (!domOnlyFast && !imageBase64 && !hasMemoryFilledValues) {
-      const captured = await deps.captureTab(tab, false, scope);
-      if (controller.signal.aborted) return;
-      if (captured?.ok) {
-        const somFields = !isFullPage && safeSnapshot.fields.length ? safeSnapshot.fields : [];
-        const rendered = await downscaleAndAnnotate(captured.dataUrl, somFields, {
-          accent: settings.accent,
-          includeClean: false,
-        });
-        imageBase64 = parseDataUrl(rendered.annotated ?? rendered.clean)?.base64 ?? null;
-      }
-    }
 
     if (!safeSnapshot.fields.length) {
-      sendStatus(t(settings.uiLanguage, 'memory.nothingFound'), 'info');
+      sendStatus(t(settings.uiLanguage, 'memory.cantReadPage'), 'info');
       return;
     }
 
@@ -473,8 +437,6 @@ export async function runAiFillRemaining(
     const model = fastModelFor(settings.models, settings.fastModels, provider);
 
     const buildTurns = (useStructured: boolean): Turn[] => {
-      const parts: Part[] = [];
-      if (imageBase64) parts.push(imagePart(imageBase64, 'image/jpeg'));
       const baseInstruction = isFullPage
         ? useStructured
           ? STRUCTURED_AUTOFILL_FULL_PAGE_WITHOUT_NOTE
@@ -482,14 +444,14 @@ export async function runAiFillRemaining(
         : useStructured
           ? STRUCTURED_AUTOFILL_WITHOUT_NOTE
           : AUTOFILL_WITHOUT_NOTE;
-      parts.push(
+      const parts: Part[] = [
         textPart(
           withFieldSnapshot(baseInstruction, safeSnapshot, {
             includePageText: true,
             profile: notesForAi,
           }),
         ),
-      );
+      ];
       return [{ role: 'user', parts }];
     };
 
@@ -632,7 +594,7 @@ export async function runAiFillRemaining(
     const baseStatus = formatReadyStatus(settings.uiLanguage, extracted.plan.actions.length, 0);
     const acceptKey = formatShortcutDisplay(settings.shortcuts.acceptSuggestion);
     const statusText = acceptKey !== 'not set' ? `${baseStatus} · ${acceptKey}` : baseStatus;
-    recordLastContext({
+    await recordLastContext({
       url: tab.url || safeSnapshot.url,
       scope,
       mode: 'suggest',

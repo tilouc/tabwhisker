@@ -234,6 +234,8 @@ export type RuntimeMessage =
   | { type: 'read-tab-context'; tabId?: number }
   | { type: 'apply-autofill'; plan: AutofillPlan; useCdpFallback?: boolean; source?: 'memory' | 'ai' }
   | { type: 'undo-autofill'; applyId?: string }
+  | { type: 'withdraw-consent' }
+  | { type: 'erase-everything' }
   // service worker -> content script
   | { type: 'show-window' }
   | { type: 'hide-window' }

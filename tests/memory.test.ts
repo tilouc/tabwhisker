@@ -476,6 +476,11 @@ describe('AI privacy boundary, indirect-leak redaction & worker restart survival
     let sessionData: Record<string, unknown> = {};
     (globalThis as { chrome?: unknown }).chrome = {
       storage: {
+        local: {
+          get: vi.fn(async () => ({
+            consent: { version: 1, date: '2026-12-27T00:00:00.000Z' },
+          })),
+        },
         session: {
           get: vi.fn(async (key: string) => ({ [key]: sessionData[key] })),
           set: vi.fn(async (items: Record<string, unknown>) => {
@@ -1027,7 +1032,9 @@ describe('stage 2 part b: remember candidates, pending session storage & real ba
 
   it('merges cross-origin iframe candidates under top-level domain and clears session pending state on tab close', async () => {
     const sessionData = new Map<string, unknown>();
-    const localData = new Map<string, unknown>();
+    const localData = new Map<string, unknown>([
+      ['consent', { version: 1, date: '2026-12-27T00:00:00.000Z' }],
+    ]);
     const prevChrome = (globalThis as { chrome?: unknown }).chrome;
     (globalThis as { chrome?: unknown }).chrome = {
       storage: {
@@ -1068,8 +1075,9 @@ describe('stage 2 part b: remember candidates, pending session storage & real ba
       const merged2 = mergePendingRemember(merged1, second, 'jobs.example.fr', 20);
       await savePendingRemember(7, merged2);
 
-      // Nothing written to local storage (user has not said yes)
-      expect(localData.size).toBe(0);
+      // Nothing written to local storage memory (user has not said yes)
+      expect(localData.has('memory')).toBe(false);
+      expect(localData.size).toBe(1);
       expect(sessionData.has(pendingRememberSessionKey(7))).toBe(true);
       const loaded = await loadPendingRemember(7);
       expect(loaded?.items).toHaveLength(2);
@@ -1078,7 +1086,8 @@ describe('stage 2 part b: remember candidates, pending session storage & real ba
       // Simulated tab close discards waiting answers
       await clearPendingRemember(7);
       expect(await loadPendingRemember(7)).toBeNull();
-      expect(localData.size).toBe(0);
+      expect(localData.has('memory')).toBe(false);
+      expect(localData.size).toBe(1);
     } finally {
       (globalThis as { chrome?: unknown }).chrome = prevChrome;
     }
@@ -1398,31 +1407,132 @@ describe('4e-retouches: points 1 and 2', () => {
     const mem = emptyMemoryStore();
 
     for (const title of [
+      'candidature',
       'candidature : étape 2 sur 3',
       'candidater en ligne',
       'postuler à cette offre',
+      'admission',
+      'admissions',
       'admission master',
-      'inscription école',
-      'stage développeur web',
-      'alternance data',
-      'application form',
-      'apply now',
-      'internship program',
       'admissions 2027',
+      'job application',
+      'internship application',
+      'internship application - step 2',
+      'student application',
+      'application form',
+      'apply for',
+      'apply for this role',
+      'apply to',
+      'apply to acme',
+      'demande de stage',
+      "dossier d'inscription",
+      'dossier d’inscription',
     ]) {
       expect(isApplicationTitle(title), title).toBe(true);
     }
 
-    // Whole words only + newsletter/login/payment excluded
+    // Single common words alone are NOT enough anymore, and blocked words always lose.
     for (const title of [
+      'stage',
+      'stage développeur web',
+      'alternance',
+      'alternance data',
+      'internship',
+      'internship program',
+      'inscription',
+      'inscription école',
+      'apply',
+      'apply now',
+      'apply filters',
+      'mon stage chez x, votre avis ?',
       'inscription à la newsletter',
       'stagelight audio',
       'reapply css guide',
       'rechercher un stage',
       'checkout payment',
+      'login candidature',
+      'candidature payment',
     ]) {
       expect(isApplicationTitle(title), title).toBe(false);
     }
+
+    // Multi-title check: if either page title OR heading says newsletter, login, search or payment, answer is no.
+    expect(isApplicationTitle('candidature', 'inscription à la newsletter')).toBe(false);
+    expect(isApplicationTitle('search jobs', 'candidature')).toBe(false);
+    expect(isApplicationTitle('job application', 'login')).toBe(false);
+    expect(isApplicationTitle('job application', 'payment')).toBe(false);
+    expect(isApplicationTitle('inscription', 'inscription à la newsletter')).toBe(false);
+
+    // Part 1.a table rows must produce zero remember candidates.
+    expect(
+      buildRememberCandidates(
+        [
+          { kind: 'text', inputType: 'email', label: 'email', section: 'inscription à la newsletter', value: 'louis@ecole.fr' },
+          { kind: 'text', inputType: 'text', label: "centre d'intérêt", section: 'inscription à la newsletter', value: 'ia' },
+        ],
+        mem,
+        {
+          topLevelDomain: 'blog.fr',
+          allowMemory: true,
+          allowRemember: true,
+          pageTitle: 'inscription',
+          formTitle: 'inscription à la newsletter',
+          hasPersonFieldInForm: false,
+        },
+      ),
+    ).toEqual([]);
+
+    expect(
+      buildRememberCandidates(
+        [
+          { kind: 'text', inputType: 'text', label: 'max price', section: 'apply filters', value: '200 euros' },
+        ],
+        mem,
+        {
+          topLevelDomain: 'shop.fr',
+          allowMemory: true,
+          allowRemember: true,
+          formTitle: 'apply filters',
+          hasPersonFieldInForm: false,
+        },
+      ),
+    ).toEqual([]);
+
+    expect(
+      buildRememberCandidates(
+        [
+          { kind: 'text', inputType: 'text', label: 'subject', section: 'mon stage chez x, votre avis ?', value: 'mon retour' },
+          { kind: 'textarea', label: 'reply', section: 'mon stage chez x, votre avis ?', value: 'c était sympa' },
+        ],
+        mem,
+        {
+          topLevelDomain: 'forum.fr',
+          allowMemory: true,
+          allowRemember: true,
+          pageTitle: 'mon stage chez x, votre avis ?',
+          formTitle: 'mon stage chez x, votre avis ?',
+          hasPersonFieldInForm: false,
+        },
+      ),
+    ).toEqual([]);
+
+    // If pageTitle says yes ('candidature') and heading/section says newsletter/login/search/payment, still empty.
+    expect(
+      buildRememberCandidates(
+        [
+          { kind: 'text', inputType: 'text', label: 'école actuelle', section: 'inscription à la newsletter', value: 'Junia Lille' },
+        ],
+        mem,
+        {
+          topLevelDomain: 'site.fr',
+          allowMemory: true,
+          allowRemember: true,
+          pageTitle: 'candidature',
+          formTitle: 'inscription à la newsletter',
+          hasPersonFieldInForm: false,
+        },
+      ),
+    ).toEqual([]);
 
     // Multi-step page with NO name/phone/city -> still offers school & long motivation!
     const step2 = buildRememberCandidates(
@@ -1450,6 +1560,23 @@ describe('4e-retouches: points 1 and 2', () => {
       'école actuelle',
       'pourquoi voulez-vous nous rejoindre ?',
     ]);
+
+    // English multi-step without a name field also still works.
+    const enStep2 = buildRememberCandidates(
+      [
+        { kind: 'text', inputType: 'text', label: 'university', value: 'Junia Lille' },
+        { kind: 'textarea', label: 'motivation', value: 'i want to build helpful tools for students.' },
+      ],
+      mem,
+      {
+        topLevelDomain: 'jobs.com',
+        allowMemory: true,
+        allowRemember: true,
+        pageTitle: 'internship application - step 2',
+        hasPersonFieldInForm: false,
+      },
+    );
+    expect(enStep2.map((c) => c.displayLabel)).toEqual(['university', 'motivation']);
 
     // "inscription à la newsletter" with only an email stays silent!
     const newsletter = buildRememberCandidates(
