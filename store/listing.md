@@ -72,11 +72,11 @@ privacy policy url:
 
 ## screenshots (1280x800)
 
-1. the black cat peeking over a form field on a job application page, grey preview text inside the field, ready for `tab`.
-2. the bottom-left remember bubble open after typing new answers on an application form, with checkboxes to pick what to save.
-3. the first-open consent card (`before we start`) inside the floating window, showing clearly what stays in the browser before anything runs.
-4. full-page `fill` highlighting matched fields on a form, with the ready bar and the optional `fill the rest with ai` button visible inside the window.
-5. `settings -> memory` showing saved answers with edit, delete, `withdraw my consent`, and `erase everything`.
+1. `screenshot-1.png` ("the cat knows the answer. press tab."): the black cat peeking over the email field on an internship application form, with grey preview text (`lea@example.com`) inside the field, ready for `tab`.
+2. `screenshot-2.png` ("nothing is saved without your yes."): the bottom-left remember bubble open (`remember 1 answer?`) after typing a new answer (`current school`), with a checkbox, `save selected`, `ignore`, and `don't ask here again`.
+3. `screenshot-3.png` ("it asks before it starts."): the first-open consent card (`before we start`) inside the floating window, explaining what stays in the browser before anything runs.
+4. `screenshot-4.png` ("or fill the whole page at once."): full-page `fill` highlighting 5 matched fields with numbered pills and grey preview text, next to the floating window showing `fill 5`, `5 ready · 2 unknown`, and `fill the rest with ai`.
+5. `screenshot-5.png` ("see everything it remembers."): the `memory` section in settings with `search memory...`, `+ add`, and saved answers with `edit` and `delete` buttons.
 
 ## support contact
 

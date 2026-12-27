@@ -1,4 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { describe, expect, it, vi } from 'vitest';
+import { applyGhostLayout, computeGhostLayout } from '~/content/overlay';
 import {
   AUTOFILL_RESPONSE_SCHEMA,
   describeAction,
@@ -602,5 +604,152 @@ describe('selectNextTabBatch', () => {
     const unfocusedBulk = selectNextTabBatch(focused.remaining, null);
     expect(unfocusedBulk.batch).toEqual([actions[1], actions[2]]);
     expect(unfocusedBulk.remaining).toEqual([]);
+  });
+});
+
+describe('computeGhostLayout & applyGhostLayout', () => {
+  const makeMockEl = (tagName: string, cs: Partial<CSSStyleDeclaration>) => {
+    const style = {
+      fontFamily: 'system-ui, sans-serif',
+      fontSize: '16px',
+      fontWeight: '400',
+      letterSpacing: 'normal',
+      lineHeight: '20px',
+      borderTopWidth: '1px',
+      borderRightWidth: '1px',
+      borderBottomWidth: '1px',
+      borderLeftWidth: '1px',
+      paddingTop: '0px',
+      paddingRight: '0px',
+      paddingBottom: '0px',
+      paddingLeft: '0px',
+      textAlign: 'start',
+      ...cs,
+    };
+    return {
+      tagName,
+      isContentEditable: false,
+      getAttribute: () => null,
+      ownerDocument: {
+        defaultView: {
+          getComputedStyle: vi.fn(() => style),
+        },
+      },
+    } as unknown as HTMLElement;
+  };
+
+  it('uses unrounded inside-border rect and computes single-line line-height across all 6 field styles', () => {
+    const cases: {
+      name: string;
+      rect: { left: number; top: number; width: number; height: number };
+      cs: Partial<CSSStyleDeclaration>;
+      expected: { left: number; top: number; width: number; height: number; lineHeight: string; fontWeight: string; letterSpacing: string };
+    }[] = [
+      {
+        name: 'height 46 padding 0 14',
+        rect: { left: 40.5, top: 60.25, width: 320, height: 46 },
+        cs: { paddingTop: '0px', paddingBottom: '0px', paddingLeft: '14px', paddingRight: '14px' },
+        expected: { left: 41.5, top: 61.25, width: 318, height: 44, lineHeight: '44px', fontWeight: '400', letterSpacing: 'normal' },
+      },
+      {
+        name: 'padding 9 12',
+        rect: { left: 40, top: 120, width: 320, height: 40 },
+        cs: { paddingTop: '9px', paddingBottom: '9px', paddingLeft: '12px', paddingRight: '12px' },
+        expected: { left: 41, top: 121, width: 318, height: 38, lineHeight: '20px', fontWeight: '400', letterSpacing: 'normal' },
+      },
+      {
+        name: 'height 56 padding 20 14 6',
+        rect: { left: 40, top: 180, width: 320, height: 56 },
+        cs: { paddingTop: '20px', paddingBottom: '6px', paddingLeft: '14px', paddingRight: '14px' },
+        expected: { left: 41, top: 181, width: 318, height: 54, lineHeight: '28px', fontWeight: '400', letterSpacing: 'normal' },
+      },
+      {
+        name: 'height 38 padding 6 10 border 3',
+        rect: { left: 40, top: 250, width: 320, height: 38 },
+        cs: {
+          borderTopWidth: '3px',
+          borderRightWidth: '3px',
+          borderBottomWidth: '3px',
+          borderLeftWidth: '3px',
+          paddingTop: '6px',
+          paddingBottom: '6px',
+          paddingLeft: '10px',
+          paddingRight: '10px',
+          lineHeight: '19.2px',
+        },
+        expected: { left: 43, top: 253, width: 314, height: 32, lineHeight: '20px', fontWeight: '400', letterSpacing: 'normal' },
+      },
+      {
+        name: 'height 40 border-bottom 2 only',
+        rect: { left: 40, top: 310, width: 320, height: 40 },
+        cs: {
+          borderTopWidth: '0px',
+          borderRightWidth: '0px',
+          borderBottomWidth: '2px',
+          borderLeftWidth: '0px',
+          paddingTop: '0px',
+          paddingBottom: '0px',
+          paddingLeft: '12px',
+          paddingRight: '12px',
+        },
+        expected: { left: 40, top: 310, width: 320, height: 38, lineHeight: '38px', fontWeight: '400', letterSpacing: 'normal' },
+      },
+      {
+        name: 'height 48 letter-spacing .5px font-weight 600',
+        rect: { left: 40, top: 370, width: 320, height: 48 },
+        cs: {
+          paddingTop: '0px',
+          paddingBottom: '0px',
+          paddingLeft: '14px',
+          paddingRight: '14px',
+          letterSpacing: '0.5px',
+          fontWeight: '600',
+        },
+        expected: { left: 41, top: 371, width: 318, height: 46, lineHeight: '46px', fontWeight: '600', letterSpacing: '0.5px' },
+      },
+    ];
+
+    for (const c of cases) {
+      const el = makeMockEl('INPUT', c.cs);
+      const layout = computeGhostLayout(el, c.rect);
+      expect(layout.left, c.name).toBe(c.expected.left);
+      expect(layout.top, c.name).toBe(c.expected.top);
+      expect(layout.width, c.name).toBe(c.expected.width);
+      expect(layout.height, c.name).toBe(c.expected.height);
+      expect(layout.lineHeight, c.name).toBe(c.expected.lineHeight);
+      expect(layout.fontWeight, c.name).toBe(c.expected.fontWeight);
+      expect(layout.letterSpacing, c.name).toBe(c.expected.letterSpacing);
+      expect(layout.multiline, c.name).toBe(false);
+
+      const ghost = { style: {} as Record<string, string>, dataset: {} as Record<string, string>, textContent: '' } as unknown as HTMLElement;
+      applyGhostLayout(ghost, layout, 'lea@example.com');
+      expect(ghost.style.left, c.name).toBe(`${c.expected.left}px`);
+      expect(ghost.style.top, c.name).toBe(`${c.expected.top}px`);
+      expect(ghost.style.lineHeight, c.name).toBe(c.expected.lineHeight);
+      expect(ghost.style.fontWeight, c.name).toBe(c.expected.fontWeight);
+      expect(ghost.style.letterSpacing, c.name).toBe(c.expected.letterSpacing);
+      expect(ghost.textContent, c.name).toBe('lea@example.com');
+    }
+  });
+
+  it('keeps textarea line-height unchanged and avoids clientLeft/clientWidth in overlay.ts', () => {
+    const textarea = makeMockEl('TEXTAREA', {
+      paddingTop: '10px',
+      paddingBottom: '10px',
+      lineHeight: '24px',
+      fontWeight: '500',
+      letterSpacing: '0.2px',
+    });
+    const layout = computeGhostLayout(textarea, { left: 10, top: 20, width: 300, height: 120 });
+    expect(layout.multiline).toBe(true);
+    expect(layout.lineHeight).toBe('24px');
+    expect(layout.fontWeight).toBe('500');
+    expect(layout.letterSpacing).toBe('0.2px');
+
+    const overlaySrc = readFileSync('src/content/overlay.ts', 'utf8');
+    expect(overlaySrc).not.toContain('clientLeft');
+    expect(overlaySrc).not.toContain('clientWidth');
+    expect(overlaySrc).toContain('applyGhostLayout(catGhost,');
+    expect(overlaySrc).toContain('applyGhostLayout(item.ghost,');
   });
 });

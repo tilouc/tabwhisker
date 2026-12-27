@@ -48,6 +48,90 @@ export interface CatShowOptions {
   onAutoFilled?: (el: HTMLInputElement | HTMLTextAreaElement, value: string) => void;
 }
 
+export interface GhostLayout {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  fontFamily: string;
+  fontSize: string;
+  fontWeight: string;
+  letterSpacing: string;
+  lineHeight: string;
+  paddingTop: string;
+  paddingRight: string;
+  paddingBottom: string;
+  paddingLeft: string;
+  textAlign: string;
+  multiline: boolean;
+}
+
+export function computeGhostLayout(
+  el: HTMLElement,
+  rect: { left: number; top: number; width: number; height: number },
+): GhostLayout {
+  const win = el.ownerDocument?.defaultView ?? window;
+  const cs = win.getComputedStyle(el);
+  const borderTop = Number.parseFloat(cs.borderTopWidth) || 0;
+  const borderRight = Number.parseFloat(cs.borderRightWidth) || 0;
+  const borderBottom = Number.parseFloat(cs.borderBottomWidth) || 0;
+  const borderLeft = Number.parseFloat(cs.borderLeftWidth) || 0;
+  const insideWidth = Math.max(0, rect.width - borderLeft - borderRight);
+  const insideHeight = Math.max(0, rect.height - borderTop - borderBottom);
+  const tag = el.tagName?.toUpperCase() ?? '';
+  const multiline =
+    tag !== 'INPUT' &&
+    (tag === 'TEXTAREA' ||
+      el.isContentEditable === true ||
+      el.getAttribute?.('role') === 'textbox');
+  const paddingTopPx = Number.parseFloat(cs.paddingTop) || 0;
+  const paddingBottomPx = Number.parseFloat(cs.paddingBottom) || 0;
+  const lineHeight = multiline
+    ? cs.lineHeight
+    : `${Math.max(0, insideHeight - paddingTopPx - paddingBottomPx)}px`;
+
+  return {
+    left: rect.left + borderLeft,
+    top: rect.top + borderTop,
+    width: insideWidth,
+    height: insideHeight,
+    fontFamily: cs.fontFamily,
+    fontSize: cs.fontSize,
+    fontWeight: cs.fontWeight,
+    letterSpacing: cs.letterSpacing,
+    lineHeight,
+    paddingTop: cs.paddingTop,
+    paddingRight: cs.paddingRight,
+    paddingBottom: cs.paddingBottom,
+    paddingLeft: cs.paddingLeft,
+    textAlign: cs.textAlign,
+    multiline,
+  };
+}
+
+export function applyGhostLayout(
+  ghostEl: HTMLElement,
+  layout: GhostLayout,
+  rawText: string,
+): void {
+  ghostEl.style.left = `${layout.left}px`;
+  ghostEl.style.top = `${layout.top}px`;
+  ghostEl.style.width = `${layout.width}px`;
+  ghostEl.style.height = `${layout.height}px`;
+  ghostEl.style.fontFamily = layout.fontFamily;
+  ghostEl.style.fontSize = layout.fontSize;
+  ghostEl.style.fontWeight = layout.fontWeight;
+  ghostEl.style.letterSpacing = layout.letterSpacing;
+  ghostEl.style.lineHeight = layout.lineHeight;
+  ghostEl.style.paddingTop = layout.paddingTop;
+  ghostEl.style.paddingRight = layout.paddingRight;
+  ghostEl.style.paddingBottom = layout.paddingBottom;
+  ghostEl.style.paddingLeft = layout.paddingLeft;
+  ghostEl.style.textAlign = layout.textAlign;
+  ghostEl.dataset.multiline = String(layout.multiline);
+  ghostEl.textContent = layout.multiline ? rawText : rawText.replace(/\s+/g, ' ');
+}
+
 export interface AutofillOverlayController {
   setSuggestions(
     plan: AutofillPlan,
@@ -213,8 +297,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
       font: 600 11px/1.35 ui-monospace, monospace;
     }
     .af-ghost {
-      position: absolute;
-      inset: 3px;
+      position: fixed;
       box-sizing: border-box;
       color: var(--af-ghost-fg, rgba(113, 113, 122, 0.72));
       overflow: hidden;
@@ -447,17 +530,6 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
 
   shadow.append(styleEl, layer, toast);
 
-  interface GhostTypography {
-    fontFamily: string;
-    fontSize: string;
-    lineHeight: string;
-    paddingTop: string;
-    paddingLeft: string;
-    paddingRight: string;
-    textAlign: string;
-    multiline: boolean;
-  }
-
   let activePlan: AutofillPlan | null = null;
   let activeSource: 'memory' | 'ai' | undefined = undefined;
   let currentTheme: ThemeMode = 'dark';
@@ -466,7 +538,6 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
   let style: SuggestionStyle = { ...DEFAULT_STYLE };
   let boxes = new Map<number, HTMLDivElement>();
   let boxRefs = new Map<number, { box: HTMLDivElement; ghost: HTMLDivElement | null; pill: HTMLElement | null }>();
-  let ghostStyleCache = new WeakMap<HTMLElement, GhostTypography>();
   let observer: ResizeObserver | null = null;
   let rafId: number | null = null;
   let flashTimer: number | null = null;
@@ -634,23 +705,11 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
         catGhost.dataset.catGhost = 'true';
         layerNode.append(catGhost);
       }
-      const typo = readGhostTypography(el);
-      catGhost.style.left = `${Math.round(rect.left + 1)}px`;
-      catGhost.style.top = `${Math.round(rect.top + 1)}px`;
-      catGhost.style.width = `${Math.max(10, Math.round(rect.width - 2))}px`;
-      catGhost.style.height = `${Math.max(10, Math.round(rect.height - 2))}px`;
-      catGhost.style.fontFamily = typo.fontFamily;
-      catGhost.style.fontSize = typo.fontSize;
-      catGhost.style.lineHeight = typo.lineHeight;
-      catGhost.style.paddingTop = typo.paddingTop;
-      catGhost.style.paddingLeft = typo.paddingLeft;
-      catGhost.style.paddingRight = typo.paddingRight;
-      catGhost.style.textAlign = typo.textAlign;
-      catGhost.dataset.multiline = String(typo.multiline);
+      const layout = computeGhostLayout(el, rect);
       catGhost.dataset.darkBg = String(cat.darkFieldBg);
       const raw = answer.value;
       const preview = isLongAnswer(raw) ? raw.slice(0, 120).replace(/\s+/g, ' ') + '…' : raw;
-      catGhost.textContent = typo.multiline ? preview : preview.replace(/\s+/g, ' ');
+      applyGhostLayout(catGhost, layout, preview);
     } else if (catGhost) {
       catGhost.remove();
       catGhost = null;
@@ -837,28 +896,6 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     return el.isContentEditable || el.getAttribute('role') === 'textbox';
   };
 
-  const readGhostTypography = (el: HTMLElement): GhostTypography => {
-    const cached = ghostStyleCache.get(el);
-    if (cached) return cached;
-    const win = el.ownerDocument.defaultView ?? window;
-    const cs = win.getComputedStyle(el);
-    const typo: GhostTypography = {
-      fontFamily: cs.fontFamily,
-      fontSize: cs.fontSize,
-      lineHeight: cs.lineHeight,
-      paddingTop: cs.paddingTop,
-      paddingLeft: cs.paddingLeft,
-      paddingRight: cs.paddingRight,
-      textAlign: cs.textAlign,
-      multiline:
-        el instanceof HTMLTextAreaElement ||
-        el.isContentEditable ||
-        el.getAttribute('role') === 'textbox',
-    };
-    ghostStyleCache.set(el, typo);
-    return typo;
-  };
-
   const readTargetRadius = (el: Element): string => {
     if (!(el instanceof HTMLElement)) return '6px';
     const cs = (el.ownerDocument.defaultView ?? window).getComputedStyle(el);
@@ -892,7 +929,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
       borderRadius: string;
       focused: boolean;
       ghostText: string | null;
-      ghostTypo: GhostTypography | null;
+      ghostLayout: GhostLayout | null;
       pillW: number;
       pillH: number;
       smallControl: boolean;
@@ -915,7 +952,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
           borderRadius: '6px',
           focused: false,
           ghostText: null,
-          ghostTypo: null,
+          ghostLayout: null,
           pillW: 0,
           pillH: 0,
           smallControl: false,
@@ -942,7 +979,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
           borderRadius: '6px',
           focused: false,
           ghostText: null,
-          ghostTypo: null,
+          ghostLayout: null,
           pillW: 0,
           pillH: 0,
           smallControl: false,
@@ -958,7 +995,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
         rawText.length > 0 &&
         canRenderGhost(resolved.element) &&
         isFieldEmpty(resolved.element);
-      const ghostTypo = showGhost ? readGhostTypography(resolved.element) : null;
+      const ghostLayout = showGhost ? computeGhostLayout(resolved.element, rect) : null;
       const pillW = refs.pill ? Math.min(260, Math.max(88, refs.pill.offsetWidth || 140)) : 0;
       const pillH = refs.pill ? Math.max(20, refs.pill.offsetHeight || 20) : 0;
 
@@ -972,7 +1009,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
         borderRadius: readTargetRadius(resolved.visualTarget),
         focused: matchesActiveElement(focused, resolved),
         ghostText: showGhost ? rawText : null,
-        ghostTypo,
+        ghostLayout,
         pillW,
         pillH,
         smallControl: rect.width < 44,
@@ -999,19 +1036,9 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
       item.box.dataset.focused = String(item.focused);
 
       if (item.ghost) {
-        if (item.ghostText && item.ghostTypo) {
+        if (item.ghostText && item.ghostLayout) {
           item.ghost.style.display = 'block';
-          item.ghost.style.fontFamily = item.ghostTypo.fontFamily;
-          item.ghost.style.fontSize = item.ghostTypo.fontSize;
-          item.ghost.style.lineHeight = item.ghostTypo.lineHeight;
-          item.ghost.style.paddingTop = item.ghostTypo.paddingTop;
-          item.ghost.style.paddingLeft = item.ghostTypo.paddingLeft;
-          item.ghost.style.paddingRight = item.ghostTypo.paddingRight;
-          item.ghost.style.textAlign = item.ghostTypo.textAlign;
-          item.ghost.dataset.multiline = String(item.ghostTypo.multiline);
-          item.ghost.textContent = item.ghostTypo.multiline
-            ? item.ghostText
-            : item.ghostText.replace(/\s+/g, ' ');
+          applyGhostLayout(item.ghost, item.ghostLayout, item.ghostText);
         } else {
           item.ghost.style.display = 'none';
         }
@@ -1438,7 +1465,6 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     }
     boxes.clear();
     boxRefs.clear();
-    ghostStyleCache = new WeakMap();
     layer.replaceChildren();
     layer.dataset.active = 'false';
     observer?.disconnect();

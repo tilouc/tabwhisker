@@ -8,6 +8,7 @@ import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } fr
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
+import sharp from 'sharp';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const dist = resolve(root, 'dist');
@@ -394,6 +395,45 @@ const server = createServer((request, response) => {
   if (url.pathname === '/sparse-form') {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>form</title></head><body style="font-family:system-ui;padding:32px"><h1>form</h1><form><label>note<input id="sp-note" type="text" /></label></form></body></html>`);
+    return;
+  }
+  if (url.pathname === '/ghost-align') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>internship application</title>
+<style>
+  html, body { margin: 0; padding: 52px 40px; background: #ffffff; color: #18181b; font: 16px system-ui, sans-serif; }
+  h1 { margin: 0 0 28px; font-size: 20px; }
+  form { display: flex; flex-direction: column; gap: 38px; align-items: flex-start; }
+  input.ga {
+    box-sizing: border-box;
+    font-family: system-ui, sans-serif;
+    font-size: 16px;
+    width: 320px;
+    background: #ffffff;
+    color: #18181b;
+    border: 1px solid #cccccc;
+    outline: none;
+    display: block;
+  }
+  #ga-1 { height: 46px; padding: 0 14px; }
+  #ga-2 { padding: 9px 12px; }
+  #ga-3 { height: 56px; padding: 20px 14px 6px; }
+  #ga-4 { height: 38px; padding: 6px 10px; line-height: 1.2; border-width: 3px; }
+  #ga-5 { height: 40px; padding: 0 12px; border: 0; border-bottom: 2px solid #999; }
+  #ga-6 { height: 48px; padding: 0 14px; letter-spacing: .5px; font-weight: 600; }
+</style></head>
+<body>
+  <h1>internship application</h1>
+  <form id="ga-form">
+    <input id="ga-1" class="ga" type="email" aria-label="email" />
+    <input id="ga-2" class="ga" type="email" aria-label="email" />
+    <input id="ga-3" class="ga" type="email" aria-label="email" />
+    <input id="ga-4" class="ga" type="email" aria-label="email" />
+    <input id="ga-5" class="ga" type="email" aria-label="email" />
+    <input id="ga-6" class="ga" type="email" aria-label="email" />
+  </form>
+</body></html>`);
     return;
   }
   if (url.pathname === '/favicon.ico') {
@@ -2698,6 +2738,220 @@ try {
     JSON.stringify({ sparseCaptured, count: sparseResult.count, hasImage: sparseResult.body.includes('image_url') }),
   );
   await sparsePage.close();
+
+  // Ghost text alignment across 6 CSS field styles: cat | fill | typed by hand (<= 1px diff)
+  say('\nghost text alignment (6 field styles: cat | fill | typed)');
+  const gaPage = await browser.newPage();
+  await gaPage.evaluateOnNewDocument(() => {
+    window.__gaShadows = [];
+    const origAttach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      const sr = origAttach.call(this, init);
+      if (this.id === 'tabwhisker-host') window.__gaShadows.push(sr);
+      return sr;
+    };
+  });
+  await gaPage.evaluateOnNewDocument(shim);
+  await gaPage.goto(`${origin}/ghost-align`, { waitUntil: 'load' });
+  await gaPage.evaluate(() => {
+    localStorage.clear();
+    localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+    localStorage.setItem(
+      'local:memory',
+      JSON.stringify({
+        entries: {
+          'self:email': {
+            questionKey: 'self:email',
+            displayLabel: 'email',
+            personScope: 'self',
+            answers: [{ id: 'a1', value: 'lea@example.com', sourceDomain: 'example.com', updatedAt: 1 }],
+          },
+        },
+        sitePreferences: {},
+        ignoredSites: [],
+      }),
+    );
+    localStorage.setItem('local:geometry', JSON.stringify({ x: 760, y: 24, width: 460, height: 620, opacity: 1 }));
+  });
+  await gaPage.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+
+  const gaClips = await gaPage.evaluate(() => {
+    const out = [];
+    for (let i = 1; i <= 6; i += 1) {
+      const el = document.getElementById(`ga-${i}`);
+      const r = el.getBoundingClientRect();
+      out.push({
+        id: `ga-${i}`,
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        width: Math.round(r.width),
+        height: Math.round(r.height),
+      });
+    }
+    return out;
+  });
+
+  const measureGlyphBox = async (base64, clip) => {
+    return gaPage.evaluate(
+      async ({ b64, w, h }) => {
+        const bitmap = await createImageBitmap(
+          await (await fetch(`data:image/png;base64,${b64}`)).blob(),
+        );
+        const canvas = new OffscreenCanvas(w, h);
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(bitmap, 0, 0);
+        const { data } = ctx.getImageData(0, 0, w, h);
+        // Sample the text area only (past left border, clear of cat paws on the right and pill shadow/paws at top edge).
+        const x0 = 8;
+        const x1 = Math.min(w - 8, 190);
+        const y0 = 9;
+        const y1 = h - 4;
+        let bgG = 0;
+        for (let y = y0; y < y1; y += 1) {
+          for (let x = x0; x < x1; x += 1) {
+            const idx = (y * w + x) * 4;
+            if (data[idx + 1] > bgG) bgG = data[idx + 1];
+          }
+        }
+        const isInk = (x, y) => bgG - data[(y * w + x) * 4 + 1] > 35;
+        // Skip the 1px vertical text caret bar (contiguous tall dark column in focused cat field).
+        const caretCols = new Set();
+        for (let x = x0; x < x1; x += 1) {
+          let run = 0;
+          let maxRun = 0;
+          for (let y = y0; y < y1; y += 1) {
+            if (isInk(x, y)) {
+              run += 1;
+              if (run > maxRun) maxRun = run;
+            } else {
+              run = 0;
+            }
+          }
+          if (maxRun >= 15) caretCols.add(x);
+        }
+        let minX = w;
+        let minY = h;
+        let maxX = -1;
+        let maxY = -1;
+        for (let y = y0; y < y1; y += 1) {
+          for (let x = x0; x < x1; x += 1) {
+            if (caretCols.has(x)) continue;
+            if (isInk(x, y)) {
+              if (x < minX) minX = x;
+              if (y < minY) minY = y;
+              if (x > maxX) maxX = x;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+        return { minX, minY, maxX, maxY, bgG };
+      },
+      { b64: base64, w: clip.width, h: clip.height },
+    );
+  };
+
+  // 1) Cat ghost captures
+  const catShots = [];
+  for (let i = 0; i < 6; i += 1) {
+    const clip = gaClips[i];
+    await gaPage.click(`#${clip.id}`);
+    await pause(220);
+    const buf = await gaPage.screenshot({ clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } });
+    writeFileSync(resolve(out, `ghost-field-${i + 1}-1-cat.png`), buf);
+    catShots.push(buf);
+    await gaPage.evaluate(() => document.activeElement?.blur?.());
+    await pause(80);
+  }
+
+  // 2) Fill ghost captures (open window, click fill, blur focus)
+  await gaPage.evaluate(() => window.__harnessDeliverLocal({ type: 'show-window' }));
+  await pause(800);
+  const gaFrame = gaPage.frames().find((f) => f.url().startsWith(panelUrl));
+  await gaFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
+  await pause(450);
+  await gaPage.evaluate(() => document.activeElement?.blur?.());
+  await pause(120);
+  const fillShots = [];
+  for (let i = 0; i < 6; i += 1) {
+    const clip = gaClips[i];
+    const buf = await gaPage.screenshot({ clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } });
+    writeFileSync(resolve(out, `ghost-field-${i + 1}-2-fill.png`), buf);
+    fillShots.push(buf);
+  }
+  await gaPage.evaluate(() => window.__harnessDeliverLocal({ type: 'clear-suggestions' }));
+  await pause(150);
+
+  // 3) Typed by hand captures
+  const typedShots = [];
+  for (let i = 0; i < 6; i += 1) {
+    const clip = gaClips[i];
+    await gaPage.click(`#${clip.id}`);
+    await gaPage.keyboard.type('lea@example.com');
+    await gaPage.evaluate(() => document.activeElement?.blur?.());
+    await pause(80);
+    const buf = await gaPage.screenshot({ clip: { x: clip.x, y: clip.y, width: clip.width, height: clip.height } });
+    writeFileSync(resolve(out, `ghost-field-${i + 1}-3-typed.png`), buf);
+    typedShots.push(buf);
+  }
+
+  // Stitch side-by-side sheet (cat | fill | typed for all 6 fields)
+  const gap = 8;
+  const colW = 320;
+  const totalW = colW * 3 + gap * 4;
+  let rowY = gap;
+  const composites = [];
+  for (let i = 0; i < 6; i += 1) {
+    const h = gaClips[i].height;
+    composites.push({ input: catShots[i], left: gap, top: rowY });
+    composites.push({ input: fillShots[i], left: gap * 2 + colW, top: rowY });
+    composites.push({ input: typedShots[i], left: gap * 3 + colW * 2, top: rowY });
+    rowY += h + gap;
+  }
+  await sharp({
+    create: { width: totalW, height: rowY, channels: 4, background: { r: 240, g: 240, b: 245, alpha: 1 } },
+  })
+    .composite(composites)
+    .png()
+    .toFile(resolve(out, 'ghost-align-side-by-side.png'));
+  say(`  screenshot (ghost align side-by-side): ${resolve(out, 'ghost-align-side-by-side.png')}`);
+
+  for (let i = 0; i < 6; i += 1) {
+    const clip = gaClips[i];
+    const catBox = await measureGlyphBox(catShots[i].toString('base64'), clip);
+    const fillBox = await measureGlyphBox(fillShots[i].toString('base64'), clip);
+    const typedBox = await measureGlyphBox(typedShots[i].toString('base64'), clip);
+    const dCat = {
+      dx: catBox.minX - typedBox.minX,
+      dy: catBox.minY - typedBox.minY,
+      dr: catBox.maxX - typedBox.maxX,
+      db: catBox.maxY - typedBox.maxY,
+    };
+    const dFill = {
+      dx: fillBox.minX - typedBox.minX,
+      dy: fillBox.minY - typedBox.minY,
+      dr: fillBox.maxX - typedBox.maxX,
+      db: fillBox.maxY - typedBox.maxY,
+    };
+    const ok =
+      catBox.maxX >= 0 &&
+      fillBox.maxX >= 0 &&
+      typedBox.maxX >= 0 &&
+      Math.abs(dCat.dx) <= 1 &&
+      Math.abs(dCat.dy) <= 1 &&
+      Math.abs(dCat.dr) <= 1 &&
+      Math.abs(dCat.db) <= 1 &&
+      Math.abs(dFill.dx) <= 1 &&
+      Math.abs(dFill.dy) <= 1 &&
+      Math.abs(dFill.dr) <= 1 &&
+      Math.abs(dFill.db) <= 1;
+    check(
+      `ghost align #${i + 1} (${clip.id}): cat & fill match typed text within 1px`,
+      ok,
+      JSON.stringify({ cat: catBox, fill: fillBox, typed: typedBox, dCat, dFill }),
+    );
+  }
+  await gaPage.close();
 
   // ----------------------------------------------------------------- errors
   say('');

@@ -15,7 +15,7 @@ nothing runs until you click `i agree, start` on the first open.
 
 ## install
 
-from the chrome web store: [STORE_LINK]
+from the chrome web store: coming soon.
 
 by hand from `dist/`:
 
