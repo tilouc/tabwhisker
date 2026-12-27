@@ -238,7 +238,7 @@ export function attachLazyCatController(options: {
       dirtyFields.delete(el);
       return;
     }
-    const meta = extractSingleFieldForMemory(el, options.hostId);
+    const meta = extractSingleFieldForMemory(el, options.hostId, options.getHostEl());
     if (!meta || meta.hasCardFieldInForm) {
       dirtyFields.delete(el);
       return;
@@ -281,7 +281,7 @@ export function attachLazyCatController(options: {
         dirtyFields.delete(el);
         continue;
       }
-      const formFlags = inspectFormFlags(el, options.hostId);
+      const formFlags = inspectFormFlags(el, options.hostId, options.getHostEl());
       const hasApp = !pageBlocked && isApplicationTitle(document.title, prev.section, prev.group);
       if (formFlags.hasCardFieldInForm || (!formFlags.hasPersonFieldInForm && !hasApp)) {
         continue;
@@ -353,7 +353,7 @@ export function attachLazyCatController(options: {
       const hostEl = options.getHostEl();
       if (!isElementVisiblyFillableDom(target, hostEl)) return;
 
-      const meta = extractSingleFieldForMemory(target, options.hostId);
+      const meta = extractSingleFieldForMemory(target, options.hostId, hostEl);
       if (!meta || meta.hasCardFieldInForm) {
         if (options.hasOverlay()) options.getOverlay().hideCat(true);
         return;

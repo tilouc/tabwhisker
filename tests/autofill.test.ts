@@ -488,15 +488,15 @@ describe('describeAction & summarizeAutofillResult', () => {
     expect(
       summarizeAutofillResult({
         ok: true,
-        appliedCount: 2,
+        appliedCount: 1,
         totalCount: 3,
         outcomes: [
           { index: 1, op: 'fill', status: 'applied' },
-          { index: 2, op: 'fill', status: 'applied-cdp' },
+          { index: 2, op: 'fill', status: 'needs-trusted' },
           { index: 3, op: 'fill', status: 'blocked' },
         ],
       }),
-    ).toBe('filled 2/3 · 1 via cdp · 1 blocked');
+    ).toBe('filled 1/3 · 1 blocked · 1 need trusted input');
 
     expect(
       summarizeAutofillResult({

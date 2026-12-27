@@ -306,12 +306,21 @@ export function createRememberBubble(shadow: ShadowRoot): RememberBubbleControll
     saveBtn.addEventListener('click', (event) => {
       if (!event.isTrusted) return;
       const selected = items.filter((item) => item.checked);
-      hide();
       if (selected.length > 0) {
+        saveBtn.disabled = true;
         chrome.runtime
           .sendMessage({ type: 'remember-save', items: selected } satisfies RuntimeMessage)
-          .catch(() => {});
+          .then((reply: { ok?: boolean } | undefined) => {
+            saveBtn.disabled = false;
+            if (reply?.ok) {
+              hide();
+            }
+          })
+          .catch(() => {
+            saveBtn.disabled = false;
+          });
       } else {
+        hide();
         chrome.runtime
           .sendMessage({ type: 'remember-ignore' } satisfies RuntimeMessage)
           .catch(() => {});

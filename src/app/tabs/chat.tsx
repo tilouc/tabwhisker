@@ -89,6 +89,7 @@ import {
   emptyTabFilledValues,
   loadMemory,
   redactSnapshotForAi,
+  redactTextForAi,
   stripMemoryMatchedFields,
   topLevelDomain,
   type TabFilledValues,
@@ -709,6 +710,11 @@ export function ChatTab({
       allowMemory: safety.allowSiteCache,
     });
 
+    if (result.hasCardFieldInForm) {
+      showAutofillMessage(t(lang, 'memory.cardBlocked'), 'bad', 0);
+      return;
+    }
+
     const status = formatMemoryStatus(result.readyCount, result.unknownCount);
     if (result.readyCount === 0 || !result.plan) {
       showAutofillMessage(status, 'info', result.unknownCount);
@@ -790,6 +796,11 @@ export function ChatTab({
       lastMarksSig.current = '';
       chrome.runtime.sendMessage({ type: 'clear-guidance' } satisfies RuntimeMessage).catch(() => {});
 
+      if (isAutofill && activeSnapshot?.hasCardFieldInForm) {
+        showAutofillMessage(t(lang, 'memory.cardBlocked'), 'bad', 0);
+        return;
+      }
+
       const domain = await fetchTopDomain(activeSnapshot?.url);
       const safeSnapshot = activeSnapshot
         ? redactSnapshotForAi(
@@ -818,16 +829,25 @@ export function ChatTab({
         .map((s) => s.snappedText)
         .filter((txt): txt is string => Boolean(txt?.trim()))
         .join('\n');
+      const redactedSnappedContext = snappedContext
+        ? redactTextForAi(snappedContext, freshMemory, filledValues)
+        : '';
+      const redactedTabs = attachedTabs.map((tab) => ({
+        ...tab,
+        title: redactTextForAi(tab.title, freshMemory, filledValues),
+        url: redactTextForAi(tab.url, freshMemory, filledValues),
+        text: redactTextForAi(tab.text, freshMemory, filledValues),
+      }));
 
       const baseInstruction = isAutofill
         ? isFullPage
           ? AUTOFILL_FULL_PAGE_WITHOUT_NOTE
           : AUTOFILL_WITHOUT_NOTE
         : SOLVE_WITHOUT_NOTE;
-      const instructionWithSnap = snappedContext
-        ? `${solveWithNote(typedNote, baseInstruction)}\n\nSelected element text:\n${snappedContext}`
+      const instructionWithSnap = redactedSnappedContext
+        ? `${solveWithNote(typedNote, baseInstruction)}\n\nSelected element text:\n${redactedSnappedContext}`
         : solveWithNote(typedNote, baseInstruction);
-      const instructionWithTabs = withAttachedTabs(instructionWithSnap, attachedTabs);
+      const instructionWithTabs = withAttachedTabs(instructionWithSnap, redactedTabs);
 
       const needPageTextForChromeAi = settings.provider === 'chrome-ai';
       const userText = withFieldSnapshot(

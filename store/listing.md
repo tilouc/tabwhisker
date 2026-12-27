@@ -26,11 +26,11 @@ when you open tabwhisker for the first time, it shows a short card explaining wh
 
 the cat and your saved answers work with no api key and no ai. if you want help with a new question, you can optionally use chrome's built-in gemini nano or plug in your own api key for anthropic, openai, google, or a local server like ollama. nothing is sent unless you ask, and your saved list is never sent to an ai. tabwhisker never takes automatic screenshots.
 
-what it never touches:
+what we try never to touch:
 - nothing runs before you click `i agree, start`
-- password fields, payment card forms, and one-time codes are never read, saved, or filled
+- we do our best to recognise and skip password fields, payment card forms, one-time codes, and bank/tax/identity numbers (iban, french rib, french social security number, us ssn, api tokens)
 - hidden, transparent, or covered trap fields are skipped
-- banking, crypto, checkout, login, password managers, government and health portals, cloud consoles, captchas, adult sites, and weapon sites are always blocked
+- banking, crypto, checkout, login, password managers, government and health portals, cloud consoles, captchas, adult sites, and weapon sites are blocked
 - you can block any extra domain in settings
 
 ## single purpose
@@ -52,7 +52,7 @@ local storage counts as handling user data under chrome web store rules, and the
 data categories to declare:
 - **personally identifiable information**: yes. the user can type details like their name, email, phone, or city and choose to save them locally in `chrome.storage.local`. saved answers are never sent to an ai or to any tabwhisker server.
 - **authentication information**: yes. an optional api key is stored locally in the browser (`chrome.storage.local`) and sent only to the ai provider the user chose. no password or login of a website is ever read or saved.
-- **website content**: yes. after consent, tabwhisker reads form field labels and values on visited pages (excluding blocked sites) to match saved answers. when the user explicitly sends a chat question or clicks `fill the rest with ai`, the page address, title, visible text, and unmatched fields go to the ai provider the user chose. images and other tabs are sent only if the user attaches them.
+- **website content**: yes. after consent, tabwhisker reads form field labels and values on visited pages (excluding blocked sites) to match saved answers. when the user explicitly sends a chat question or clicks `fill the rest with ai`, the earlier chat messages, page address, title, visible text, unmatched fields, and any selected-area text go to the ai provider the user chose (with saved emails, phone numbers, addresses, and long answers removed from page-derived text). images and other tabs are sent only if the user attaches them.
 
 data categories not handled:
 - health information

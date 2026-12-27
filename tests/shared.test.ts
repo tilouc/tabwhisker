@@ -248,20 +248,16 @@ describe('coerceSettings', () => {
     const configured = coerceSettings({
       autofillMode: 'auto',
       aiNotes: 'Prefer brief answers',
-      trustedInputCdp: true,
     });
     expect(configured.autofillMode).toBe('auto');
     expect(configured.aiNotes).toBe('Prefer brief answers');
-    expect(configured.trustedInputCdp).toBe(true);
 
     const clamped = coerceSettings({
       autofillMode: 'bogus',
       aiNotes: 'x'.repeat(MAX_PROFILE_CHARS + 500),
-      trustedInputCdp: 'true',
     });
     expect(clamped.autofillMode).toBe(DEFAULT_SETTINGS.autofillMode);
     expect(clamped.aiNotes).toHaveLength(MAX_PROFILE_CHARS);
-    expect(clamped.trustedInputCdp).toBe(false);
   });
 
   it('loads settings saved by the old version without crashing and ignores removed agent keys', async () => {

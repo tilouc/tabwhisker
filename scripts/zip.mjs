@@ -1,4 +1,4 @@
-// Builds the Chrome Web Store-safe extension (never --cdp) and writes
+// Builds the Chrome Web Store-safe extension and writes
 // tabwhisker-<version>.zip with manifest.json at the archive root.
 // Uses only Node.js built-ins (no system zip command).
 
@@ -157,10 +157,8 @@ const isCli =
 
 if (isCli) {
   const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
-  const buildEnv = { ...process.env, TABWHISKER_ENABLE_CDP: '0' };
   const result = spawnSync(process.execPath, [resolve(root, 'scripts/build.mjs')], {
     cwd: root,
-    env: buildEnv,
     stdio: 'inherit',
   });
   if (result.status !== 0) process.exit(result.status ?? 1);

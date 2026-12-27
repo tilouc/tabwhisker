@@ -178,6 +178,8 @@ export function mergeFrameSnapshots(
 
   const pageText = mergePageText(entries, maxPageText);
   const titleFrame = nonEmpty.find((e) => e.snapshot.title.trim()) ?? topEntry;
+  const hasCardFieldInForm = entries.some((e) => e.snapshot.hasCardFieldInForm === true);
+  const hasCaptchaFrame = entries.some((e) => e.snapshot.hasCaptchaFrame === true);
 
   return {
     snapshot: {
@@ -188,6 +190,8 @@ export function mergeFrameSnapshots(
       ...(resolvedScope ? { scope: resolvedScope } : {}),
       fields,
       truncated,
+      ...(hasCardFieldInForm ? { hasCardFieldInForm: true } : {}),
+      ...(hasCaptchaFrame ? { hasCaptchaFrame: true } : {}),
       ...(pageText ? { pageText } : {}),
     },
     routes,

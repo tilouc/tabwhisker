@@ -79,6 +79,18 @@ export interface HeadlessDeps {
 const activeRuns = new Map<number, AbortController>();
 const badgeClearTimers = new Map<number, ReturnType<typeof setTimeout>>();
 
+/** aborts every in-flight background autofill/AI request (called on withdraw/erase). */
+export function abortActiveAutofillRuns(): void {
+  for (const controller of activeRuns.values()) {
+    controller.abort();
+  }
+  activeRuns.clear();
+  for (const timer of badgeClearTimers.values()) {
+    clearTimeout(timer);
+  }
+  badgeClearTimers.clear();
+}
+
 const AUTOFILL_MAX_TOKENS = 4096;
 const AUTOFILL_MAX_TOKENS_PAGE = 8192;
 const PREVIEW_PARSE_INTERVAL_MS = 65;
@@ -161,7 +173,6 @@ function styleFromSettings(settings: Settings): SuggestionStyle {
     overlayOpacity: DEFAULT_OVERLAY_OPACITY,
     tabToAccept: true,
     accent: settings.accent,
-    useCdpFallback: settings.trustedInputCdp,
     acceptShortcut: settings.shortcuts.acceptSuggestion,
     dismissShortcut: settings.shortcuts.dismissSuggestion,
   };
@@ -269,6 +280,11 @@ export async function runHeadlessAutofill(
       topLevelDomain: domain,
       allowMemory: pageDecision.allowSiteCache,
     });
+
+    if (memoryResult.hasCardFieldInForm) {
+      sendStatus(t(settings.uiLanguage, 'memory.cardBlocked'), 'bad');
+      return;
+    }
 
     if (memoryResult.readyCount === 0 || !memoryResult.plan) {
       const statusText = t(settings.uiLanguage, 'memory.nothingFound');
@@ -417,6 +433,11 @@ export async function runAiFillRemaining(
     });
     if (!pageDecision.allowAutofill) {
       sendStatus(pageDecision.reason ?? 'protected page — autofill disabled here.', 'bad');
+      return;
+    }
+
+    if (snapshot.hasCardFieldInForm) {
+      sendStatus(t(settings.uiLanguage, 'memory.cardBlocked'), 'bad');
       return;
     }
 

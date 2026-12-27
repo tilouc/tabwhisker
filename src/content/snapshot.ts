@@ -52,12 +52,31 @@ function trimText(value: string | null | undefined, max = 80): string {
   return `${cleaned.slice(0, Math.max(1, max - 1)).trimEnd()}…`;
 }
 
+let activeSnapshotHostEl: Element | null = null;
+
+function isInsideHost(
+  el: Element,
+  hostEl: Element | null,
+  hostId = 'tabwhisker-host',
+): boolean {
+  if (hostEl) return el === hostEl || hostEl.contains(el);
+  if (activeSnapshotHostEl) return el === activeSnapshotHostEl || activeSnapshotHostEl.contains(el);
+  if (el.id === hostId) return true;
+  // Walk ancestors without CSS selector interpolation for safe fallback when no hostEl ref exists.
+  let cur: Element | null = el.parentElement;
+  while (cur) {
+    if (cur.id === hostId) return true;
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 /**
  * traverses both open and closed shadow roots (Chrome MV3 content scripts expose
  * `chrome.dom.openOrClosedShadowRoot` with zero extra manifest permissions).
  */
 export function getAccessibleShadowRoot(el: Element, hostId = 'tabwhisker-host'): ShadowRoot | null {
-  if (el.id === hostId) return null;
+  if (isInsideHost(el, null, hostId)) return null;
   try {
     if (
       isHtmlElement(el) &&
@@ -79,7 +98,7 @@ function findActiveModalContainer(hostId: string): HTMLElement | null {
   const candidates: HTMLElement[] = [];
   for (const el of document.querySelectorAll('dialog[open], [role="dialog"][aria-modal="true"]')) {
     if (!isHtmlElement(el)) continue;
-    if (el.id === hostId || el.closest(`#${hostId}`)) continue;
+    if (isInsideHost(el, null, hostId)) continue;
     if (isElementHidden(el)) continue;
     candidates.push(el);
   }
@@ -304,7 +323,7 @@ export function findRemountedStepButton(
     );
     for (const node of candidates) {
       if (!isHtmlElement(node)) continue;
-      if (node.id === hostId || node.closest(`#${hostId}`)) continue;
+      if (isInsideHost(node, null, hostId)) continue;
       const rect = node.getBoundingClientRect();
       if (rect.width < 12 || rect.height < 12) continue;
       const text = sanitizeUntrustedText(
@@ -558,7 +577,7 @@ function readSectionHeading(
     let last: string | undefined;
     for (const heading of scope.querySelectorAll(SECTION_HEADING_SELECTOR)) {
       if (!isHtmlElement(heading)) continue;
-      if (heading.id === hostId || heading.closest(`#${hostId}`)) continue;
+      if (isInsideHost(heading, null, hostId)) continue;
       if (heading.contains(el)) continue;
       const relation = heading.compareDocumentPosition(el);
       if ((relation & Node.DOCUMENT_POSITION_FOLLOWING) === 0) break;
@@ -573,7 +592,7 @@ function readSectionHeading(
 
   // 1. active modal dialog takes top precedence.
   const dialog = el.closest('dialog[open], [role="dialog"]');
-  if (isHtmlElement(dialog) && dialog.id !== hostId && !dialog.closest(`#${hostId}`)) {
+  if (isHtmlElement(dialog) && !isInsideHost(dialog, null, hostId)) {
     const fromHeading = findLastPrecedingHeading(dialog);
     if (fromHeading) return fromHeading;
     const fromAria = accept(readLabelledBy(dialog) || dialog.getAttribute('aria-label') || undefined);
@@ -582,7 +601,7 @@ function readSectionHeading(
 
   // 2. semantic landmark / form / section / card container.
   const container = el.closest('section, article, [role="region"], form, main');
-  if (isHtmlElement(container) && container.id !== hostId && !container.closest(`#${hostId}`)) {
+  if (isHtmlElement(container) && !isInsideHost(container, null, hostId)) {
     const fromHeading = findLastPrecedingHeading(container);
     if (fromHeading) return fromHeading;
     if (container.tagName !== 'MAIN') {
@@ -844,7 +863,7 @@ interface CollectedCandidate {
   priority: number;
 }
 
-let activeSnapshotHostEl: Element | null = null;
+// (uses module-level activeSnapshotHostEl declared at top of file)
 
 function isClipHiddenStyle(style: CSSStyleDeclaration): boolean {
   const clip = (style.clip ?? '').replace(/\s+/g, '');
@@ -1027,11 +1046,7 @@ function tryAddCandidate(
   out: CollectedCandidate[],
 ): void {
   if (seen.has(node) || seenVisuals.has(node)) return;
-  if (activeSnapshotHostEl) {
-    if (node === activeSnapshotHostEl || activeSnapshotHostEl.contains(node)) return;
-  } else if (node.id === hostId || node.closest(`#${hostId}`)) {
-    return;
-  }
+  if (isInsideHost(node, activeSnapshotHostEl, hostId)) return;
 
   const disabled = isDisabledOrReadOnly(node);
   let kind: FieldKind = initialKind;
@@ -1196,7 +1211,7 @@ function collectPointerChoiceCards(
     if (probes >= maxProbes) break;
     if (!isHtmlElement(node)) continue;
     if (seen.has(node) || seenVisuals.has(node)) continue;
-    if (node.id === hostId || node.closest(`#${hostId}`)) continue;
+    if (isInsideHost(node, activeSnapshotHostEl, hostId)) continue;
     if (node.childElementCount > 12) continue;
 
     // fast text length filter before triggering style or layout work.
@@ -1273,7 +1288,7 @@ function collectFromRoot(
   for (const node of nodes) {
     if (!isHtmlElement(node)) continue;
     if (seen.has(node) || seenVisuals.has(node)) continue;
-    if (node.id === hostId || node.closest(`#${hostId}`)) continue;
+    if (isInsideHost(node, activeSnapshotHostEl, hostId)) continue;
 
     const kind = classifyField(node);
     if (!kind) continue;
@@ -1417,7 +1432,7 @@ function extractVisiblePageText(
         if (!raw || !raw.trim()) return NodeFilter.FILTER_SKIP;
         const parent = node.parentElement;
         if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.id === hostId || parent.closest(`#${hostId}`)) return NodeFilter.FILTER_REJECT;
+        if (isInsideHost(parent, activeSnapshotHostEl, hostId)) return NodeFilter.FILTER_REJECT;
         if (SKIP_TEXT_TAGS.has(parent.tagName.toUpperCase())) return NodeFilter.FILTER_REJECT;
         if (parent.closest('script, style, noscript, template, svg, [aria-hidden="true"]')) {
           return NodeFilter.FILTER_REJECT;
@@ -1664,6 +1679,52 @@ export function captureDomSnapshot(
   );
   const hasSafeNonButtonField = fields.some((f) => f.kind !== 'button');
   const hasPasswordOnlyForm = hasVisiblePasswordInput && !hasSafeNonButtonField;
+  const collectCardFieldFlag = (root: Document | ShadowRoot, depth = 0): boolean => {
+    if (depth > 4) return false;
+    for (const node of root.querySelectorAll('input, textarea')) {
+      if (!isHtmlElement(node)) continue;
+      if (hostEl && (node === hostEl || hostEl.contains(node))) continue;
+      if (!isInputEl(node) && !isTextAreaEl(node)) continue;
+      if (isElementHidden(node)) continue;
+      const isTA = isTextAreaEl(node);
+      const inputType = isInputEl(node) ? node.type.toLowerCase() : undefined;
+      if (
+        isInputEl(node) &&
+        inputType &&
+        ['hidden', 'submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'file', 'password'].includes(inputType)
+      ) {
+        continue;
+      }
+      const label = readAccessibleLabel(node, node, isTA ? 'textarea' : 'text');
+      const autocomplete = node.getAttribute('autocomplete') ?? undefined;
+      if (
+        isCardLikeField({
+          autocomplete,
+          label,
+          name: node.name || undefined,
+          id: node.id || undefined,
+          placeholder: node.placeholder || undefined,
+        })
+      ) {
+        return true;
+      }
+    }
+    for (const el of root.querySelectorAll('*')) {
+      if (hostEl && (el === hostEl || hostEl.contains(el))) continue;
+      const sr = getAccessibleShadowRoot(el, hostId);
+      if (sr && collectCardFieldFlag(sr, depth + 1)) return true;
+      if (isIframeEl(el)) {
+        try {
+          if (el.contentDocument && collectCardFieldFlag(el.contentDocument, depth + 1)) return true;
+        } catch {
+          // cross-origin iframe handled separately via frame-merge
+        }
+      }
+    }
+    return false;
+  };
+  const hasCardFieldInForm = collectCardFieldFlag(document, 0);
+
   const pageCategory = classifyPageCategory({
     url: location.href,
     title: document.title || '',
@@ -1680,6 +1741,7 @@ export function captureDomSnapshot(
     fields,
     truncated,
     pageCategory,
+    ...(hasCardFieldInForm ? { hasCardFieldInForm: true } : {}),
     ...(hasCaptchaFrame ? { hasCaptchaFrame: true } : {}),
     ...(hasPasswordOnlyForm ? { hasPasswordOnlyForm: true } : {}),
     ...(pageText ? { pageText } : {}),
@@ -1694,7 +1756,7 @@ function serializeVisibleTable(
   hostId: string,
   caches?: SnapshotDomCaches,
 ): string {
-  if (table.id === hostId || table.closest(`#${hostId}`)) return '';
+  if (isInsideHost(table, null, hostId)) return '';
   if (isTextConcealed(table, caches)) return '';
   const rows: string[][] = [];
   for (const tr of table.querySelectorAll('tr')) {
@@ -1777,7 +1839,7 @@ export function extractStructuredPageContext(
         if (!raw || !raw.trim()) return NodeFilter.FILTER_SKIP;
         const parent = node.parentElement;
         if (!parent) return NodeFilter.FILTER_REJECT;
-        if (parent.id === hostId || parent.closest(`#${hostId}`)) return NodeFilter.FILTER_REJECT;
+        if (isInsideHost(parent, activeSnapshotHostEl, hostId)) return NodeFilter.FILTER_REJECT;
         if (SKIP_TEXT_TAGS.has(parent.tagName.toUpperCase())) return NodeFilter.FILTER_REJECT;
         if (parent.closest('script, style, noscript, template, svg, [aria-hidden="true"]')) {
           return NodeFilter.FILTER_REJECT;
@@ -1856,7 +1918,11 @@ export function collectAncestorBgColors(
   return out;
 }
 
-function collectScopeFormFields(el: HTMLElement, hostId: string): FormFieldSummary[] {
+function collectScopeFormFields(
+  el: HTMLElement,
+  hostEl: Element | null,
+  hostId = 'tabwhisker-host',
+): FormFieldSummary[] {
   const scopeRoot =
     (isInputEl(el) || isTextAreaEl(el) ? el.form : null) ??
     el.closest('form, fieldset, section, article, dialog, [role="dialog"]') ??
@@ -1864,9 +1930,8 @@ function collectScopeFormFields(el: HTMLElement, hostId: string): FormFieldSumma
   const nodes = scopeRoot.querySelectorAll('input, textarea');
   const out: FormFieldSummary[] = [];
   for (const node of nodes) {
-    if (out.length >= 60) break;
     if (!isHtmlElement(node)) continue;
-    if (node.id === hostId || node.closest(`#${hostId}`)) continue;
+    if (hostEl && (node === hostEl || hostEl.contains(node))) continue;
     if (!isInputEl(node) && !isTextAreaEl(node)) continue;
     if (isDisabledOrReadOnly(node)) continue;
     const isTA = isTextAreaEl(node);
@@ -1897,12 +1962,31 @@ function collectScopeFormFields(el: HTMLElement, hostId: string): FormFieldSumma
   return out;
 }
 
+/** checks ALL fields of the enclosing form (no cap, element-ref host exclusion) for payment card fields. */
+export function hasCardFieldInScope(
+  el: HTMLElement,
+  hostEl: Element | null,
+  hostId = 'tabwhisker-host',
+): boolean {
+  const fields = collectScopeFormFields(el, hostEl, hostId);
+  return fields.some((f) => isCardLikeField(f));
+}
+
+/** returns the live section heading around `el` for just-before-write safety re-checks. */
+export function readFieldSectionHeading(
+  el: HTMLElement,
+  hostId = 'tabwhisker-host',
+): string | undefined {
+  return readSectionHeading(el, hostId, readGroupContext(el));
+}
+
 /** inspects the field's enclosing `<form>` (or closest section) for card & known-person fields. */
 export function inspectFormFlags(
   el: HTMLElement,
   hostId = 'tabwhisker-host',
+  hostEl: Element | null = null,
 ): { hasCardFieldInForm: boolean; hasPersonFieldInForm: boolean } {
-  const fields = collectScopeFormFields(el, hostId);
+  const fields = collectScopeFormFields(el, hostEl, hostId);
   return {
     hasCardFieldInForm: fields.some((f) => isCardLikeField(f)),
     hasPersonFieldInForm: hasKnownPersonField(fields),
@@ -1917,6 +2001,7 @@ export function inspectFormFlags(
 export function extractSingleFieldForMemory(
   el: HTMLElement,
   hostId = 'tabwhisker-host',
+  hostEl: Element | null = null,
 ): SingleMemoryFieldMeta | null {
   const isTA = isTextAreaEl(el);
   const isInp = isInputEl(el);
@@ -1942,7 +2027,7 @@ export function extractSingleFieldForMemory(
     ...(group ? { group } : {}),
   };
 
-  const formFields = collectScopeFormFields(el, hostId);
+  const formFields = collectScopeFormFields(el, hostEl, hostId);
   const ctx = computeFormMatchContext(targetSummary, formFields);
   const hasPersonFieldInForm = hasKnownPersonField(formFields);
 

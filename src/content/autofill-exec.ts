@@ -1,6 +1,6 @@
 // executes validated autofill actions against live DOM elements using
 // framework-safe native setters and realistic pointer/input event sequences,
-// with optional CDP trusted-input fallback and full 1-click Undo restoration.
+// with full 1-click Undo restoration.
 
 import {
   isSensitiveField,
@@ -11,14 +11,14 @@ import {
   type AutofillVerification,
   type UndoResult,
 } from '~/shared/autofill';
-import type { AckReply, CdpInputRequest, RuntimeMessage } from '~/shared/protocol';
 import {
   extractSafetyMeta,
   findAssociatedLabel,
   findRemountedStepButton,
   getAccessibleShadowRoot,
-  getVisualRect,
+  hasCardFieldInScope,
   isElementVisiblyFillableDom,
+  readFieldSectionHeading,
   resolveSnapshotElement,
   type ResolvedElement,
 } from './snapshot';
@@ -475,29 +475,6 @@ async function applyComboboxSelectDom(resolved: ResolvedElement, value: string):
   return false;
 }
 
-async function tryCdpFallback(
-  resolved: ResolvedElement,
-  action: AutofillAction,
-): Promise<boolean> {
-  const rect = getVisualRect(resolved);
-  const request: CdpInputRequest = {
-    op: action.op === 'fill' ? 'fill' : 'click',
-    x: Math.round(rect.left + rect.width / 2),
-    y: Math.round(rect.top + rect.height / 2),
-    ...(action.op === 'fill' ? { value: action.value ?? '' } : {}),
-  };
-
-  try {
-    const reply = (await chrome.runtime.sendMessage({
-      type: 'cdp-trusted-input',
-      request,
-    } satisfies RuntimeMessage)) as AckReply | undefined;
-    return reply?.ok === true;
-  } catch {
-    return false;
-  }
-}
-
 const VERIFY_ERROR_SELECTOR = [
   '[role="alert"]',
   '[aria-live="assertive"]',
@@ -689,7 +666,6 @@ function waitForDomSettle(idleMs = 45, maxWaitMs = 180, hostId = 'tabwhisker-hos
 export async function executeAutofillActions(
   plan: AutofillPlan,
   options: {
-    useCdpFallback?: boolean;
     onBeforeAction?: (index: number) => void;
     hostEl?: Element | null;
   } = {},
@@ -718,9 +694,18 @@ export async function executeAutofillActions(
       continue;
     }
 
-    // defense-in-depth: re-check sensitivity and real visibility at execution time.
-    if (isSensitiveField(extractSafetyMeta(resolved.element, action.label))) {
+    // defense-in-depth: re-check sensitivity (with live section heading), card presence, and real visibility at execution time.
+    const liveSection = readFieldSectionHeading(resolved.element, options.hostEl?.id || 'tabwhisker-host');
+    if (isSensitiveField(extractSafetyMeta(resolved.element, action.label, liveSection))) {
       outcomes.push({ index: action.index, op: action.op, status: 'blocked', detail: 'sensitive field skipped' });
+      continue;
+    }
+    if (
+      action.op === 'fill' &&
+      (resolved.element instanceof HTMLInputElement || resolved.element instanceof HTMLTextAreaElement) &&
+      hasCardFieldInScope(resolved.element, options.hostEl ?? null, options.hostEl?.id || 'tabwhisker-host')
+    ) {
+      outcomes.push({ index: action.index, op: action.op, status: 'blocked', detail: 'bank card field in form' });
       continue;
     }
     if (
@@ -790,19 +775,6 @@ export async function executeAutofillActions(
       undoRecords.push(undo);
       appliedCount += 1;
       outcomes.push({ index: action.index, op: action.op, status: 'applied' });
-    } else if (
-      options.useCdpFallback &&
-      failureDetail !== 'button is disabled' &&
-      (action.op === 'fill' || action.op === 'click-option' || action.op === 'click' || action.op === 'check')
-    ) {
-      const cdpOk = await tryCdpFallback(resolved, action);
-      if (cdpOk) {
-        undoRecords.push(undo);
-        appliedCount += 1;
-        outcomes.push({ index: action.index, op: action.op, status: 'applied-cdp' });
-      } else {
-        outcomes.push({ index: action.index, op: action.op, status: 'failed', detail: 'input rejected value' });
-      }
     } else {
       outcomes.push({
         index: action.index,

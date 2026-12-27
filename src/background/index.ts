@@ -24,12 +24,14 @@ import type {
 } from '~/shared/autofill';
 import {
   clearPendingRemember,
+  clearShownRemember,
   clearTabFilledValues,
   coercePendingRemember,
   detectPersonScope,
   ignoreSiteForRemember,
   loadMemory,
   loadPendingRemember,
+  loadShownRemember,
   loadTabFilledValues,
   looksLikeSensitiveValue,
   mergePendingRemember,
@@ -39,6 +41,7 @@ import {
   runOneTimeLegacyUpgrade,
   saveMemory,
   savePendingRemember,
+  saveShownRemember,
   setSitePreferredAnswer,
   slotCategoryForKey,
   topLevelDomain,
@@ -51,7 +54,6 @@ import {
   EMPTY_PENDING,
   isInjectable,
   isValidAutofillScope,
-  isValidCdpInputRequest,
   isValidCircleRect,
   isValidMountNonce,
   isValidShortcutAction,
@@ -88,9 +90,8 @@ import {
 import { evaluatePageSafety } from '~/shared/site-guard';
 import { clearTabSession, tabSessionStorageKey } from '~/shared/tab-session';
 import { BUILD_ID } from '~/shared/build-id';
-import { runCdpTrustedInput } from './cdp';
 import { proxyChromeAiViaPanel } from './chrome-ai-proxy';
-import { runHeadlessAutofill } from './headless-autofill';
+import { abortActiveAutofillRuns, runHeadlessAutofill } from './headless-autofill';
 
 const OPEN_TABS_KEY = 'open-tabs';
 const PENDING_KEY = 'pending-work';
@@ -287,6 +288,14 @@ function clearGraceTimer(tabId: number): void {
   }
 }
 
+async function showRememberBubbleForTab(
+  tabId: number,
+  state: NonNullable<ReturnType<typeof coercePendingRemember>>,
+): Promise<void> {
+  await saveShownRemember(tabId, state);
+  void tellFrame(tabId, 0, { type: 'show-remember-bubble', state });
+}
+
 function scheduleGraceExpiry(tabId: number): void {
   clearGraceTimer(tabId);
   const timer = setTimeout(() => {
@@ -300,7 +309,7 @@ function scheduleGraceExpiry(tabId: number): void {
         await savePendingRemember(tabId, outcome.nextState);
         const tab = await chrome.tabs.get(tabId).catch(() => null);
         if (tab && (await ensureTopFrameInjected(tab))) {
-          void tellFrame(tabId, 0, { type: 'show-remember-bubble', state: outcome.nextState });
+          await showRememberBubbleForTab(tabId, outcome.nextState);
         }
       }
     });
@@ -418,10 +427,6 @@ interface TabFrameState {
   frameSnapshotOwners: Map<string, number>;
   /** frames currently displaying suggestion overlays. */
   suggestionFrames: Set<number>;
-  /** whether current suggestions allow opt-in CDP fallback. */
-  suggestionCdpEnabled: boolean;
-  /** frames currently executing an authorized apply-autofill with CDP fallback. */
-  cdpActiveApplyFrames: Set<number>;
   /** merged applyId -> per-frame applyIds for multi-frame undo. */
   undoBatches: Map<string, { frameId: number; frameApplyId: string }[]>;
   lastUndoKey?: string;
@@ -444,8 +449,6 @@ function getTabFrameState(tabId: number): TabFrameState {
       snapshots: new Map(),
       frameSnapshotOwners: new Map(),
       suggestionFrames: new Set(),
-      suggestionCdpEnabled: false,
-      cdpActiveApplyFrames: new Set(),
       undoBatches: new Map(),
     };
     tabFrames.set(tabId, state);
@@ -463,7 +466,7 @@ function recordAppliedValuesForSession(
   if (!plan || result.appliedCount <= 0 || !source) return;
   const appliedSet = new Set(
     result.outcomes
-      .filter((o) => o.status === 'applied' || o.status === 'applied-cdp')
+      .filter((o) => o.status === 'applied')
       .map((o) => o.index),
   );
   const appliedActions = plan.actions.filter((a) => a.op === 'fill' && appliedSet.has(a.index));
@@ -732,7 +735,6 @@ async function routeSetSuggestions(
   const staleFrames = [...state.suggestionFrames].filter((id) => !byFrame.has(id));
   await Promise.all(staleFrames.map((frameId) => tellFrame(tabId, frameId, { type: 'clear-suggestions' })));
   state.suggestionFrames.clear();
-  state.suggestionCdpEnabled = message.style.useCdpFallback === true;
 
   let focusedSent = false;
   await Promise.all(
@@ -765,7 +767,6 @@ async function routeClearSuggestions(tabId: number): Promise<AckReply> {
   const state = getTabFrameState(tabId);
   const targets = new Set<number>([0, ...state.suggestionFrames]);
   state.suggestionFrames.clear();
-  state.suggestionCdpEnabled = false;
   await Promise.all([
     ...[...targets].map((frameId) => tellFrame(tabId, frameId, { type: 'clear-suggestions' })),
     tellFrame(tabId, 0, { type: 'set-remote-suggestions', active: false }),
@@ -786,13 +787,7 @@ async function routeApplyAutofill(
   // direct single-frame snapshot (e.g. single-frame page or remainingPlan from Tab accept).
   if (!routes) {
     const frameId = directOwner ?? 0;
-    if (message.useCdpFallback === true) state.cdpActiveApplyFrames.add(frameId);
-    let reply: AutofillResult | null;
-    try {
-      reply = (await tellFrame(tabId, frameId, message)) as AutofillResult | null;
-    } finally {
-      state.cdpActiveApplyFrames.delete(frameId);
-    }
+    const reply = (await tellFrame(tabId, frameId, message)) as AutofillResult | null;
     if (!reply) {
       return {
         ok: false,
@@ -834,18 +829,11 @@ async function routeApplyAutofill(
   }
 
   for (const run of runs) {
-    if (message.useCdpFallback === true) state.cdpActiveApplyFrames.add(run.frameId);
-    let reply: AutofillResult | null;
-    try {
-      reply = (await tellFrame(tabId, run.frameId, {
-        type: 'apply-autofill',
-        plan: run.plan,
-        useCdpFallback: message.useCdpFallback === true,
-        ...(message.source ? { source: message.source } : {}),
-      })) as AutofillResult | null;
-    } finally {
-      state.cdpActiveApplyFrames.delete(run.frameId);
-    }
+    const reply = (await tellFrame(tabId, run.frameId, {
+      type: 'apply-autofill',
+      plan: run.plan,
+      ...(message.source ? { source: message.source } : {}),
+    })) as AutofillResult | null;
 
     if (!reply) {
       run.plan.actions.forEach((act, offset) => {
@@ -982,7 +970,6 @@ async function tell(tabId: number, message: RuntimeMessage): Promise<unknown> {
       return routeClearSuggestions(tabId);
     case 'update-suggestion-style': {
       const state = getTabFrameState(tabId);
-      state.suggestionCdpEnabled = message.style.useCdpFallback === true;
       const targets = new Set<number>([0, ...state.suggestionFrames]);
       await Promise.all([...targets].map((frameId) => tellFrame(tabId, frameId, message)));
       return { ok: true } satisfies AckReply;
@@ -1285,11 +1272,14 @@ async function setConsentBadge(consentedNow: boolean): Promise<void> {
 }
 
 async function clearRuntimePendingState(): Promise<void> {
+  abortActiveAutofillRuns();
   for (const timer of pendingRememberGraceTimers.values()) {
     clearTimeout(timer);
   }
   pendingRememberGraceTimers.clear();
   pendingCircle = null;
+  openTabsCache = null;
+  panelAuthCache = null;
   for (const state of tabFrames.values()) {
     state.snapshotRoutes.clear();
     state.snapshots.clear();
@@ -1297,8 +1287,6 @@ async function clearRuntimePendingState(): Promise<void> {
     state.lastSuggestedSource = undefined;
     state.frameSnapshotOwners.clear();
     state.suggestionFrames.clear();
-    state.suggestionCdpEnabled = false;
-    state.cdpActiveApplyFrames.clear();
     state.undoBatches.clear();
     state.lastUndoKey = undefined;
   }
@@ -1819,7 +1807,6 @@ function dispatchRuntimeMessage(
         if (!message.remainingPlan && typeof sender.frameId === 'number') {
           state.suggestionFrames.delete(sender.frameId);
           if (state.suggestionFrames.size === 0) {
-            state.suggestionCdpEnabled = false;
             void tellFrame(tabId, 0, { type: 'set-remote-suggestions', active: false });
           }
         }
@@ -1871,6 +1858,10 @@ function dispatchRuntimeMessage(
 
     case 'get-filled-values': {
       void (async () => {
+        if (!(await isAuthorizedPanelSender(sender))) {
+          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies FilledValuesReply);
+          return;
+        }
         const current = await resolveTargetTab(sender);
         if (current?.id === undefined) {
           sendResponse({ ok: true, filled: { memory: [], ai: [] } } satisfies FilledValuesReply);
@@ -1974,14 +1965,14 @@ function dispatchRuntimeMessage(
             if (outcome.nextState) await savePendingRemember(tabId, outcome.nextState);
             if (outcome.action === 'show-bubble' && outcome.nextState) {
               clearGraceTimer(tabId);
-              void tellFrame(tabId, 0, { type: 'show-remember-bubble', state: outcome.nextState });
+              await showRememberBubbleForTab(tabId, outcome.nextState);
             }
           } else {
             delete merged.loadingAt;
             delete merged.completedAt;
             await savePendingRemember(tabId, merged);
             if (!merged.submitted) {
-              void tellFrame(tabId, 0, { type: 'show-remember-bubble', state: merged });
+              await showRememberBubbleForTab(tabId, merged);
             }
           }
         });
@@ -2004,7 +1995,7 @@ function dispatchRuntimeMessage(
           await savePendingRemember(tabId, outcome.nextState);
           if (outcome.action === 'show-bubble') {
             clearGraceTimer(tabId);
-            void tellFrame(tabId, 0, { type: 'show-remember-bubble', state: outcome.nextState });
+            await showRememberBubbleForTab(tabId, outcome.nextState);
           }
         });
         sendResponse({ ok: true } satisfies AckReply);
@@ -2019,22 +2010,39 @@ function dispatchRuntimeMessage(
           return;
         }
         const tabId = sender.tab!.id!;
+        const shown = await loadShownRemember(tabId);
+        if (!shown || shown.items.length === 0) {
+          sendResponse({ ok: false } satisfies AckReply);
+          return;
+        }
+        const allowedByKey = new Map(
+          shown.items.map((item) => [`${item.questionKey}\0${item.value.trim()}`, item]),
+        );
         const topDomain = topLevelDomain(sender.tab?.url);
         let memory = await loadMemory();
+        let savedCount = 0;
         for (const item of message.items) {
-          if (!item || typeof item.value !== 'string' || typeof item.displayLabel !== 'string') continue;
+          if (!item || typeof item.value !== 'string' || typeof item.questionKey !== 'string') continue;
           const val = item.value.trim();
+          const shownItem = allowedByKey.get(`${item.questionKey}\0${val}`);
+          if (!shownItem) continue;
           if (val.length < 2 || looksLikeSensitiveValue(val)) continue;
           memory = upsertMemoryAnswer(memory, {
-            label: item.displayLabel,
+            label: shownItem.displayLabel,
             value: val,
-            personScope: item.personScope,
+            personScope: shownItem.personScope,
             mode: item.mode === 'replace' ? 'replace' : 'add',
-            sourceDomain: topDomain ?? item.sourceDomain,
+            sourceDomain: topDomain ?? shownItem.sourceDomain,
           });
+          savedCount++;
+        }
+        if (savedCount === 0) {
+          sendResponse({ ok: false } satisfies AckReply);
+          return;
         }
         await saveMemory(memory);
         await clearPendingRemember(tabId);
+        await clearShownRemember(tabId);
         void tellFrame(tabId, 0, { type: 'hide-remember-bubble' });
         sendResponse({ ok: true } satisfies AckReply);
       })();
@@ -2049,6 +2057,7 @@ function dispatchRuntimeMessage(
         }
         const tabId = sender.tab!.id!;
         await clearPendingRemember(tabId);
+        await clearShownRemember(tabId);
         void tellFrame(tabId, 0, { type: 'hide-remember-bubble' });
         sendResponse({ ok: true } satisfies AckReply);
       })();
@@ -2068,6 +2077,7 @@ function dispatchRuntimeMessage(
           await saveMemory(ignoreSiteForRemember(memory, topDomain));
         }
         await clearPendingRemember(tabId);
+        await clearShownRemember(tabId);
         void tellFrame(tabId, 0, { type: 'hide-remember-bubble' });
         sendResponse({ ok: true } satisfies AckReply);
       })();
@@ -2210,7 +2220,6 @@ function dispatchRuntimeMessage(
         const state = getTabFrameState(tabId);
         if (typeof sender.frameId === 'number') state.suggestionFrames.delete(sender.frameId);
         if (state.suggestionFrames.size === 0) {
-          state.suggestionCdpEnabled = false;
           void tellFrame(tabId, 0, { type: 'set-remote-suggestions', active: false });
         }
       }
@@ -2303,31 +2312,6 @@ function dispatchRuntimeMessage(
       return true;
     }
 
-    case 'cdp-trusted-input': {
-      void (async () => {
-        const tab = sender.tab;
-        const frameId = sender.frameId;
-        if (!tab?.id || tab.active === false || typeof frameId !== 'number') {
-          sendResponse({ ok: false, error: 'active tab required for cdp input.' } satisfies AckReply);
-          return;
-        }
-        if (!isValidCdpInputRequest(message.request)) {
-          sendResponse({ ok: false, error: 'invalid cdp input request.' } satisfies AckReply);
-          return;
-        }
-        const state = getTabFrameState(tab.id);
-        const leased =
-          state.cdpActiveApplyFrames.has(frameId) ||
-          (state.suggestionCdpEnabled && state.suggestionFrames.has(frameId));
-        if (!leased) {
-          sendResponse({ ok: false, error: 'cdp input not authorized for this frame.' } satisfies AckReply);
-          return;
-        }
-        sendResponse(await runCdpTrustedInput(tab.id, message.request));
-      })();
-      return true;
-    }
-
     case 'close-window': {
       void (async () => {
         const allowed = isTopFrameContentSender(sender) || (await isAuthorizedPanelSender(sender));
@@ -2403,8 +2387,6 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
       state.lastInjectedAt = 0;
       state.frameIds = new Set([0]);
       state.suggestionFrames.clear();
-      state.suggestionCdpEnabled = false;
-      state.cdpActiveApplyFrames.clear();
     }
     clearGraceTimer(tabId);
     void (async () => {
@@ -2441,7 +2423,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
         clearGraceTimer(tabId);
         await savePendingRemember(tabId, outcome.nextState);
         if (await ensureTopFrameInjected(tab)) {
-          void tellFrame(tabId, 0, { type: 'show-remember-bubble', state: outcome.nextState });
+          await showRememberBubbleForTab(tabId, outcome.nextState);
         }
       } else if (outcome.action === 'wait-grace' && outcome.nextState) {
         await savePendingRemember(tabId, outcome.nextState);
@@ -2467,4 +2449,5 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   void clearTabSession(tabId);
   void clearTabFilledValues(tabId);
   void clearPendingRemember(tabId);
+  void clearShownRemember(tabId);
 });

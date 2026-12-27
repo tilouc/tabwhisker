@@ -82,6 +82,8 @@ export interface DomSnapshot {
   hasCaptchaFrame?: boolean;
   /** true when visible inputs consist exclusively of password/credential fields. */
   hasPasswordOnlyForm?: boolean;
+  /** true when any visible payment card field was observed before sensitive-field filtering. */
+  hasCardFieldInForm?: boolean;
 }
 
 export const AUTOFILL_OPS = [
@@ -110,7 +112,6 @@ export interface AutofillPlan {
 
 export type AutofillActionStatus =
   | 'applied'
-  | 'applied-cdp'
   | 'stale'
   | 'blocked'
   | 'needs-trusted'
@@ -231,7 +232,7 @@ const SENSITIVE_AUTOCOMPLETE_RE =
   /\b(current-password|new-password|one-time-code|cc-name|cc-given-name|cc-additional-name|cc-family-name|cc-number|cc-exp|cc-exp-month|cc-exp-year|cc-csc|cc-type)\b/i;
 
 const SENSITIVE_FIELD_TEXT_RE =
-  /\b(password|passwd|passcode|mot\s*de\s*passe|code\s*secret|code\s*confidentiel|cvv|cvc|csc|cryptogramme|card\s*number|credit\s*card|debit\s*card|carte\s*bancaire|num[eé]ro\s*de\s*carte|titulaire\s*de\s*la\s*carte|expiration\s*date|date\s*d['’]expiration|security\s*code|iban|bic|swift|sort\s*code|routing\s*number|social\s*security|ssn|tax\s*id|ein|ni\s*number|num[eé]ro\s*de\s*s[eé]cu(?:rit[eé]\s*sociale)?|carte\s*vitale|one[- ]?time[- ]?code|otp|2fa|two[- ]?factor|authenticator\s*code|verification\s*code|pin\s*code|seed\s*phrase|recovery\s*phrase|mnemonic|private\s*key|secret\s*key|api\s*key|access\s*token|bearer\s*token|cl[eé]\s*priv[eé]e|cl[eé]\s*api)\b/i;
+  /\b(password|passwd|passcode|mot\s*de\s*passe|mdp|code\s*secret|code\s*confidentiel|cvv2?|cvc|ccv|csc|cryptogramme|card\s*number|credit\s*card|debit\s*card|cardholder|card\s*holder|name\s*on\s*card|carte\s*bancaire|carte\s*de\s*credit|carte\s*de\s*paiement|carte\s*bleue|numero\s*cb|num\s*cb|numero\s*de\s*carte|n\s*de\s*carte|num\s*carte(?!\s*(?:etudiant|student|vitale|identite|identity|sejour|bus|transport|fidelite|loyalty|bibliotheque|library)\b)|titulaire\s*de\s*la\s*carte|expiry\s*date|expiration\s*date|date\s*d\s*expiration|security\s*code|iban|bic|swift|rib|coordonnees\s*bancaires|numero\s*de\s*compte(?:\s*bancaire)?|num\s*de\s*compte(?:\s*bancaire)?|sort\s*code|routing\s*number|social\s*security|ssn|tax\s*id|ein|ni\s*number|nir|insee|numero\s*de\s*secu(?:rite\s*sociale)?|n\s*de\s*secu(?:rite\s*sociale)?|num\s*de\s*secu(?:rite\s*sociale)?|securite\s*sociale|carte\s*vitale|numero\s*fiscal|num\s*fiscal|spi|avis\s*d\s*imposition|passport\s*number|numero\s*de\s*passeport|numero\s*de\s*carte\s*d\s*identite|titre\s*de\s*sejour|driver\s*s?\s*license|one\s*time\s*code|otp|2fa|a2f|two\s*factor|authenticator\s*code|verification\s*code|code\s*de\s*verification|code\s*recu\s*par\s*sms|code\s*pin|pin|seed\s*phrase|recovery\s*phrase|mnemonic|private\s*key|secret\s*key|api\s*key|access\s*token|bearer\s*token|cle\s*privee|cle\s*api)\b/i;
 
 const DESTRUCTIVE_ACTION_TEXT_RE =
   /^\s*(?:pay(?:\s+now)?(?:\s+[\p{Sc}$€£¥]?\s*\d[\d.,\s]*[\p{Sc}$€£¥]?)?|payer(?:\s+maintenant)?(?:\s+[\p{Sc}$€£¥]?\s*\d[\d.,\s]*[\p{Sc}$€£¥]?)?|buy(?:\s+now)?|acheter(?:\s+maintenant)?|purchase|checkout|proceed\s+to\s+checkout|commander|passer\s+commande|place\s+order|confirm\s+order|complete\s+order|submit\s+order|complete\s+purchase|valider\s+la\s+commande|confirmer\s+la\s+commande|valider\s+le\s+paiement|confirmer\s+le\s+paiement|donate|faire\s+un\s+don|transfer(?:\s+funds)?|wire(?:\s+money)?|send\s+money|virement|envoyer\s+l['’]argent|subscribe(?:\s+now)?|s['’]abonner|authorize(?:\s+access)?|grant\s+access|approve\s+access|autoriser\s+l['’]acc[èe]s|delete(?:\s+(?:account|all|permanently|profile|workspace|project|item|post|message))?|supprimer(?:\s+(?:le\s+compte|tout|d[eé]finitivement))?|confirmer\s+la\s+suppression|remove\s+account|close\s+account|fermer\s+le\s+compte|cl[ôo]turer(?:\s+le\s+compte)?|deactivate(?:\s+account)?|d[eé]sactiver(?:\s+le\s+compte)?|erase(?:\s+all)?|effacer\s+tout|purge|revoke(?:\s+access)?|r[eé]voquer(?:\s+l['’]acc[èe]s)?|cancel\s+subscription|r[eé]silier|unsubscribe|se\s+d[eé]sabonner|log\s*out|sign\s*out|d[eé]connexion|se\s+d[eé]connecter|turn\s+in|hand\s+in|rendre\s+le\s+devoir|finish\s+attempt|terminer\s+(?:la\s+tentative|le\s+test|l['’]examen)|end\s+(?:exam|test|attempt)|final\s+submit|soumettre\s+d[eé]finitivement|envoyer\s+d[eé]finitivement|publish|publier)\s*[!→➔➜›»>….]*\s*$/iu;
@@ -280,7 +281,12 @@ export function isSensitiveField(meta: FieldSafetyInput): boolean {
     .filter((part): part is string => typeof part === 'string' && part.trim().length > 0)
     .join(' ')
     .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .replace(/[_-]+/g, ' ');
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/°/g, ' ')
+    .replace(/[_'’‘-]+/g, ' ')
+    .replace(/\s+/g, ' ');
   if (combined && SENSITIVE_FIELD_TEXT_RE.test(combined)) return true;
 
   if (isActionControl) {
@@ -747,7 +753,6 @@ export function summarizeAutofillResult(result: AutofillResult): string {
   const stale = result.outcomes.filter((item) => item.status === 'stale').length;
   const blocked = result.outcomes.filter((item) => item.status === 'blocked').length;
   const needsTrusted = result.outcomes.filter((item) => item.status === 'needs-trusted').length;
-  const cdpUsed = result.outcomes.filter((item) => item.status === 'applied-cdp').length;
   const clickOnly =
     result.outcomes.length > 0 &&
     result.outcomes.every((item) => item.op === 'click' || item.op === 'click-option');
@@ -755,13 +760,12 @@ export function summarizeAutofillResult(result: AutofillResult): string {
   const parts: string[] = [];
   if (result.appliedCount > 0) {
     parts.push(`${clickOnly ? 'clicked' : 'filled'} ${result.appliedCount}/${result.totalCount}`);
-    if (cdpUsed > 0) parts.push(`${cdpUsed} via cdp`);
   } else {
     parts.push(clickOnly ? 'nothing clicked' : 'nothing filled');
   }
   if (stale > 0) parts.push(`${stale} changed`);
   if (blocked > 0) parts.push(`${blocked} blocked`);
-  if (needsTrusted > 0) parts.push(`${needsTrusted} need cdp`);
+  if (needsTrusted > 0) parts.push(`${needsTrusted} need trusted input`);
 
   const validationErrors = result.verification?.validationErrors;
   if (validationErrors && validationErrors.length > 0) {

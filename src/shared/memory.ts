@@ -90,6 +90,7 @@ export interface MemoryPlanResult {
   readyCount: number;
   unknownCount: number;
   unknownFieldIndices: number[];
+  hasCardFieldInForm?: boolean;
 }
 
 export type FilledValueCategory =
@@ -158,16 +159,130 @@ function passesLuhn(digits: string): boolean {
   return sum % 10 === 0;
 }
 
-/** detects payment cards (Luhn), API keys, Bearer tokens, and JWTs so they are never persisted or suggested. */
+function isValidIban(rawCandidate: string): boolean {
+  const cleaned = rawCandidate.replace(/[\s-]+/g, '').toUpperCase();
+  if (cleaned.length < 15 || cleaned.length > 34) return false;
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]+$/.test(cleaned)) return false;
+  const rearranged = cleaned.slice(4) + cleaned.slice(0, 4);
+  let digits = '';
+  for (let i = 0; i < rearranged.length; i += 1) {
+    const code = rearranged.charCodeAt(i);
+    if (code >= 65 && code <= 90) digits += String(code - 55);
+    else digits += rearranged[i]!;
+  }
+  try {
+    return BigInt(digits) % 97n === 1n;
+  } catch {
+    return false;
+  }
+}
+
+function ribAccountToDigits(account: string): string {
+  let out = '';
+  for (const ch of account.toUpperCase()) {
+    const code = ch.charCodeAt(0);
+    if (code >= 48 && code <= 57) out += ch;
+    else if (code >= 65 && code <= 73) out += String(code - 64); // A..I -> 1..9
+    else if (code >= 74 && code <= 82) out += String(code - 73); // J..R -> 1..9
+    else if (code >= 83 && code <= 90) out += String(code - 81); // S..Z -> 2..9
+    else return '';
+  }
+  return out;
+}
+
+function isValidFrenchRib(bank: string, branch: string, account: string, key: string): boolean {
+  if (!/^\d{5}$/.test(bank) || !/^\d{5}$/.test(branch) || !/^\d{2}$/.test(key)) return false;
+  const accDigits = ribAccountToDigits(account);
+  if (accDigits.length !== 11) return false;
+  const b = BigInt(bank);
+  const g = BigInt(branch);
+  const c = BigInt(accDigits);
+  if (b === 0n && g === 0n && c === 0n) return false;
+  const expected = 97n - ((89n * b + 15n * g + 3n * c) % 97n);
+  return BigInt(key) === expected;
+}
+
+function isValidFrenchNir(
+  sex: string,
+  year: string,
+  month: string,
+  dept: string,
+  commune: string,
+  order: string,
+  key: string,
+): boolean {
+  const deptNorm = dept.toUpperCase().replace('2A', '19').replace('2B', '18');
+  if (!/^\d{2}$/.test(deptNorm)) return false;
+  const base13 = `${sex}${year}${month}${deptNorm}${commune}${order}`;
+  if (!/^\d{13}$/.test(base13) || !/^\d{2}$/.test(key)) return false;
+  const keyNum = BigInt(key);
+  if (keyNum < 1n || keyNum > 97n) return false;
+  const expected = 97n - (BigInt(base13) % 97n);
+  return keyNum === expected;
+}
+
+const IBAN_CANDIDATE_RE = /\b[A-Z]{2}\d{2}(?:[\s-]?[A-Z0-9]){11,30}\b/gi;
+const RIB_CANDIDATE_RE = /\b(\d{5})[\s-]?(\d{5})[\s-]?([A-Z0-9]{11})[\s-]?(\d{2})\b/gi;
+const NIR_CANDIDATE_RE =
+  /\b([12])[\s.-]?(\d{2})[\s.-]?(0[1-9]|1[0-2]|20|62|63)[\s.-]?(\d{2}|2[AB])[\s.-]?(\d{3})[\s.-]?(\d{3})[\s.-]?(\d{2})\b/gi;
+const US_SSN_RE = /\b(?!000|666|9\d{2})\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/;
+const CARD_DIGITS_RE = /(?<![+\dA-Za-z])\d(?:[\s-]?\d){12,18}\b/g;
+
+/** detects payment cards (Luhn), IBAN (mod 97), French RIB, French NIR, US SSN, API keys, Bearer tokens, and JWTs even inside longer text. */
 export function looksLikeSensitiveValue(value: string): boolean {
   const trimmed = value.trim();
   if (!trimmed) return false;
   if (SECRET_VALUE_RE.test(trimmed)) return true;
-  if (/^[\d\s-]{13,23}$/.test(trimmed)) {
-    const digits = trimmed.replace(/[\s-]/g, '');
-    if (digits.length >= 13 && digits.length <= 19 && passesLuhn(digits)) return true;
+  if (US_SSN_RE.test(trimmed)) return true;
+
+  for (const match of trimmed.matchAll(IBAN_CANDIDATE_RE)) {
+    // Strip trailing prose words (e.g. "DE89 3704 ... 00 ok") without truncating numeric IBAN groups.
+    const parts = match[0].trim().split(/[\s-]+/);
+    while (parts.length > 1 && /^[A-Za-z]+$/.test(parts[parts.length - 1]!)) {
+      parts.pop();
+    }
+    if (isValidIban(parts.join(''))) return true;
+  }
+  for (const match of trimmed.matchAll(RIB_CANDIDATE_RE)) {
+    if (isValidFrenchRib(match[1]!, match[2]!, match[3]!, match[4]!)) return true;
+  }
+  for (const match of trimmed.matchAll(NIR_CANDIDATE_RE)) {
+    if (isValidFrenchNir(match[1]!, match[2]!, match[3]!, match[4]!, match[5]!, match[6]!, match[7]!)) {
+      return true;
+    }
+  }
+  for (const match of trimmed.matchAll(CARD_DIGITS_RE)) {
+    const digits = match[0].replace(/[\s-]/g, '');
+    if (digits.length >= 13 && digits.length <= 19 && !digits.startsWith('0') && passesLuhn(digits)) {
+      return true;
+    }
   }
   return false;
+}
+
+/** single shared sensitivity check across cat, remember bubble, fill, and storage save. */
+export function isSensitiveForMemory(field: {
+  kind?: SnapshotField['kind'];
+  inputType?: string;
+  autocomplete?: string;
+  label?: string;
+  name?: string;
+  id?: string;
+  placeholder?: string;
+  section?: string;
+  group?: string;
+}): boolean {
+  return isSensitiveField({
+    tagName: field.kind === 'textarea' ? 'textarea' : 'input',
+    inputType: field.inputType,
+    autocomplete: field.autocomplete,
+    label: field.label,
+    name: field.name,
+    id: field.id,
+    placeholder: field.placeholder,
+    section: field.section,
+    group: field.group,
+  });
 }
 
 /** short lowercase top-level domain from an http(s) URL (strips scheme, path, query, leading www.). */
@@ -211,7 +326,7 @@ export function normalizeQuestion(raw: string | undefined): string {
 const PERSON_PATTERNS: readonly { scope: Exclude<PersonScope, 'self'>; re: RegExp }[] = [
   {
     scope: 'emergency',
-    re: /\b(?:emergency(?:\s+contact)?|contact\s+d\s+urgence|personne\s+a\s+contacter|en\s+cas\s+d\s+urgence|d\s+urgence|urgence)\b/,
+    re: /\b(?:emergency(?:\s+contact)?|contact\s+d\s+urgence|personne\s+a\s+contacter|personne\s+a\s+prevenir|a\s+prevenir|person\s+to\s+notify|next\s+of\s+kin|en\s+cas\s+d\s+urgence|en\s+cas\s+de\s+probleme|d\s+urgence|urgence)\b/,
   },
   {
     scope: 'guarantor',
@@ -227,7 +342,7 @@ const PERSON_PATTERNS: readonly { scope: Exclude<PersonScope, 'self'>; re: RegEx
   },
   {
     scope: 'other',
-    re: /\b(?:spouse|partner|conjoint(?:e)?|epou(?:x|se)|roommate|colocataire|employer|employeur|ancien\s+employeur|manager|supervisor|superviseur|responsable\s+direct|medecin|doctor|autre\s+personne|other\s+person)\b/,
+    re: /\b(?:spouse|partner|business\s+partner|associe(?:e)?|conjoint(?:e)?|epou(?:x|se)|roommate|colocataire|employer|employeur|ancien\s+employeur|manager|supervisor|superviseur|responsable\s+direct|medecin|doctor|mairie|prefecture|autre\s+personne|other\s+person)\b/,
   },
 ];
 
@@ -393,8 +508,10 @@ const SYNONYM_SLOTS: Readonly<Record<string, string>> = {
   'intitule du poste': 'role',
   position: 'role',
   school: 'school',
+  'current school': 'school',
   university: 'school',
   ecole: 'school',
+  'ecole actuelle': 'school',
   universite: 'school',
   etablissement: 'school',
   'etablissement actuel': 'school',
@@ -610,7 +727,7 @@ export function matchFieldFromMemory(
   field: Pick<
     SnapshotField,
     'kind' | 'inputType' | 'autocomplete' | 'label' | 'section' | 'group' | 'value'
-  >,
+  > & { name?: string; id?: string; placeholder?: string },
   memory: MemoryStore,
   context: MemoryMatchContext,
 ): MemoryMatch | null {
@@ -618,16 +735,7 @@ export function matchFieldFromMemory(
   if (context.hasCardFieldInForm) return null;
   if (!isMemoryEligibleField(field)) return null;
   if ((field.value ?? '').trim().length > 0) return null;
-  if (
-    isSensitiveField({
-      tagName: field.kind === 'textarea' ? 'textarea' : 'input',
-      inputType: field.inputType,
-      autocomplete: field.autocomplete,
-      label: field.label,
-      section: field.section,
-      group: field.group,
-    })
-  ) {
+  if (isSensitiveForMemory(field)) {
     return null;
   }
 
@@ -763,10 +871,16 @@ function isExplicitFirstOrFullNameField(
   return !disq || !disq.test(normLabel);
 }
 
-const CARD_FIELD_LABEL_RE =
-  /\b(?:card\s*number|credit\s*card|debit\s*card|cardholder|card\s*holder|name\s+on\s+card|numero\s+de\s+carte|n\s*de\s+carte|carte\s+bancaire|carte\s+de\s+credit|carte\s+de\s+paiement|carte\s+bleue|titulaire\s+de\s+la\s+carte|cvv|cvc|csc|cryptogramme|expiry(?:\s+date)?|expiration(?:\s+date)?|date\s+d\s+expiration|iban)\b/;
+const STRONG_CARD_FIELD_RE =
+  /\b(?:cvv2?|cvc|ccv|csc|cryptogramme|credit\s*card|debit\s*card|carte\s+bancaire|carte\s+de\s+credit|carte\s+de\s+paiement|carte\s+bleue|iban)\b/;
 
-/** detects payment card fields (explicitly excluding ID/health cards like carte d'identité). */
+const WEAK_CARD_FIELD_RE =
+  /\b(?:card\s*number|cardholder|card\s*holder|name\s+on\s+card|numero\s+de\s+carte|n\s*de\s+carte|num\s*carte)\b/;
+
+const NON_PAYMENT_CARD_WORDS_RE =
+  /\b(?:identite|identity|vitale|etudiant|student|sejour|bus|transport|fidelite|loyalty|bibliotheque|library)\b/;
+
+/** detects payment card fields. sure signs (cc-*, cvv/cvc/csc, credit/debit card, carte bancaire/bleue/credit, iban) are never cancelled by student/loyalty/identity words. */
 export function isCardLikeField(field: {
   autocomplete?: string;
   label?: string;
@@ -779,13 +893,15 @@ export function isCardLikeField(field: {
     return true;
   }
   const norm = normalizeQuestion(
-    [field.label, field.name, field.id, field.placeholder].filter(Boolean).join(' '),
+    [field.label, field.name, field.id, field.placeholder]
+      .filter(Boolean)
+      .join(' ')
+      .replace(/([a-z])([A-Z])/g, '$1 $2'),
   );
   if (!norm) return false;
-  if (/\b(?:identite|identity|vitale|etudiant|student|sejour|bus|transport|fidelite|loyalty|bibliotheque|library)\b/.test(norm)) {
-    return false;
-  }
-  return CARD_FIELD_LABEL_RE.test(norm);
+  if (STRONG_CARD_FIELD_RE.test(norm)) return true;
+  if (NON_PAYMENT_CARD_WORDS_RE.test(norm)) return false;
+  return WEAK_CARD_FIELD_RE.test(norm);
 }
 
 export type FormFieldSummary = Pick<
@@ -937,10 +1053,21 @@ export function buildMemoryPlan(
   memory: MemoryStore,
   context: MemoryMatchContext,
 ): MemoryPlanResult {
-  if (!context.allowMemory || context.hasCardFieldInForm || !snapshot.fields.length) {
-    return { plan: null, matches: [], readyCount: 0, unknownCount: 0, unknownFieldIndices: [] };
+  if (
+    context.hasCardFieldInForm ||
+    snapshot.hasCardFieldInForm ||
+    snapshot.fields.some((f) => isCardLikeField(f))
+  ) {
+    return {
+      plan: null,
+      matches: [],
+      readyCount: 0,
+      unknownCount: 0,
+      unknownFieldIndices: [],
+      hasCardFieldInForm: true,
+    };
   }
-  if (snapshot.fields.some((f) => isCardLikeField(f))) {
+  if (!context.allowMemory || !snapshot.fields.length) {
     return { plan: null, matches: [], readyCount: 0, unknownCount: 0, unknownFieldIndices: [] };
   }
   const actions: AutofillAction[] = [];
@@ -950,16 +1077,7 @@ export function buildMemoryPlan(
   for (const field of snapshot.fields) {
     if (!isMemoryEligibleField(field)) continue;
     if ((field.value ?? '').trim().length > 0) continue;
-    if (
-      isSensitiveField({
-        tagName: field.kind === 'textarea' ? 'textarea' : 'input',
-        inputType: field.inputType,
-        autocomplete: field.autocomplete,
-        label: field.label,
-        section: field.section,
-        group: field.group,
-      })
-    ) {
+    if (isSensitiveForMemory(field)) {
       continue;
     }
 
@@ -1136,11 +1254,57 @@ function buildFlexibleWhitespaceRegex(value: string): RegExp | null {
   return new RegExp(pattern, 'gi');
 }
 
+function buildFlexibleEncodedRegex(value: string): RegExp | null {
+  const trimmed = value.trim();
+  if (!trimmed) return null;
+  let pattern = '';
+  let inSpace = false;
+  for (const ch of Array.from(trimmed)) {
+    if (/\s/.test(ch)) {
+      if (!inSpace) {
+        pattern += '(?:\\s|%20|\\+)+';
+        inSpace = true;
+      }
+      continue;
+    }
+    inSpace = false;
+    let enc = ch;
+    try {
+      enc = encodeURIComponent(ch);
+    } catch {
+      enc = ch;
+    }
+    if (enc !== ch) {
+      pattern += `(?:${escapeRegExp(ch)}|${escapeRegExp(enc)})`;
+    } else {
+      pattern += escapeRegExp(ch);
+    }
+  }
+  return pattern ? new RegExp(pattern, 'gi') : null;
+}
+
 function buildPhoneRegex(value: string): RegExp | null {
   const digits = value.replace(/\D/g, '');
   if (digits.length < 7) return null;
-  const pattern = digits.split('').map(escapeRegExp).join('[\\s.()-]*');
-  return new RegExp(pattern, 'g');
+  let core = digits;
+  let isFrench = false;
+  if (digits.startsWith('0033') && digits.length === 13) {
+    core = digits.slice(4);
+    isFrench = true;
+  } else if (digits.startsWith('33') && digits.length === 11) {
+    core = digits.slice(2);
+    isFrench = true;
+  } else if (digits.startsWith('0') && digits.length === 10) {
+    core = digits.slice(1);
+    isFrench = true;
+  }
+  const sep = '(?:[\\s.()-]|%20|%2[Dd]|\\+)*';
+  if (isFrench && core.length === 9) {
+    const tail = core.split('').map(escapeRegExp).join(sep);
+    return new RegExp(`(?:(?:\\+|%2[Bb]|00)33${sep}(?:\\(0\\)${sep})?|0${sep})${tail}`, 'gi');
+  }
+  const pattern = digits.split('').map(escapeRegExp).join(sep);
+  return new RegExp(`(?:\\+|%2[Bb])?${pattern}`, 'gi');
 }
 
 function redactTextValue(text: string, value: string, category: FilledValueCategory): string {
@@ -1152,6 +1316,8 @@ function redactTextValue(text: string, value: string, category: FilledValueCateg
   }
   const exactRe = buildFlexibleWhitespaceRegex(value);
   if (exactRe) out = out.replace(exactRe, '[redacted]');
+  const encodedRe = buildFlexibleEncodedRegex(value);
+  if (encodedRe) out = out.replace(encodedRe, '[redacted]');
   return out;
 }
 
@@ -1164,10 +1330,38 @@ const CONTEXT_SAFE_CATEGORIES = new Set<FilledValueCategory>([
 ]);
 
 /**
+ * Single shared redactor for ANY text coming from a web page (pageText, url, title,
+ * @tab title/url/text, snappedText). Removes saved emails, phones in every format,
+ * addresses, long answers (> 100 chars), and non-context filled values.
+ */
+export function redactTextForAi(
+  text: string,
+  memory: MemoryStore,
+  filled: TabFilledValues,
+): string {
+  if (!text) return text;
+  let out = text;
+  for (const entry of Object.values(memory.entries)) {
+    for (const ans of entry.answers) {
+      const cat = slotCategoryForKey(entry.questionKey, ans.value);
+      if (cat === 'email' || cat === 'phone' || cat === 'address' || cat === 'long') {
+        out = redactTextValue(out, ans.value, cat);
+      }
+    }
+  }
+  for (const rec of filled.memory) {
+    if (!CONTEXT_SAFE_CATEGORIES.has(rec.category)) {
+      out = redactTextValue(out, rec.value, rec.category);
+    }
+  }
+  return out;
+}
+
+/**
  * Strips memory-filled values from outgoing AI field values, and redacts ONLY
  * emails, phone numbers, addresses, long answers (> 100 chars), and non-context
- * filled values from page text — keeping cities, countries, first names, and job
- * titles (e.g. "lille") intact. Never alters user-typed chat text.
+ * filled values from page text, url, and title — keeping cities, countries, first
+ * names, and job titles (e.g. "lille") intact. Never alters user-typed chat text.
  */
 export function redactSnapshotForAi(
   snapshot: DomSnapshot,
@@ -1189,27 +1383,16 @@ export function redactSnapshotForAi(
     return nextVal === rawVal ? field : { ...field, value: nextVal };
   });
 
-  let pageText = snapshot.pageText;
-  if (pageText) {
-    // 1. Always remove emails, phone numbers, addresses, and long answers from memory.
-    for (const entry of Object.values(memory.entries)) {
-      for (const ans of entry.answers) {
-        const cat = slotCategoryForKey(entry.questionKey, ans.value);
-        if (cat === 'email' || cat === 'phone' || cat === 'address' || cat === 'long') {
-          pageText = redactTextValue(pageText, ans.value, cat);
-        }
-      }
-    }
-    // 2. Also remove filled values whose category is NOT a context word (city/country/name/role/company).
-    for (const rec of filled.memory) {
-      if (!CONTEXT_SAFE_CATEGORIES.has(rec.category)) {
-        pageText = redactTextValue(pageText, rec.value, rec.category);
-      }
-    }
-  }
+  const pageText = snapshot.pageText
+    ? redactTextForAi(snapshot.pageText, memory, filled)
+    : undefined;
+  const url = redactTextForAi(snapshot.url, memory, filled);
+  const title = redactTextForAi(snapshot.title, memory, filled);
 
   return {
     ...snapshot,
+    url,
+    title,
     fields,
     ...(pageText !== undefined ? { pageText } : {}),
   };
@@ -1224,7 +1407,8 @@ export function stripMemoryMatchedFields(
   const fields = snapshot.fields.filter((field) => {
     if (!isMemoryEligibleField(field)) return true;
     const probe = field.value ? { ...field, value: '' } : field;
-    return matchFieldFromMemory(probe, memory, context) === null;
+    const formCtx = computeFormMatchContext(field, snapshot.fields);
+    return matchFieldFromMemory(probe, memory, { ...context, ...formCtx }) === null;
   });
   return { ...snapshot, fields };
 }
@@ -1298,6 +1482,17 @@ export function coerceMemoryStore(raw: unknown): MemoryStore {
           ? (e.personScope as PersonScope)
           : 'self';
       if (!Array.isArray(e.answers)) continue;
+      const slotPart = key.includes(':') ? key.split(':').slice(1).join(':') : key;
+      const labelForCheck =
+        typeof e.displayLabel === 'string' && e.displayLabel.trim()
+          ? e.displayLabel.trim()
+          : slotPart;
+      if (
+        isSensitiveForMemory({ label: labelForCheck, section: personScope }) ||
+        isSensitiveForMemory({ label: slotPart, section: personScope })
+      ) {
+        continue;
+      }
       const answers: MemoryAnswer[] = [];
       for (const rawAns of e.answers) {
         if (!rawAns || typeof rawAns !== 'object') continue;
@@ -1578,17 +1773,29 @@ export function runOneTimeLegacyUpgrade(): Promise<void> {
       if (OLD_SITE_CACHE_KEY in stored) {
         await chrome.storage.local.remove(OLD_SITE_CACHE_KEY);
       }
+      const existingRawMemory = stored[MEMORY_KEY];
+      const existingMemory = coerceMemoryStore(existingRawMemory);
+      const rawHadEntries =
+        existingRawMemory !== undefined &&
+        JSON.stringify(existingRawMemory) !== JSON.stringify(existingMemory);
       const rawSettings = stored.settings as Record<string, unknown> | undefined;
-      if (!rawSettings || typeof rawSettings !== 'object') return;
+      if (!rawSettings || typeof rawSettings !== 'object') {
+        if (rawHadEntries) {
+          await chrome.storage.local.set({ [MEMORY_KEY]: existingMemory });
+        }
+        return;
+      }
       const legacyProfile = typeof rawSettings.autofillProfile === 'string'
         ? rawSettings.autofillProfile
         : '';
       const hasLegacySiteFlag = 'siteCacheEnabled' in rawSettings;
       if (!legacyProfile.trim() && !('autofillProfile' in rawSettings) && !hasLegacySiteFlag) {
+        if (rawHadEntries) {
+          await chrome.storage.local.set({ [MEMORY_KEY]: existingMemory });
+        }
         return;
       }
 
-      const existingMemory = coerceMemoryStore(stored[MEMORY_KEY]);
       const existingAiNotes = typeof rawSettings.aiNotes === 'string' ? rawSettings.aiNotes : '';
       let nextMemory = existingMemory;
       let nextAiNotes = existingAiNotes;
@@ -1828,16 +2035,7 @@ export function buildRememberCandidates(
     if (field.initialAutoFilledValue !== undefined && val === field.initialAutoFilledValue.trim()) {
       continue;
     }
-    if (
-      isSensitiveField({
-        tagName: field.kind === 'textarea' ? 'textarea' : 'input',
-        inputType: field.inputType,
-        autocomplete: field.autocomplete,
-        label: field.label,
-        section: field.section,
-        group: field.group,
-      })
-    ) {
+    if (isSensitiveForMemory(field)) {
       continue;
     }
     if (looksLikeSensitiveValue(val)) continue;
@@ -2092,6 +2290,43 @@ export async function savePendingRemember(tabId: number, state: PendingRememberS
 export async function clearPendingRemember(tabId: number): Promise<void> {
   try {
     await chrome.storage.session.remove(pendingRememberSessionKey(tabId));
+  } catch {
+    // ignore
+  }
+}
+
+export function shownRememberSessionKey(tabId: number): string {
+  return `shown-remember:${tabId}`;
+}
+
+export async function loadShownRemember(tabId: number): Promise<PendingRememberState | null> {
+  try {
+    const key = shownRememberSessionKey(tabId);
+    const stored = await chrome.storage.session.get(key);
+    return coercePendingRemember(stored[key]);
+  } catch {
+    return null;
+  }
+}
+
+export async function saveShownRemember(tabId: number, state: PendingRememberState): Promise<void> {
+  try {
+    const clean = coercePendingRemember(state);
+    const key = shownRememberSessionKey(tabId);
+    if (!clean) {
+      await chrome.storage.session.remove(key);
+      return;
+    }
+    if (!(await isConsented())) return;
+    await chrome.storage.session.set({ [key]: clean });
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearShownRemember(tabId: number): Promise<void> {
+  try {
+    await chrome.storage.session.remove(shownRememberSessionKey(tabId));
   } catch {
     // ignore
   }

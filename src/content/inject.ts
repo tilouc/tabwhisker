@@ -406,11 +406,10 @@ function setupSubframe(): void {
         void (async () => {
           overlay?.clear();
           const result = await executeAutofillActions(message.plan, {
-            useCdpFallback: message.useCdpFallback === true,
             hostEl: subframeHost,
           });
           const appliedIndices = result.outcomes
-            .filter((o) => o.status === 'applied' || o.status === 'applied-cdp')
+            .filter((o) => o.status === 'applied')
             .map((o) => o.index);
           const appliedSet = new Set(appliedIndices);
           const memoryRecs: FilledValueRecord[] = [];
@@ -1394,11 +1393,10 @@ function setupTopFrame(): void {
           remoteSuggestionsActive = false;
           autofillOverlay.clear();
           const result = await executeAutofillActions(message.plan, {
-            useCdpFallback: message.useCdpFallback === true,
             hostEl: host,
           });
           const appliedIndices = result.outcomes
-            .filter((o) => o.status === 'applied' || o.status === 'applied-cdp')
+            .filter((o) => o.status === 'applied')
             .map((o) => o.index);
           const appliedSet = new Set(appliedIndices);
           const memoryRecs: FilledValueRecord[] = [];

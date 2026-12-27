@@ -89,13 +89,11 @@ export function useAutofill(settings: Settings): AutofillController {
       overlayOpacity: DEFAULT_OVERLAY_OPACITY,
       tabToAccept: true,
       accent: settings.accent,
-      useCdpFallback: settings.trustedInputCdp,
       acceptShortcut: settings.shortcuts.acceptSuggestion,
       dismissShortcut: settings.shortcuts.dismissSuggestion,
     }),
     [
       settings.accent,
-      settings.trustedInputCdp,
       settings.shortcuts.acceptSuggestion,
       settings.shortcuts.dismissSuggestion,
     ],
@@ -154,7 +152,6 @@ export function useAutofill(settings: Settings): AutofillController {
         const result = (await chrome.runtime.sendMessage({
           type: 'apply-autofill',
           plan: target,
-          useCdpFallback: settings.trustedInputCdp,
           ...(sourceRef.current ? { source: sourceRef.current } : {}),
         } satisfies RuntimeMessage)) as AutofillResult | undefined;
 
@@ -184,7 +181,7 @@ export function useAutofill(settings: Settings): AutofillController {
         setBusy(false);
       }
     },
-    [settings.trustedInputCdp],
+    [],
   );
 
   const previewPlan = useCallback(

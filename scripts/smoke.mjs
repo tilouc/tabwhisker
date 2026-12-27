@@ -397,6 +397,29 @@ const server = createServer((request, response) => {
     response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>form</title></head><body style="font-family:system-ui;padding:32px"><h1>form</h1><form><label>note<input id="sp-note" type="text" /></label></form></body></html>`);
     return;
   }
+  if (url.pathname === '/blocker-card-form') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>order form</title></head><body style="font-family:system-ui;padding:32px"><h1>order details</h1><form><label>first name<input id="bc-first" type="text" /></label><label>last name<input id="bc-last" type="text" /></label><label>email<input id="bc-email" type="email" /></label><label>phone<input id="bc-phone" type="tel" /></label><label>card number<input id="bc-card" type="text" autocomplete="cc-number" /></label></form></body></html>`);
+    return;
+  }
+  if (url.pathname === '/blocker-sensitive-bubble') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>dossier d'inscription</title></head><body style="font-family:system-ui;padding:32px"><h1>dossier d'inscription</h1><form><label>first name<input id="bs-first" type="text" /></label><label>rib<input id="bs-rib" type="text" /></label><label>n° de sécu<input id="bs-secu" type="text" /></label><label>numéro fiscal<input id="bs-fiscal" type="text" /></label></form></body></html>`);
+    return;
+  }
+  if (url.pathname === '/v13-spa-remember') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>candidature</title></head><body style="font-family:system-ui;padding:32px"><main id="spa-root"><h1>candidature</h1><form id="spa-form"><label>prénom<input id="spa-first" type="text" /></label><label>email<input id="spa-email" type="email" /></label><label>langue préférée pour coder<input id="spa-lang" type="text" /></label><button id="spa-submit" type="submit">envoyer</button></form></main><script>
+      document.getElementById('spa-form').addEventListener('submit', (e) => {
+        e.preventDefault();
+        setTimeout(() => {
+          document.getElementById('spa-root').innerHTML = '<h1>merci</h1>';
+          history.pushState({}, '', '/merci');
+        }, 300);
+      });
+    </script></body></html>`);
+    return;
+  }
   if (url.pathname === '/ghost-align') {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     response.end(`<!doctype html>
@@ -1230,7 +1253,7 @@ try {
     return window.__harnessSend({
       type: 'set-suggestions',
       plan: p,
-      style: { overlayOpacity: 0.85, tabToAccept: true, accent: '#d42675', useCdpFallback: false },
+      style: { overlayOpacity: 0.85, tabToAccept: true, accent: '#d42675' },
       focusFirst: true,
     });
   }, plan);
@@ -1244,7 +1267,7 @@ try {
   await page.evaluate(() => {
     return window.__harnessSend({
       type: 'update-suggestion-style',
-      style: { overlayOpacity: 0, tabToAccept: true, accent: '#d42675', useCdpFallback: false },
+      style: { overlayOpacity: 0, tabToAccept: true, accent: '#d42675' },
     });
   });
   await pause(250);
@@ -2952,6 +2975,181 @@ try {
     );
   }
   await gaPage.close();
+
+  // Release blockers: (1) bank card form blocks `fill` completely, (2) sensitive fields stay out of remember bubble
+  say('\nrelease blockers: card form blocks fill & sensitive fields excluded from remember bubble');
+
+  const cardPage = await browser.newPage();
+  await cardPage.evaluateOnNewDocument(shim);
+  await cardPage.goto(`${origin}/blocker-card-form`, { waitUntil: 'load' });
+  await cardPage.evaluate((mem) => {
+    localStorage.clear();
+    localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+    localStorage.setItem('local:memory', JSON.stringify(mem));
+    localStorage.setItem('local:geometry', JSON.stringify({ x: 760, y: 24, width: 460, height: 620, opacity: 1 }));
+  }, seedMemory);
+  await cardPage.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await cardPage.evaluate(() => window.__harnessDeliverLocal({ type: 'show-window' }));
+  await pause(800);
+  const cardFrame = cardPage.frames().find((f) => f.url().startsWith(panelUrl));
+  await cardFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
+  await pause(450);
+  const cardStatus = await cardFrame.evaluate(() => ({
+    status: document.querySelector('[data-autofill-status]')?.textContent?.trim() ?? '',
+    hasApply: Boolean(document.querySelector('[data-action="apply-autofill"]')),
+  }));
+  const cardValues = await cardPage.evaluate(() => ({
+    first: document.getElementById('bc-first').value,
+    last: document.getElementById('bc-last').value,
+    email: document.getElementById('bc-email').value,
+    phone: document.getElementById('bc-phone').value,
+    card: document.getElementById('bc-card').value,
+  }));
+  check(
+    'bank card form blocks fill completely and shows exact cardBlocked message',
+    cardStatus.status === "there is a bank card on this page, so i don't fill it." &&
+      !cardStatus.hasApply &&
+      Object.values(cardValues).every((v) => v === ''),
+    JSON.stringify({ cardStatus, cardValues }),
+  );
+  await cardPage.close();
+
+  const sensPage = await browser.newPage();
+  await sensPage.evaluateOnNewDocument(() => {
+    window.__sensShadows = [];
+    const origAttach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      const sr = origAttach.call(this, init);
+      if (this.id === 'tabwhisker-host') window.__sensShadows.push(sr);
+      return sr;
+    };
+  });
+  await sensPage.evaluateOnNewDocument(shim);
+  await sensPage.goto(`${origin}/blocker-sensitive-bubble`, { waitUntil: 'load' });
+  await sensPage.evaluate(() => {
+    localStorage.clear();
+    localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+    localStorage.setItem('local:memory', JSON.stringify({ entries: {}, sitePreferences: {}, ignoredSites: [] }));
+  });
+  await sensPage.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await sensPage.click('#bs-first');
+  await sensPage.keyboard.type('Lea');
+  await sensPage.click('#bs-rib');
+  await sensPage.keyboard.type('30006 00001 12345678901 66');
+  await sensPage.click('#bs-secu');
+  await sensPage.keyboard.type('199055912345642');
+  await sensPage.click('#bs-fiscal');
+  await sensPage.keyboard.type('1234567890123');
+  await sensPage.click('h1');
+  await pause(450);
+  const sensToggle = await sensPage.evaluate(() => {
+    const sr = window.__sensShadows[window.__sensShadows.length - 1];
+    const toggle = sr?.querySelector('[data-remember-toggle]');
+    return toggle?.textContent?.trim() ?? '';
+  });
+  // Use real trusted click on remember toggle
+  const toggleRect = await sensPage.evaluate(() => {
+    const sr = window.__sensShadows[window.__sensShadows.length - 1];
+    const toggle = sr?.querySelector('[data-remember-toggle]');
+    if (!toggle) return null;
+    const r = toggle.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  if (toggleRect) await sensPage.mouse.click(toggleRect.x, toggleRect.y);
+  await pause(150);
+  const sensCardText = await sensPage.evaluate(() => {
+    const sr = window.__sensShadows[window.__sensShadows.length - 1];
+    const card = sr?.querySelector('[data-remember-card]');
+    return card?.textContent?.toLowerCase() ?? '';
+  });
+  check(
+    'remember bubble on form with first name, rib, n° de sécu, numéro fiscal proposes ONLY first name',
+    sensToggle === 'remember 1 answer?' &&
+      sensCardText.includes('first name') &&
+      !sensCardText.includes('rib') &&
+      !sensCardText.includes('sécu') &&
+      !sensCardText.includes('secu') &&
+      !sensCardText.includes('fiscal'),
+    JSON.stringify({ sensToggle, sensCardText }),
+  );
+  await sensPage.close();
+
+  // v13 fix 1: SPA submit + preventDefault + 300ms pushState + cleared pending-remember
+  const spaPage = await browser.newPage();
+  await spaPage.evaluateOnNewDocument(() => {
+    window.__spaShadows = [];
+    const origAttach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      const sr = origAttach.call(this, init);
+      if (this.id === 'tabwhisker-host') window.__spaShadows.push(sr);
+      return sr;
+    };
+  });
+  await spaPage.evaluateOnNewDocument(shim);
+  await spaPage.goto(`${origin}/v13-spa-remember`, { waitUntil: 'load' });
+  await spaPage.evaluate(() => {
+    localStorage.clear();
+    localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+    localStorage.setItem('local:memory', JSON.stringify({ entries: {}, sitePreferences: {}, ignoredSites: [] }));
+  });
+  await spaPage.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await spaPage.click('#spa-lang');
+  await spaPage.keyboard.type('typescript');
+  await spaPage.click('#spa-submit');
+  await pause(550);
+  // Simulate the real service worker sequence on SPA pushState:
+  // 1. tabs.onUpdated(complete) saves shown-remember:1 and pushes show-remember-bubble
+  // 2. a subsequent tabs.onUpdated(loading/complete) clears pending-remember:1 while the bubble stays on screen
+  await spaPage.evaluate(async () => {
+    const raw = localStorage.getItem('session:pending-remember:1');
+    if (raw) {
+      const state = JSON.parse(raw);
+      state.shownAfterSubmit = true;
+      localStorage.setItem('session:shown-remember:1', JSON.stringify(state));
+      await window.__harnessDeliverLocal({ type: 'show-remember-bubble', state });
+    }
+    localStorage.removeItem('session:pending-remember:1');
+  });
+  await pause(150);
+  const spaToggleRect = await spaPage.evaluate(() => {
+    const sr = window.__spaShadows[window.__spaShadows.length - 1];
+    const toggle = sr?.querySelector('[data-remember-toggle]');
+    if (!toggle) return null;
+    const r = toggle.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  if (spaToggleRect) await spaPage.mouse.click(spaToggleRect.x, spaToggleRect.y);
+  await pause(150);
+  const spaSaveRect = await spaPage.evaluate(() => {
+    const sr = window.__spaShadows[window.__spaShadows.length - 1];
+    const btn = sr?.querySelector('[data-remember-save]');
+    if (!btn) return null;
+    const r = btn.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  if (spaSaveRect) await spaPage.mouse.click(spaSaveRect.x, spaSaveRect.y);
+  await pause(350);
+  const spaAfter = await spaPage.evaluate(() => ({
+    path: location.pathname,
+    heading: document.querySelector('h1')?.textContent?.trim() ?? '',
+    memory: JSON.parse(localStorage.getItem('local:memory') || '{}'),
+    shownLeft: localStorage.getItem('session:shown-remember:1'),
+  }));
+  const savedLangValues = Object.values(spaAfter.memory?.entries ?? {}).flatMap((e) =>
+    (e?.answers ?? []).map((a) => a.value),
+  );
+  check(
+    'v13 fix 1: SPA submit + pushState + cleared pending-remember still saves accepted answer to memory',
+    spaAfter.path === '/merci' &&
+      spaAfter.heading === 'merci' &&
+      savedLangValues.includes('typescript') &&
+      spaAfter.shownLeft === null,
+    JSON.stringify({ path: spaAfter.path, heading: spaAfter.heading, savedLangValues, shownLeft: spaAfter.shownLeft }),
+  );
+  await spaPage.close();
 
   // ----------------------------------------------------------------- errors
   say('');

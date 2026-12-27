@@ -41,8 +41,6 @@ export interface Settings {
   autofillMode: AutofillMode;
   /** separate free-text notes sent ONLY when the user calls the AI; never populates memory rows automatically. */
   aiNotes: string;
-  /** opt-in chrome.debugger CDP fallback for inputs that reject synthetic DOM events (local CDP build). */
-  trustedInputCdp: boolean;
   /** user-editable keyboard shortcuts for direct page actions and overlay controls. */
   shortcuts: ShortcutMap;
   /** extra user-blocked domains where tabwhisker never reads, captures, or autofills. */
@@ -82,7 +80,6 @@ export const DEFAULT_SETTINGS: Settings = {
   accent: DEFAULT_ACCENT,
   autofillMode: 'suggest',
   aiNotes: '',
-  trustedInputCdp: false,
   shortcuts: { ...DEFAULT_SHORTCUTS },
   blockedDomains: [],
 };
@@ -123,7 +120,6 @@ export function coerceSettings(raw: unknown): Settings {
   const rawFastModels = (input.fastModels ?? {}) as Partial<Record<ProviderId, string>>;
   const text = (value: unknown, fallback: string) =>
     typeof value === 'string' && value.trim() ? value.trim() : fallback;
-  const bool = (value: unknown, fallback: boolean) => (typeof value === 'boolean' ? value : fallback);
 
   const fastModels: Partial<Record<ProviderId, string>> = {};
   for (const id of PROVIDERS) {
@@ -161,7 +157,6 @@ export function coerceSettings(raw: unknown): Settings {
       ? input.autofillMode
       : DEFAULT_SETTINGS.autofillMode,
     aiNotes,
-    trustedInputCdp: bool(input.trustedInputCdp, DEFAULT_SETTINGS.trustedInputCdp),
     shortcuts: coerceShortcuts(input.shortcuts),
     blockedDomains: sanitizeBlockedDomains(input.blockedDomains),
   };

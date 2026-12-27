@@ -15,8 +15,9 @@ in your browser's local storage (`chrome.storage.local`):
 - your consent choice (the version number and the date you clicked yes)
 - the form answers you chose to keep, plus the domain where you saved them and which answer you picked per site
 - sites where you clicked `don't ask here again`
-- your settings (interface language, reply language, theme, color, shortcuts, blocked domains, window position and size, and optional notes for the ai)
+- your settings (interface language, reply language, theme, color, shortcuts, blocked domains, window position and size, the ai provider and model you chose, any custom server url, autofill mode, effort setting, optional notes for the ai, and a local migration flag)
 - any optional api key you typed in settings
+- a local build number kept in the panel's browser storage (`localStorage`) so the window knows when the extension updated
 
 these stay in your browser until you delete them, click `erase everything`, or remove the extension.
 
@@ -25,8 +26,9 @@ in your browser's temporary session storage (`chrome.storage.session`):
 - screenshots or files you attached to that tab's chat
 - answers waiting for you to say yes in the remember bubble
 - values that were just filled on that tab, so they can be hidden from ai text requests
+- which tabs have the window open, panel authorization codes, queued shortcuts/quotes, and the last fill status/context
 
-this temporary data clears when you close the tab, close chrome, clear the chat, withdraw consent, or click `erase everything`.
+clearing the chat clears the open chat messages and last fill context, but does not clear the answers waiting in the remember bubble or the filled values (so redaction keeps working). closing the tab, closing chrome, withdrawing consent, or clicking `erase everything` clears all session data.
 
 ## how to see and erase it
 
@@ -46,24 +48,27 @@ nothing is sent to an ai unless you send a message in chat or click `fill the re
 if you pick chrome's built-in gemini nano, it runs on your own computer.
 
 if you pick anthropic, openai, google, or a custom server url, your browser sends the request directly to that provider using your api key. that request includes:
-- the question you typed
-- your optional `notes for the ai`
+- the question you typed and the earlier messages of the current chat
+- your optional `notes for the ai` (when form fields are included)
 - the page you are on: its address, its title, its visible text, and the unmatched form fields
+- the text of any area you selected yourself (with saved emails, phone numbers, addresses, and long answers removed)
 
 images (tab captures, selected areas, or uploaded images), uploaded text files, and other open tabs (`@tab`) are sent only when you take or add them yourself. tabwhisker never takes an automatic screenshot.
 
-your saved list of answers is never sent. fields that already match your saved answers are removed before calling the ai. saved emails, phone numbers, street addresses, and long answers are stripped from the page text before sending. a short word like a city, a country, a name, a company, or a job title can still be in the text of the page itself.
+your saved list of answers is never sent. fields that already match your saved answers are removed before calling the ai. saved emails, phone numbers (including international formats), street addresses, and long answers are stripped from page text, addresses, titles, selected-area text, and attached `@tab` tabs before sending. a short word like a city, a country, a name, a company, or a job title can still be in the text of the page itself. what you type yourself in chat is sent as you typed it.
 
-## what is never read
+## what we try never to read
 
-tabwhisker never reads, saves, or fills:
+tabwhisker does its best to recognise and never read, save, or fill:
 - password fields
-- payment card fields, and any form that contains a payment card field
-- one-time codes and values that look like card numbers or api tokens
+- payment card fields, and any form or tab that contains a payment card field
+- one-time codes, bank/tax/identity numbers (such as iban, french rib, french social security number, us ssn), and values that look like card numbers or api tokens
 - hidden, transparent, or covered fields
 - chrome internal pages and the chrome web store
 - blocked sites: banking, crypto, checkout and payments, login and single sign-on, password managers, government and health portals, cloud admin consoles, captchas, adult sites, and weapon sites
 - any extra domain you add to `blocked sites` in settings
+
+no filter can catch every unusual label or page layout, so always check what you see in the remember bubble and before sending a form or an ai request.
 
 ## no server, no tracking, no ads
 

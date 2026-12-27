@@ -10,6 +10,7 @@ import {
   emptyMemoryStore,
   emptyTabFilledValues,
   redactSnapshotForAi,
+  redactTextForAi,
   stripMemoryMatchedFields,
   topLevelDomain,
   type MemoryStore,
@@ -182,18 +183,27 @@ export async function prepareChatFollowUp(input: {
         : activeTabs.length
           ? 'Use the attached reference tab context.'
           : 'Inspect this screenshot and respond.'));
-  const promptWithSnap = snappedContext
-    ? `${promptBase}\n\nSelected element text:\n${snappedContext}`
+  const memory = input.memory ?? emptyMemoryStore();
+  const filledValues = input.filledValues ?? emptyTabFilledValues();
+  const redactedSnappedContext = snappedContext
+    ? redactTextForAi(snappedContext, memory, filledValues)
+    : '';
+  const redactedTabs = activeTabs.map((tab) => ({
+    ...tab,
+    title: redactTextForAi(tab.title, memory, filledValues),
+    url: redactTextForAi(tab.url, memory, filledValues),
+    text: redactTextForAi(tab.text, memory, filledValues),
+  }));
+  const promptWithSnap = redactedSnappedContext
+    ? `${promptBase}\n\nSelected element text:\n${redactedSnappedContext}`
     : promptBase;
   const filesBlock = activeFiles
     .map((file) => `Attached file (${file.name}):\n${file.content}`)
     .join('\n\n');
   const promptWithFiles = filesBlock ? `${promptWithSnap}\n\n${filesBlock}` : promptWithSnap;
-  const promptWithTabs = withAttachedTabs(promptWithFiles, activeTabs);
+  const promptWithTabs = withAttachedTabs(promptWithFiles, redactedTabs);
 
   const notesForAi = includeAutofill ? aiNotesText(settings) : '';
-  const memory = input.memory ?? emptyMemoryStore();
-  const filledValues = input.filledValues ?? emptyTabFilledValues();
   const domain = topLevelDomain(activeSnapshot?.url);
   const redactedSnapshot = activeSnapshot
     ? redactSnapshotForAi(

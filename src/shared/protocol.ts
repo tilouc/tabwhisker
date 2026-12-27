@@ -96,16 +96,8 @@ export interface SuggestionStyle {
   overlayOpacity: number;
   tabToAccept: boolean;
   accent: string;
-  useCdpFallback?: boolean;
   acceptShortcut?: string;
   dismissShortcut?: string;
-}
-
-export interface CdpInputRequest {
-  op: 'fill' | 'click';
-  x: number;
-  y: number;
-  value?: string;
 }
 
 export type TriggeredShortcutAction =
@@ -138,22 +130,6 @@ export function isValidMountNonce(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{32}$/.test(value);
 }
 
-export function isValidCdpInputRequest(value: unknown): value is CdpInputRequest {
-  if (typeof value !== 'object' || value === null) return false;
-  const req = value as Partial<CdpInputRequest>;
-  if (req.op !== 'fill' && req.op !== 'click') return false;
-  if (typeof req.x !== 'number' || !Number.isFinite(req.x) || req.x < 0 || req.x > 20_000) {
-    return false;
-  }
-  if (typeof req.y !== 'number' || !Number.isFinite(req.y) || req.y < 0 || req.y > 20_000) {
-    return false;
-  }
-  if (req.value !== undefined && (typeof req.value !== 'string' || req.value.length > 2000)) {
-    return false;
-  }
-  return true;
-}
-
 export function isValidCircleRect(value: unknown): value is CircleRect {
   if (typeof value !== 'object' || value === null) return false;
   const r = value as Partial<CircleRect>;
@@ -183,7 +159,6 @@ export type RuntimeMessage =
   | { type: 'content-ready' }
   | { type: 'register-panel-mount'; nonce: string }
   | { type: 'window-state'; open: boolean }
-  | { type: 'cdp-trusted-input'; request: CdpInputRequest }
   | {
       type: 'autofill-applied';
       result: AutofillResult;
@@ -232,7 +207,7 @@ export type RuntimeMessage =
   | { type: 'replace-active-field'; value: string }
   | { type: 'list-tabs' }
   | { type: 'read-tab-context'; tabId?: number }
-  | { type: 'apply-autofill'; plan: AutofillPlan; useCdpFallback?: boolean; source?: 'memory' | 'ai' }
+  | { type: 'apply-autofill'; plan: AutofillPlan; source?: 'memory' | 'ai' }
   | { type: 'undo-autofill'; applyId?: string }
   | { type: 'withdraw-consent' }
   | { type: 'erase-everything' }

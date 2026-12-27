@@ -36,7 +36,9 @@ import {
   extractSafetyMeta,
   findRemountedStepButton,
   getVisualRect,
+  hasCardFieldInScope,
   isElementVisiblyFillableDom,
+  readFieldSectionHeading,
   resolveSnapshotElement,
   type ResolvedElement,
 } from './snapshot';
@@ -172,7 +174,6 @@ const DEFAULT_STYLE: SuggestionStyle = {
   overlayOpacity: 0.85,
   tabToAccept: true,
   accent: DEFAULT_ACCENT,
-  useCdpFallback: false,
   acceptShortcut: DEFAULT_SHORTCUTS.acceptSuggestion,
   dismissShortcut: DEFAULT_SHORTCUTS.dismissSuggestion,
 };
@@ -1113,7 +1114,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
       );
       const result: AutofillResult = await executeAutofillActions(
         { snapshotId: currentPlan.snapshotId, actions: batch },
-        { useCdpFallback: style.useCdpFallback === true, hostEl: shadow.host },
+        { hostEl: shadow.host },
       );
 
       const remainingPlan: AutofillPlan | null = remainingActions.length
@@ -1123,7 +1124,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
       result.remainingCount = remainingActions.length;
 
       const appliedIndices = result.outcomes
-        .filter((o) => o.status === 'applied' || o.status === 'applied-cdp')
+        .filter((o) => o.status === 'applied')
         .map((o) => o.index);
       const appliedSet = new Set(appliedIndices);
       const appliedFills = batch
@@ -1289,8 +1290,10 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
         hideCat(true);
         return;
       }
+      const liveSection = readFieldSectionHeading(el, cat.hostEl?.id || 'tabwhisker-host');
       if (
-        isSensitiveField(extractSafetyMeta(el)) ||
+        isSensitiveField(extractSafetyMeta(el, undefined, liveSection)) ||
+        hasCardFieldInScope(el, cat.hostEl, cat.hostEl?.id || 'tabwhisker-host') ||
         !isElementVisiblyFillableDom(el, cat.hostEl)
       ) {
         hideCat(true);
@@ -1551,7 +1554,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     style = { ...nextStyle };
     applyLayerStyle();
     if (labelChanged && activePlan) {
-      setSuggestions(activePlan, style);
+      setSuggestions(activePlan, style, { source: activeSource });
     }
   };
 

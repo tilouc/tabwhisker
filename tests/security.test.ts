@@ -7,7 +7,6 @@ import {
   FRAME_CHANNEL,
   isFrameMessage,
   isHostMessage,
-  isValidCdpInputRequest,
   isValidCircleRect,
   isValidMountNonce,
   isValidShortcutAction,
@@ -120,18 +119,13 @@ describe('security: protocol message & settings coercion validation', () => {
     ).toBe(false);
   });
 
-  it('validates mount nonces, shortcut actions, circle rects, and CDP requests', () => {
+  it('validates mount nonces, shortcut actions, and circle rects', () => {
     expect(isValidMountNonce('0123456789abcdef0123456789abcdef')).toBe(true);
     expect(isValidMountNonce('short')).toBe(false);
     expect(isValidMountNonce('ZZZZ56789abcdef0123456789abcdef0')).toBe(false);
 
     expect(isValidShortcutAction('autofillPage')).toBe(true);
     expect(isValidShortcutAction('__proto__')).toBe(false);
-
-    expect(isValidCdpInputRequest({ op: 'click', x: 120, y: 80 })).toBe(true);
-    expect(isValidCdpInputRequest({ op: 'fill', x: -5, y: 80, value: 'hi' })).toBe(false);
-    expect(isValidCdpInputRequest({ op: 'fill', x: 5, y: 80, value: 'x'.repeat(2500) })).toBe(false);
-    expect(isValidCdpInputRequest({ op: 'eval' as never, x: 5, y: 80 })).toBe(false);
 
     expect(
       isValidCircleRect({ x: 10, y: 10, width: 50, height: 50, viewportWidth: 1280, viewportHeight: 800 }),

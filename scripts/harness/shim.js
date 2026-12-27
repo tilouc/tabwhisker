@@ -8,8 +8,7 @@
 // BroadcastChannel.
 //
 // what this does not cover: the service worker's own calls into chrome
-// (commands, context menus, captureVisibleTab, scripting.executeScript,
-// chrome.debugger). the worker's logic is unit tested, and the rest needs a
+// (commands, context menus, captureVisibleTab, scripting.executeScript). the worker's logic is unit tested, and the rest needs a
 // hand check.
 
 (() => {
@@ -274,8 +273,6 @@
       case 'circle-cancelled':
         channel.postMessage({ kind: 'broadcast', message });
         return { ok: true };
-      case 'cdp-trusted-input':
-        return { ok: false, error: 'cdp unavailable in harness' };
       case 'get-top-domain': {
         try {
           const parsed = new URL(location.href);
@@ -354,6 +351,7 @@
         if (merged.items.length > 0) {
           await area('session:').set({ 'pending-remember:1': merged });
           if (!merged.submitted) {
+            await area('session:').set({ 'shown-remember:1': merged });
             await deliverLocal({ type: 'show-remember-bubble', state: merged });
           }
         }
@@ -370,6 +368,14 @@
         return { ok: true };
       }
       case 'remember-save': {
+        const shownStored = await area('session:').get('shown-remember:1');
+        const shown = shownStored['shown-remember:1'] ?? null;
+        if (!shown || !Array.isArray(shown.items) || shown.items.length === 0) {
+          return { ok: false };
+        }
+        const allowedByKey = new Map(
+          shown.items.map((item) => [`${item.questionKey}\0${String(item.value).trim()}`, item]),
+        );
         const stored = await area('local:').get('memory');
         const mem = stored.memory ?? { entries: {}, sitePreferences: {}, ignoredSites: [] };
         let topDomain = '';
@@ -378,12 +384,15 @@
         } catch {
           topDomain = '';
         }
+        let savedCount = 0;
         for (const item of message.items ?? []) {
           const key = item.questionKey;
-          if (!key) continue;
+          const val = typeof item.value === 'string' ? item.value.trim() : '';
+          const shownItem = allowedByKey.get(`${key}\0${val}`);
+          if (!shownItem) continue;
           const answer = {
             id: 'a_' + Math.random().toString(36).slice(2, 10),
-            value: String(item.value).trim(),
+            value: val,
             updatedAt: Date.now(),
             ...(topDomain ? { sourceDomain: topDomain } : {}),
           };
@@ -391,8 +400,8 @@
           if (!existing) {
             mem.entries[key] = {
               questionKey: key,
-              displayLabel: item.displayLabel || key,
-              personScope: item.personScope || 'self',
+              displayLabel: shownItem.displayLabel || key,
+              personScope: shownItem.personScope || 'self',
               answers: [answer],
             };
           } else if (item.mode === 'replace') {
@@ -400,14 +409,20 @@
           } else {
             existing.answers = [answer, ...existing.answers.filter((a) => a.value !== answer.value)].slice(0, 5);
           }
+          savedCount++;
+        }
+        if (savedCount === 0) {
+          return { ok: false };
         }
         await area('local:').set({ memory: mem });
         await area('session:').remove('pending-remember:1');
+        await area('session:').remove('shown-remember:1');
         await deliverLocal({ type: 'hide-remember-bubble' });
         return { ok: true };
       }
       case 'remember-ignore': {
         await area('session:').remove('pending-remember:1');
+        await area('session:').remove('shown-remember:1');
         await deliverLocal({ type: 'hide-remember-bubble' });
         return { ok: true };
       }
@@ -425,6 +440,7 @@
           await area('local:').set({ memory: mem });
         }
         await area('session:').remove('pending-remember:1');
+        await area('session:').remove('shown-remember:1');
         await deliverLocal({ type: 'hide-remember-bubble' });
         return { ok: true };
       }
