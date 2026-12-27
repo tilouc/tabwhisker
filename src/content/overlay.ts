@@ -30,7 +30,7 @@ import {
   matchesShortcut,
 } from '~/shared/shortcuts';
 import { executeAutofillActions } from './autofill-exec';
-import { createCatSvg } from './cat-svg';
+import { createCatBodySvg, createCatPawsSvg } from './cat-svg';
 import {
   collectAncestorBgColors,
   extractSafetyMeta,
@@ -291,26 +291,59 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
       align-items: flex-end;
       gap: 4px;
     }
-    .tw-cat-mask {
+    .tw-cat-stack {
+      position: relative;
+      width: 78px;
+      height: 42px;
+      pointer-events: none;
+      flex-shrink: 0;
+    }
+    /* Body mask stops strictly at rect.top (height: 34px from rect.top - 34) so nothing of the head is ever drawn inside the field. */
+    .tw-cat-body-mask {
+      position: absolute;
+      left: 0;
+      top: 0;
+      width: 78px;
+      height: 34px;
+      overflow: hidden;
+      pointer-events: none;
+    }
+    /* Paws mask extends 8px lower (height: 42px) so both paws grip the top border. */
+    .tw-cat-paws-mask {
+      position: absolute;
+      left: 0;
+      top: 0;
       width: 78px;
       height: 42px;
       overflow: hidden;
       pointer-events: none;
-      flex-shrink: 0;
     }
-    .tw-cat-mover {
+    .tw-cat-body-mover {
       padding-top: 8px;
-      transform: translateY(38px);
+      transform: translateY(26px);
       transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
       pointer-events: none;
     }
-    .tw-cat-instance[data-state='open'] .tw-cat-mover {
+    .tw-cat-paws-mover {
+      padding-top: 8px;
+      transform: translateY(26px);
+      transition: transform 120ms cubic-bezier(0.22, 1, 0.36, 1) 60ms;
+      pointer-events: none;
+    }
+    .tw-cat-instance[data-state='open'] .tw-cat-body-mover,
+    .tw-cat-instance[data-state='open'] .tw-cat-paws-mover {
       transform: translateY(0);
     }
-    .tw-cat-instance[data-state='tapping'] .tw-cat-mover {
+    /* Going down: paws let go first (160ms..270ms), then body slides down (190ms..300ms). */
+    .tw-cat-instance[data-state='tapping'] .tw-cat-paws-mover {
       transform: translateY(0);
       transition: none;
-      animation: tw-cat-exit 140ms ease-in 160ms forwards;
+      animation: tw-cat-exit 110ms ease-in 160ms forwards;
+    }
+    .tw-cat-instance[data-state='tapping'] .tw-cat-body-mover {
+      transform: translateY(0);
+      transition: none;
+      animation: tw-cat-exit 110ms ease-in 190ms forwards;
     }
     .tw-cat-instance[data-state='tapping'] .tw-cat-paw-right {
       animation: tw-paw-tap 160ms ease-in-out forwards;
@@ -328,7 +361,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     }
     @keyframes tw-cat-exit {
       0% { transform: translateY(0); }
-      100% { transform: translateY(38px); }
+      100% { transform: translateY(26px); }
     }
     .tw-cat-svg {
       display: block;
@@ -386,9 +419,12 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
       text-overflow: ellipsis;
     }
     @media (prefers-reduced-motion: reduce) {
-      .tw-cat-mover,
-      .tw-cat-instance[data-state='open'] .tw-cat-mover,
-      .tw-cat-instance[data-state='tapping'] .tw-cat-mover,
+      .tw-cat-body-mover,
+      .tw-cat-paws-mover,
+      .tw-cat-instance[data-state='open'] .tw-cat-body-mover,
+      .tw-cat-instance[data-state='open'] .tw-cat-paws-mover,
+      .tw-cat-instance[data-state='tapping'] .tw-cat-body-mover,
+      .tw-cat-instance[data-state='tapping'] .tw-cat-paws-mover,
       .tw-cat-instance[data-state='tapping'] .tw-cat-paw-right,
       .tw-cat-chip {
         transition: none !important;
@@ -642,13 +678,25 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
       instance.className = 'tw-cat-instance';
       instance.dataset.catPeek = 'true';
 
-      const mask = document.createElement('div');
-      mask.className = 'tw-cat-mask';
-      const mover = document.createElement('div');
-      mover.className = 'tw-cat-mover';
-      mover.append(createCatSvg({ accent: currentAccent }));
-      mask.append(mover);
-      instance.append(mask);
+      const stack = document.createElement('div');
+      stack.className = 'tw-cat-stack';
+
+      const bodyMask = document.createElement('div');
+      bodyMask.className = 'tw-cat-body-mask';
+      const bodyMover = document.createElement('div');
+      bodyMover.className = 'tw-cat-body-mover';
+      bodyMover.append(createCatBodySvg({ accent: currentAccent }));
+      bodyMask.append(bodyMover);
+
+      const pawsMask = document.createElement('div');
+      pawsMask.className = 'tw-cat-paws-mask';
+      const pawsMover = document.createElement('div');
+      pawsMover.className = 'tw-cat-paws-mover';
+      pawsMover.append(createCatPawsSvg());
+      pawsMask.append(pawsMover);
+
+      stack.append(bodyMask, pawsMask);
+      instance.append(stack);
 
       if (hasChip) {
         const chip = document.createElement('button');
@@ -682,9 +730,9 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
 
       cat.instance = instance;
       layerNode.append(instance);
-      // Force layout before marking open so the 180ms slide-up from behind the edge plays cleanly.
+      // Force layout before marking open so the body rises first, then paws land ~60ms later.
       const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches === true;
-      if (!reduce) void mover.offsetWidth;
+      if (!reduce) void bodyMover.offsetWidth;
       instance.dataset.state = 'open';
     }
 

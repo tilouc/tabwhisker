@@ -12,7 +12,9 @@ import {
   emptyMemoryStore,
   emptyTabFilledValues,
   filledValuesSessionKey,
+  hasKnownPersonField,
   ignoreSiteForRemember,
+  isApplicationTitle,
   isCardLikeField,
   isFieldVisiblyFillable,
   isLongAnswer,
@@ -1368,5 +1370,99 @@ describe('4d-corrections: points 1 to 4', () => {
     const r3 = transitionPendingRemember(r2.nextState, 'grace-expired', 600);
     expect(r3.action).toBe('clear');
     expect(r3.nextState).toBeNull();
+  });
+});
+
+describe('4e-retouches: points 1 and 2', () => {
+  it('point 1: prénom under "rejoins notre entreprise" counts as a known person field so the bubble appears for école actuelle', () => {
+    const fields = [
+      { kind: 'text' as const, inputType: 'text', label: 'prénom', section: 'rejoins notre entreprise', value: 'Louis' },
+      { kind: 'text' as const, inputType: 'text', label: 'nom', section: 'rejoins notre entreprise', value: 'Camara' },
+      { kind: 'text' as const, inputType: 'email', label: 'email', section: 'rejoins notre entreprise', value: 'louis@ecole.fr' },
+      { kind: 'text' as const, inputType: 'tel', label: 'téléphone', section: 'rejoins notre entreprise', value: '06 12 34 56 78' },
+      { kind: 'text' as const, inputType: 'text', label: 'ville', section: 'rejoins notre entreprise', value: 'Lille' },
+      { kind: 'text' as const, inputType: 'text', label: 'école actuelle', section: 'rejoins notre entreprise', value: 'Junia Lille' },
+    ];
+    expect(hasKnownPersonField(fields)).toBe(true);
+
+    const candidates = buildRememberCandidates(fields, emptyMemoryStore(), {
+      topLevelDomain: 'acme.fr',
+      allowMemory: true,
+      allowRemember: true,
+      pageTitle: 'rejoins notre entreprise',
+    });
+    expect(candidates.some((c) => c.displayLabel === 'école actuelle')).toBe(true);
+  });
+
+  it('point 2: multi-step application titles enable the bubble without a name field, while blocking newsletter emails and noisy fields', () => {
+    const mem = emptyMemoryStore();
+
+    for (const title of [
+      'candidature : étape 2 sur 3',
+      'candidater en ligne',
+      'postuler à cette offre',
+      'admission master',
+      'inscription école',
+      'stage développeur web',
+      'alternance data',
+      'application form',
+      'apply now',
+      'internship program',
+      'admissions 2027',
+    ]) {
+      expect(isApplicationTitle(title), title).toBe(true);
+    }
+
+    // Whole words only + newsletter/login/payment excluded
+    for (const title of [
+      'inscription à la newsletter',
+      'stagelight audio',
+      'reapply css guide',
+      'rechercher un stage',
+      'checkout payment',
+    ]) {
+      expect(isApplicationTitle(title), title).toBe(false);
+    }
+
+    // Multi-step page with NO name/phone/city -> still offers school & long motivation!
+    const step2 = buildRememberCandidates(
+      [
+        { kind: 'text', inputType: 'text', label: 'école actuelle', value: 'Junia Lille' },
+        {
+          kind: 'textarea',
+          label: 'pourquoi voulez-vous nous rejoindre ?',
+          value: 'je veux rejoindre votre équipe pour construire des outils utiles aux étudiants.',
+        },
+        // Still never offered even on an application page:
+        { kind: 'text', inputType: 'text', label: 'code promo', value: 'NOEL20' },
+        { kind: 'text', inputType: 'text', label: 'search', value: 'ramen' },
+      ],
+      mem,
+      {
+        topLevelDomain: 'jobs.fr',
+        allowMemory: true,
+        allowRemember: true,
+        pageTitle: 'candidature : étape 2 sur 3',
+        hasPersonFieldInForm: false,
+      },
+    );
+    expect(step2.map((c) => c.displayLabel)).toEqual([
+      'école actuelle',
+      'pourquoi voulez-vous nous rejoindre ?',
+    ]);
+
+    // "inscription à la newsletter" with only an email stays silent!
+    const newsletter = buildRememberCandidates(
+      [{ kind: 'text', inputType: 'email', label: 'email', value: 'louis@ecole.fr' }],
+      mem,
+      {
+        topLevelDomain: 'blog.fr',
+        allowMemory: true,
+        allowRemember: true,
+        pageTitle: 'inscription à la newsletter',
+        hasPersonFieldInForm: false,
+      },
+    );
+    expect(newsletter).toEqual([]);
   });
 });

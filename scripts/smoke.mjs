@@ -224,6 +224,38 @@ const CAT_ORG_PRENOM_PAGE = `<!doctype html>
     <label>email<input id="o-email" type="email" /></label>
     <label>téléphone<input id="o-phone" type="tel" /></label>
     <label>ville<input id="o-city" type="text" /></label>
+    <label>école actuelle<input id="o-school" type="text" /></label>
+  </form>
+</body></html>`;
+
+const CAT_STEP2_PAGE = `<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>candidature : étape 2 sur 3</title>
+<style>
+  html, body { margin: 0; padding: 56px 48px; background: #fbfbfd; color: #18181b; font: 15px system-ui, sans-serif; }
+  form { max-width: 420px; display: flex; flex-direction: column; gap: 18px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  input, textarea { font: inherit; padding: 8px 10px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; }
+</style></head>
+<body>
+  <h1>candidature : étape 2 sur 3</h1>
+  <form id="step2-form">
+    <label>école actuelle<input id="s2-school" type="text" /></label>
+    <label>pourquoi voulez-vous nous rejoindre ?<textarea id="s2-why" rows="3"></textarea></label>
+  </form>
+</body></html>`;
+
+const CAT_NEWSLETTER_PAGE = `<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>inscription à la newsletter</title>
+<style>
+  html, body { margin: 0; padding: 56px 48px; background: #fbfbfd; color: #18181b; font: 15px system-ui, sans-serif; }
+  form { max-width: 420px; display: flex; flex-direction: column; gap: 14px; }
+  label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+  input { font: inherit; padding: 8px 10px; border: 1px solid #d4d4d8; border-radius: 6px; background: #fff; }
+</style></head>
+<body>
+  <h1>inscription à la newsletter</h1>
+  <form id="news-form">
+    <label>email<input id="nl-email" type="email" /></label>
   </form>
 </body></html>`;
 
@@ -317,6 +349,16 @@ const server = createServer((request, response) => {
   if (url.pathname === '/cat-org') {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     response.end(CAT_ORG_PRENOM_PAGE);
+    return;
+  }
+  if (url.pathname === '/cat-step2') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(CAT_STEP2_PAGE);
+    return;
+  }
+  if (url.pathname === '/cat-newsletter') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(CAT_NEWSLETTER_PAGE);
     return;
   }
   if (url.pathname === '/cat-pay') {
@@ -1612,9 +1654,21 @@ try {
     JSON.stringify(idleCheck),
   );
 
-  // Click email field -> cat peeks over top edge, placeholder hidden, 1/2 chip shown
+  // Click email field -> capture 4 entrance frames (0..120ms), then wait for settled peek!
   await stage2Page.click('#c-email');
-  await pause(300);
+  const enterTimes = [0, 40, 80, 120];
+  let prevEnter = 0;
+  for (let i = 0; i < enterTimes.length; i += 1) {
+    const tMs = enterTimes[i];
+    if (tMs > prevEnter) await pause(tMs - prevEnter);
+    prevEnter = tMs;
+    await stage2Page.screenshot({
+      path: resolve(out, `4${i}-enter-${String(tMs).padStart(3, '0')}ms.png`),
+      clip: { x: 0, y: 80, width: 540, height: 150 },
+    });
+  }
+  say('  captured 4 entrance frames (40-enter-000ms..43-enter-120ms)');
+  await pause(220);
   const peekCheck = await stage2Page.evaluate(() => {
     const sr = window.__twClosedShadows[0];
     const svg = sr?.querySelector('.tw-cat-svg');
@@ -1922,6 +1976,58 @@ try {
     JSON.stringify(fiveFast),
   );
 
+  // 4e point 1: typing école actuelle under "rejoins notre entreprise" shows the remember bubble!
+  await stage2Page.evaluate(() => localStorage.removeItem('session:pending-remember:1'));
+  await stage2Page.click('#o-school');
+  await stage2Page.keyboard.type('Junia Lille');
+  await stage2Page.click('h1');
+  await pause(420);
+  const orgBubble = await stage2Page.evaluate(
+    () => window.__twClosedShadows[0]?.querySelector('[data-remember-toggle]')?.textContent?.trim() ?? '',
+  );
+  check(
+    '4e point 1: typing école actuelle under "rejoins notre entreprise" triggers remember bubble',
+    orgBubble.includes('remember 1 answer?'),
+    orgBubble,
+  );
+
+  // 4e point 2: multi-step form "candidature : étape 2 sur 3" with NO name field shows bubble,
+  // while "inscription à la newsletter" with only email stays silent!
+  await stage2Page.goto(`${origin}/cat-step2`, { waitUntil: 'load' });
+  await stage2Page.evaluate(() => localStorage.removeItem('session:pending-remember:1'));
+  await stage2Page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await stage2Page.click('#s2-school');
+  await stage2Page.keyboard.type('Junia Lille');
+  await stage2Page.click('#s2-why');
+  await stage2Page.keyboard.type('je veux construire des outils utiles aux étudiants.');
+  await stage2Page.click('h1');
+  await pause(420);
+  const step2Bubble = await stage2Page.evaluate(
+    () => window.__twClosedShadows[0]?.querySelector('[data-remember-toggle]')?.textContent?.trim() ?? '',
+  );
+  check(
+    '4e point 2: multi-step "candidature : étape 2 sur 3" offers school and motivation without name field',
+    step2Bubble.includes('remember 2 answers?'),
+    step2Bubble,
+  );
+
+  await stage2Page.goto(`${origin}/cat-newsletter`, { waitUntil: 'load' });
+  await stage2Page.evaluate(() => localStorage.removeItem('session:pending-remember:1'));
+  await stage2Page.addScriptTag({ url: `${origin}/content.js` });
+  await pause(250);
+  await stage2Page.click('#nl-email');
+  await stage2Page.keyboard.type('nouveau@mail.fr');
+  await stage2Page.click('h1');
+  await pause(420);
+  const newsBubble = await stage2Page.evaluate(
+    () => Boolean(window.__twClosedShadows[0]?.querySelector('[data-remember-toggle]')),
+  );
+  check(
+    '4e point 2: "inscription à la newsletter" with only email stays silent',
+    !newsBubble,
+  );
+
   // Point 3: Payment form with email + card number -> NO cat, NO grey text on email!
   await stage2Page.goto(`${origin}/cat-pay`, { waitUntil: 'load' });
   await stage2Page.addScriptTag({ url: `${origin}/content.js` });
@@ -1972,7 +2078,7 @@ try {
   await stage2Page.click('#c-email');
   await pause(120);
   const reducedMotion = await stage2Page.evaluate(() => {
-    const mover = window.__twClosedShadows[0]?.querySelector('.tw-cat-mover');
+    const mover = window.__twClosedShadows[0]?.querySelector('.tw-cat-body-mover');
     return mover ? getComputedStyle(mover).transitionProperty : null;
   });
   check('reduced motion renders cat statically with no transition', reducedMotion === 'none', String(reducedMotion));

@@ -857,11 +857,14 @@ const PERSON_ANCHOR_SLOTS = new Set([
 /**
  * True when a form/section contains a known person field (first name, last name,
  * full name, phone, address, or city). An email alone is NOT enough.
+ * An explicit `self` first-name or full-name field always counts, regardless of
+ * organization words in the page/section title (e.g. "rejoins notre entreprise").
  */
 export function hasKnownPersonField(fields: readonly FormFieldSummary[]): boolean {
   for (const field of fields) {
     if (!isMemoryEligibleField(field)) continue;
     if (isCardLikeField(field)) continue;
+    if (isExplicitFirstOrFullNameField(field)) return true;
     const acSlot = resolveAutocompleteSlot(field.autocomplete);
     if (acSlot && PERSON_ANCHOR_SLOTS.has(acSlot)) return true;
     const scope = detectPersonScope(field.label, field.section, field.group);
@@ -877,6 +880,20 @@ export function hasKnownPersonField(fields: readonly FormFieldSummary[]): boolea
     }
   }
   return false;
+}
+
+const APPLICATION_TITLE_ALLOW_RE =
+  /\b(?:candidature|candidater|postuler|admission|admissions|inscription|stage|alternance|application\s+form|apply|internship)\b/;
+
+const APPLICATION_TITLE_BLOCK_RE =
+  /\b(?:newsletter|infolettre|login|connexion|sign\s+in|register|checkout|paiement|payment|rechercher|search|recherche|chercher)\b/;
+
+/** whole-word check for application / multi-step form titles (excludes newsletters, logins, search, payment). */
+export function isApplicationTitle(rawTitle: string | undefined): boolean {
+  const norm = normalizeQuestion(rawTitle);
+  if (!norm) return false;
+  if (APPLICATION_TITLE_BLOCK_RE.test(norm)) return false;
+  return APPLICATION_TITLE_ALLOW_RE.test(norm);
 }
 
 const REMEMBER_EXCLUDED_RE =
@@ -1728,6 +1745,10 @@ export interface RememberContext {
   hasPersonFieldInForm?: boolean;
   /** true when the form/section contains a payment card field. */
   hasCardFieldInForm?: boolean;
+  /** page/form titles checked as whole words for multi-step application forms. */
+  pageTitle?: string;
+  formTitle?: string;
+  hasApplicationTitle?: boolean;
 }
 
 export function pendingRememberSessionKey(tabId: number): string {
@@ -1747,7 +1768,11 @@ export function buildRememberCandidates(
     context.hasPersonFieldInForm !== undefined
       ? context.hasPersonFieldInForm
       : hasKnownPersonField(fields.map((f) => ({ ...f, label: f.label ?? '' })));
-  if (!hasPerson) return [];
+  const hasAppTitle =
+    context.hasApplicationTitle === true ||
+    isApplicationTitle(context.pageTitle) ||
+    isApplicationTitle(context.formTitle);
+  if (!hasPerson && !hasAppTitle) return [];
   const domain =
     topLevelDomain(context.topLevelDomain ?? undefined) ??
     (context.topLevelDomain ? context.topLevelDomain.trim().toLowerCase().replace(/^www\./, '') : null);

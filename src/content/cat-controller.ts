@@ -7,6 +7,7 @@ import type { UiLanguage } from '~/shared/i18n';
 import {
   buildRememberCandidates,
   coerceMemoryStore,
+  isApplicationTitle,
   loadMemory,
   matchFieldFromMemory,
   MEMORY_KEY,
@@ -189,6 +190,7 @@ export function attachLazyCatController(options: {
     const flags = isPageAllowedForMemory();
     if (!flags.allowRemember) return;
 
+    const pageIsApp = isApplicationTitle(document.title);
     const refreshed: RememberFieldInput[] = [];
     for (const [el, prev] of dirtyFields) {
       if (!el.isConnected) {
@@ -196,7 +198,8 @@ export function attachLazyCatController(options: {
         continue;
       }
       const formFlags = inspectFormFlags(el, options.hostId);
-      if (formFlags.hasCardFieldInForm || !formFlags.hasPersonFieldInForm) {
+      const hasApp = pageIsApp || isApplicationTitle(prev.section);
+      if (formFlags.hasCardFieldInForm || (!formFlags.hasPersonFieldInForm && !hasApp)) {
         continue;
       }
       const initial = autoFilledValues.get(el);
@@ -211,7 +214,9 @@ export function attachLazyCatController(options: {
       topLevelDomain: cachedTopDomain ?? location.href,
       allowMemory: flags.allowMemory,
       allowRemember: flags.allowRemember,
+      pageTitle: document.title,
       hasPersonFieldInForm: refreshed.length > 0,
+      hasApplicationTitle: pageIsApp,
       hasCardFieldInForm: false,
     });
 
