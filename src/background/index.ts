@@ -90,8 +90,45 @@ import {
 import { evaluatePageSafety } from '~/shared/site-guard';
 import { clearTabSession, tabSessionStorageKey } from '~/shared/tab-session';
 import { BUILD_ID } from '~/shared/build-id';
+import type {
+  CardFieldCheckReply,
+  CatActionCheckReply,
+  HostFontReply,
+} from '~/shared/protocol';
 import { proxyChromeAiViaPanel } from './chrome-ai-proxy';
 import { abortActiveAutofillRuns, runHeadlessAutofill } from './headless-autofill';
+import hostFontUrl from '@fontsource-variable/host-grotesk/files/host-grotesk-latin-wght-normal.woff2?url';
+
+let cachedHostFontBase64: string | null = null;
+let hostFontLoadPromise: Promise<HostFontReply> | null = null;
+
+async function readHostFontBase64(): Promise<HostFontReply> {
+  if (cachedHostFontBase64) return { ok: true, base64: cachedHostFontBase64 };
+  if (hostFontLoadPromise) return hostFontLoadPromise;
+  hostFontLoadPromise = (async (): Promise<HostFontReply> => {
+    try {
+      const url = new URL(hostFontUrl, chrome.runtime.getURL('/')).href;
+      const res = await fetch(url);
+      if (!res.ok) return { ok: false };
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      let binary = '';
+      const chunk = 0x8000;
+      for (let i = 0; i < bytes.length; i += chunk) {
+        binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+      }
+      cachedHostFontBase64 = btoa(binary);
+      return { ok: true, base64: cachedHostFontBase64 };
+    } catch {
+      return { ok: false };
+    } finally {
+      hostFontLoadPromise = null;
+    }
+  })();
+  return hostFontLoadPromise;
+}
+
+const catActionInFlight = new Map<number, boolean>();
+const catActionCooldownUntil = new Map<number, number>();
 
 const OPEN_TABS_KEY = 'open-tabs';
 const PENDING_KEY = 'pending-work';
@@ -1205,9 +1242,98 @@ async function dispatchShortcutAction(
     case 'toggleWindow':
       await toggleWindow(tab);
       break;
-    case 'autofillPage':
-      await triggerDirectAutofill(tab, 'page');
+    case 'catAction': {
+      const target = await resolveInjectableTab(tab);
+      if (!target?.id) break;
+      const tabId = target.id;
+      const settings = await loadSettings();
+      const guard = evaluatePageSafety({
+        url: target.url,
+        title: target.title,
+        blockedDomains: settings.blockedDomains,
+      });
+      if (!guard.allowAutofill) {
+        void tell(tabId, {
+          type: 'autofill-status',
+          text: guard.reason ?? 'protected site — autofill disabled here.',
+          tone: 'bad',
+          overlayOpacity: DEFAULT_OVERLAY_OPACITY,
+          accent: settings.accent,
+          enabled: true,
+        });
+        break;
+      }
+
+      const now = Date.now();
+      const cooldownUntil = catActionCooldownUntil.get(tabId) ?? 0;
+      if (catActionInFlight.get(tabId)) {
+        catActionCooldownUntil.set(tabId, now + 400);
+        break;
+      }
+
+      const state = getTabFrameState(tabId);
+      // 1. Active suggestions win first (top frame or any iframe).
+      if (state.suggestionFrames.size > 0) {
+        let handledAny = false;
+        const replies = await Promise.all(
+          [...state.suggestionFrames].map(
+            (frameId) =>
+              tellFrame(
+                tabId,
+                frameId,
+                { type: 'confirm-all-suggestions', fromKey: true },
+                1500,
+              ) as Promise<CatActionCheckReply | null>,
+          ),
+        );
+        for (const r of replies) {
+          if (r?.handled) handledAny = true;
+          if (r?.blockedByCooldown) {
+            catActionCooldownUntil.set(tabId, Date.now() + 400);
+          }
+        }
+        if (handledAny) break;
+        state.suggestionFrames.clear();
+      }
+
+      if (now < cooldownUntil) {
+        catActionCooldownUntil.set(tabId, now + 400);
+        break;
+      }
+
+      if (!(await ensureTopFrameInjected(target))) break;
+
+      // 2. Cookie banner proposal or on-demand banner scan (even when catProactive is off or 10s ended).
+      const checkReply = (await tellFrame(
+        tabId,
+        0,
+        { type: 'cat-action-check', scanBanner: true },
+        5000,
+      )) as CatActionCheckReply | null;
+      if (checkReply?.blockedByCooldown) {
+        catActionCooldownUntil.set(tabId, Date.now() + 400);
+        break;
+      }
+      if (checkReply?.handled) break;
+
+      // 3. Otherwise show the army across the full page (never fills until second press).
+      catActionInFlight.set(tabId, true);
+      catActionCooldownUntil.set(tabId, Date.now() + 400);
+      try {
+        await triggerDirectAutofill(target, 'page');
+      } finally {
+        catActionInFlight.delete(tabId);
+      }
       break;
+    }
+    case 'editSuggestion': {
+      const target = await resolveInjectableTab(tab);
+      if (!target?.id) break;
+      const state = getTabFrameState(target.id);
+      const frames = new Set<number>([0, ...state.suggestionFrames]);
+      await Promise.all([...frames].map((frameId) => tellFrame(target.id!, frameId, { type: 'edit-suggestion' })));
+      break;
+    }
     case 'circleSelect': {
       const target = tab ?? (await activeTab());
       if (target?.id !== undefined) {
@@ -1364,8 +1490,8 @@ chrome.commands.onCommand.addListener((command, tab) => {
     case 'capture':
       void dispatchShortcutAction('capture', tab);
       break;
-    case 'autofill-page':
-      void dispatchShortcutAction('autofillPage', tab);
+    case 'cat-action':
+      void dispatchShortcutAction('catAction', tab);
       break;
     default:
       break;
@@ -1841,6 +1967,34 @@ function dispatchRuntimeMessage(
       const domain = topLevelDomain(sender.tab?.url);
       sendResponse({ ok: true, domain } satisfies TopDomainReply);
       return false;
+    }
+
+    case 'get-host-font': {
+      void readHostFontBase64().then((reply) => sendResponse(reply));
+      return true;
+    }
+
+    case 'has-any-card-field': {
+      void (async () => {
+        const tabId = sender.tab?.id;
+        if (tabId === undefined) {
+          sendResponse({ ok: true, hasCard: false } satisfies CardFieldCheckReply);
+          return;
+        }
+        const state = getTabFrameState(tabId);
+        const frameIds = [...state.frameIds];
+        const replies = await Promise.all(
+          frameIds.map(
+            (frameId) =>
+              tellFrame(tabId, frameId, { type: 'check-card-field' }, 300) as Promise<CardFieldCheckReply | null>,
+          ),
+        );
+        sendResponse({
+          ok: true,
+          hasCard: replies.some((r) => r?.hasCard === true),
+        } satisfies CardFieldCheckReply);
+      })();
+      return true;
     }
 
     case 'record-filled-values': {

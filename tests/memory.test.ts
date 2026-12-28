@@ -1140,7 +1140,7 @@ describe('stage 2 part b: remember candidates, pending session storage & real ba
     expect(catCtrlSrc).not.toContain("addEventListener('keydown'");
     expect(catCtrlSrc).toContain('hasActiveSuggestions()');
     expect(overlaySrc.match(/addEventListener\('keydown'/g)?.length ?? 0).toBe(1);
-    expect(overlaySrc).toContain('if (activePlan !== null) return;');
+    expect(overlaySrc).toContain('if (activePlan !== null || confirmingWave) return;');
 
     // Override #2: short answers do NOT call preventDefault on Tab; only long answers (>100 chars) do.
     expect(overlaySrc).toMatch(/if \(isLong\) \{\s*event\.preventDefault\(\);/);

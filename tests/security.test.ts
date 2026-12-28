@@ -124,7 +124,9 @@ describe('security: protocol message & settings coercion validation', () => {
     expect(isValidMountNonce('short')).toBe(false);
     expect(isValidMountNonce('ZZZZ56789abcdef0123456789abcdef0')).toBe(false);
 
-    expect(isValidShortcutAction('autofillPage')).toBe(true);
+    expect(isValidShortcutAction('catAction')).toBe(true);
+    expect(isValidShortcutAction('editSuggestion')).toBe(true);
+    expect(isValidShortcutAction('autofillPage')).toBe(false);
     expect(isValidShortcutAction('__proto__')).toBe(false);
 
     expect(

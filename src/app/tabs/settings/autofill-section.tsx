@@ -347,6 +347,30 @@ export function AutofillSettingsSection({
           />
         }
       />
+
+      <SettingsRow
+        label={t(lang, 'settings.catProactive')}
+        description={t(lang, 'settings.catProactiveHint')}
+        control={
+          <SegmentedControl
+            ariaLabel={t(lang, 'settings.catProactive')}
+            value={settings.catProactive ? 'on' : 'off'}
+            onChange={(value) => update({ catProactive: value === 'on' })}
+            options={[
+              {
+                value: 'on',
+                label: t(lang, 'settings.mode.on'),
+                dataAttr: { 'data-cat-proactive': 'on' },
+              },
+              {
+                value: 'off',
+                label: t(lang, 'settings.mode.off'),
+                dataAttr: { 'data-cat-proactive': 'off' },
+              },
+            ]}
+          />
+        }
+      />
     </SettingsSection>
   );
 }

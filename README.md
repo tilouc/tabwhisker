@@ -1,17 +1,17 @@
 # tabwhisker
 
-never type the same thing twice: a black cat remembers your form answers in your browser and fills them when you press `tab`.
+never type the same thing twice: a black cat remembers your form answers in your browser, fills them with `alt + c`, and can knock down cookie banners that have a clear reject button.
 
 ![tabwhisker demo](store/demo.gif)
 
 ## how it works
 
-1. click in a field
-2. the cat comes out
-3. press `tab`
+1. press `alt + c` when the cat proposes `reject cookies` to knock down a cookie banner (when it has a clear reject button)
+2. press `alt + c` on a form to bring out the cats on the fields tabwhisker knows
+3. press `tab` to confirm one field, `alt + c` to confirm all remaining safe fields, or `alt + k` to edit the focused suggestion
 4. say yes to what you want to keep
 
-nothing runs until you click `i agree, start` on the first open.
+it does not work on every site or every cookie banner. nothing runs until you click `i agree, start` on the first open. you can turn off automatic hints with `the cat shows up by itself` in settings (`alt + c` still checks the page when you press it).
 
 ## install
 
@@ -44,7 +44,8 @@ you can change any shortcut in `settings -> keyboard shortcuts` or at `chrome://
 
 | action | default |
 | --- | --- |
-| fill whole page | `alt+shift+f` |
+| cat action (confirm all / reject cookies / show cats) | `alt+c` |
+| edit suggestion | `alt+k` |
 | select an area | `alt+shift+c` |
 | show / hide tabwhisker | `alt+shift+w` |
 | capture this tab | `alt+shift+s` |

@@ -4,8 +4,12 @@ this page explains what tabwhisker does with your data, in plain words.
 
 ## before anything starts
 
-when you install tabwhisker, it does nothing. it does not read pages, show the cat, fill fields, or save data.
+when you install tabwhisker, it does nothing. it does not read pages, show the cat, look for cookie banners, fill fields, or save data.
 a card inside the window explains how it works first. things start only after you click `i agree, start`.
+
+## what the cat checks on each page
+
+after consent, on allowed sites (and when `the cat shows up by itself` is on), the cat looks at each page on your computer for form fields it might fill and for a cookie banner with a clear reject button. it saves nothing about what it sees and sends nothing. if you turn that setting off, it only looks when you press `alt + c`.
 
 ## what is saved, where, and for how long
 

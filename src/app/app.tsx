@@ -631,7 +631,7 @@ function TabwhiskerShell({
         }));
       }
       for (const command of pending.commands) {
-        if (command === 'capture' || command === 'autofill-page') {
+        if (command === 'capture' || command === 'cat-action') {
           selectTab('chat');
         }
         setTimeout(() => solveRef.current?.run(command), 0);
@@ -672,7 +672,8 @@ function TabwhiskerShell({
   // regardless of whether focus is on the host page or inside the floating window.
   useEffect(() => {
     const actions: readonly TriggeredShortcutAction[] = [
-      'autofillPage',
+      'catAction',
+      'editSuggestion',
       'circleSelect',
       'toggleWindow',
       'capture',

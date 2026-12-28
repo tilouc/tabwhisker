@@ -72,12 +72,12 @@
     "capture": {
       "description": "capture this tab"
     },
-    "autofill-page": {
+    "cat-action": {
       "suggested_key": {
-        "default": "Alt+Shift+F",
-        "mac": "Alt+Shift+F"
+        "default": "Alt+C",
+        "mac": "Alt+C"
       },
-      "description": "fill whole page"
+      "description": "let the cat act on this page"
     }
   }
 }

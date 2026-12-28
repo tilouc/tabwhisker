@@ -23,7 +23,7 @@ import {
   type ResolvedElement,
 } from './snapshot';
 
-interface UndoRecord {
+export interface UndoRecord {
   element: WeakRef<HTMLElement>;
   visualTarget: WeakRef<HTMLElement>;
   kind: 'input-value' | 'select' | 'checked' | 'contenteditable' | 'click';
@@ -31,6 +31,119 @@ interface UndoRecord {
   prevChecked?: boolean;
   prevGroupRadio?: WeakRef<HTMLInputElement>;
   prevText?: string;
+}
+
+export function commitUndoRecords(records: UndoRecord[]): string | undefined {
+  if (!records.some((record) => record.kind !== 'click')) return undefined;
+  const applyId = `apply-${Date.now().toString(36)}-${(applyCounter += 1)}`;
+  undoHistory.set(applyId, records);
+  while (undoHistory.size > MAX_UNDO_STACK) {
+    const oldest = undoHistory.keys().next().value;
+    if (oldest) undoHistory.delete(oldest);
+    else break;
+  }
+  return applyId;
+}
+
+/** captures undo state and applies one action immediately without creating a separate undo batch. */
+export async function executeOneUndoableAction(
+  resolved: ResolvedElement,
+  action: AutofillAction,
+  hostEl: Element | null = null,
+): Promise<{ applied: boolean; undo: UndoRecord | null }> {
+  const hostId = hostEl?.id || 'tabwhisker-host';
+  const liveSection = readFieldSectionHeading(resolved.element, hostId);
+  if (isSensitiveField(extractSafetyMeta(resolved.element, action.label, liveSection))) {
+    return { applied: false, undo: null };
+  }
+  if (
+    action.op === 'fill' &&
+    (resolved.element instanceof HTMLInputElement || resolved.element instanceof HTMLTextAreaElement)
+  ) {
+    if (hasCardFieldInScope(resolved.element, hostEl, hostId)) {
+      return { applied: false, undo: null };
+    }
+    if (!isElementVisiblyFillableDom(resolved.element, hostEl)) {
+      return { applied: false, undo: null };
+    }
+  }
+  const undo = captureUndo(resolved, action);
+  let applied = false;
+  try {
+    switch (action.op) {
+      case 'fill':
+        applied = isComboboxInput(resolved.element)
+          ? await applyComboboxSelectDom(resolved, action.value ?? '')
+          : applyFillDom(resolved.element, action.value ?? '');
+        break;
+      case 'select':
+        applied = applySelectDom(resolved.element, action.value ?? '');
+        break;
+      case 'check':
+        applied = applyCheckDom(resolved, true);
+        break;
+      case 'uncheck':
+        applied = applyCheckDom(resolved, false);
+        break;
+      case 'combobox-select':
+        applied = await applyComboboxSelectDom(resolved, action.value ?? '');
+        break;
+      default:
+        applied = false;
+        break;
+    }
+  } catch {
+    applied = false;
+  }
+  return { applied, undo: applied ? undo : null };
+}
+
+/** synchronous fill helper used by pagehide/visibilitychange flush during confirm-all waves. */
+export function executeOneUndoableFillSync(
+  resolved: ResolvedElement,
+  action: AutofillAction,
+  hostEl: Element | null = null,
+): { applied: boolean; undo: UndoRecord | null } {
+  const hostId = hostEl?.id || 'tabwhisker-host';
+  const liveSection = readFieldSectionHeading(resolved.element, hostId);
+  if (isSensitiveField(extractSafetyMeta(resolved.element, action.label, liveSection))) {
+    return { applied: false, undo: null };
+  }
+  if (
+    action.op === 'fill' &&
+    (resolved.element instanceof HTMLInputElement || resolved.element instanceof HTMLTextAreaElement)
+  ) {
+    if (hasCardFieldInScope(resolved.element, hostEl, hostId)) {
+      return { applied: false, undo: null };
+    }
+    if (!isElementVisiblyFillableDom(resolved.element, hostEl)) {
+      return { applied: false, undo: null };
+    }
+  }
+  const undo = captureUndo(resolved, action);
+  let applied = false;
+  try {
+    switch (action.op) {
+      case 'fill':
+        applied = applyFillDom(resolved.element, action.value ?? '');
+        break;
+      case 'select':
+        applied = applySelectDom(resolved.element, action.value ?? '');
+        break;
+      case 'check':
+        applied = applyCheckDom(resolved, true);
+        break;
+      case 'uncheck':
+        applied = applyCheckDom(resolved, false);
+        break;
+      default:
+        applied = false;
+        break;
+    }
+  } catch {
+    applied = false;
+  }
+  return { applied, undo: applied ? undo : null };
 }
 
 const MAX_UNDO_STACK = 5;
@@ -793,16 +906,7 @@ export async function executeAutofillActions(
     }
   }
 
-  let applyId: string | undefined;
-  if (undoRecords.some((record) => record.kind !== 'click')) {
-    applyId = `apply-${Date.now().toString(36)}-${(applyCounter += 1)}`;
-    undoHistory.set(applyId, undoRecords);
-    while (undoHistory.size > MAX_UNDO_STACK) {
-      const oldest = undoHistory.keys().next().value;
-      if (oldest) undoHistory.delete(oldest);
-      else break;
-    }
-  }
+  const applyId = commitUndoRecords(undoRecords);
 
   let verification: AutofillVerification | undefined;
   if (appliedCount > 0) {

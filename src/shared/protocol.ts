@@ -25,7 +25,7 @@ import type { PageGuardDecision } from './site-guard';
 import type { Request } from './types';
 
 /** the shortcuts and toolbar actions the ui reacts to. */
-export type UiCommand = 'capture' | 'autofill-page' | 'circle';
+export type UiCommand = 'capture' | 'cat-action' | 'circle';
 
 export interface CircleRect {
   x: number;
@@ -97,18 +97,22 @@ export interface SuggestionStyle {
   tabToAccept: boolean;
   accent: string;
   acceptShortcut?: string;
+  catActionShortcut?: string;
+  editSuggestionShortcut?: string;
   dismissShortcut?: string;
 }
 
 export type TriggeredShortcutAction =
-  | 'autofillPage'
+  | 'catAction'
+  | 'editSuggestion'
   | 'toggleWindow'
   | 'capture'
   | 'circleSelect'
   | 'undoAutofill';
 
 export const VALID_SHORTCUT_ACTIONS: readonly TriggeredShortcutAction[] = [
-  'autofillPage',
+  'catAction',
+  'editSuggestion',
   'toggleWindow',
   'capture',
   'circleSelect',
@@ -178,6 +182,9 @@ export type RuntimeMessage =
   | { type: 'remote-suggestion-key'; action: 'accept' | 'dismiss' }
   | { type: 'frame-alive' }
   | { type: 'get-top-domain' }
+  | { type: 'get-host-font' }
+  | { type: 'has-any-card-field' }
+  | { type: 'check-card-field' }
   | { type: 'record-filled-values'; memory?: FilledValueRecord[]; ai?: string[] }
   | { type: 'get-filled-values' }
   | {
@@ -224,6 +231,9 @@ export type RuntimeMessage =
   | { type: 'hide-remember-bubble' }
   | { type: 'set-remote-suggestions'; active: boolean; style?: SuggestionStyle }
   | { type: 'accept-suggestions' }
+  | { type: 'edit-suggestion' }
+  | { type: 'confirm-all-suggestions'; fromKey?: boolean }
+  | { type: 'cat-action-check'; scanBanner?: boolean }
   | { type: 'dismiss-suggestions' }
   | {
       type: 'autofill-status';
@@ -265,6 +275,13 @@ export type PageContextReply =
   | { ok: false; error: string };
 export type LocalFilledValuesReply = { ok: true; memory: FilledValueRecord[]; ai: string[] };
 export type TopDomainReply = { ok: true; domain: string | null } | { ok: false; error: string };
+export type HostFontReply = { ok: true; base64: string } | { ok: false };
+export type CardFieldCheckReply = { ok: true; hasCard: boolean };
+export type CatActionCheckReply = {
+  ok: true;
+  handled: boolean;
+  blockedByCooldown?: boolean;
+};
 export type FilledValuesReply = { ok: true; filled: TabFilledValues } | { ok: false; error: string };
 export type AckReply = { ok: boolean; error?: string };
 export type { AutofillResult, UndoResult };

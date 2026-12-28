@@ -3,11 +3,12 @@
 // dependencies so every rule is unit-tested directly under vitest.
 
 export const SHORTCUT_IDS = [
-  'autofillPage',
+  'catAction',
   'circleSelect',
   'toggleWindow',
   'capture',
   'acceptSuggestion',
+  'editSuggestion',
   'dismissSuggestion',
   'undoAutofill',
 ] as const;
@@ -28,10 +29,10 @@ export interface ShortcutMeta {
 
 export const SHORTCUT_META: readonly ShortcutMeta[] = [
   {
-    id: 'autofillPage',
-    label: 'fill whole page',
-    hint: 'every field on the page, including below the fold.',
-    chromeCommand: 'autofill-page',
+    id: 'catAction',
+    label: 'cat action',
+    hint: 'confirms active suggestions, knocks down a cookie banner, or shows the army.',
+    chromeCommand: 'cat-action',
     allowBareKey: false,
   },
   {
@@ -57,13 +58,19 @@ export const SHORTCUT_META: readonly ShortcutMeta[] = [
   {
     id: 'acceptSuggestion',
     label: 'accept suggestion',
-    hint: 'fills focused field (or all) when suggestions are active.',
+    hint: 'fills only the focused suggested field and moves to the next.',
     allowBareKey: true,
+  },
+  {
+    id: 'editSuggestion',
+    label: 'edit suggestion',
+    hint: 'puts the suggestion into the focused field as editable text.',
+    allowBareKey: false,
   },
   {
     id: 'dismissSuggestion',
     label: 'dismiss suggestions',
-    hint: 'clears active suggestion borders and ghost text.',
+    hint: 'clears active suggestion cats and ghost text.',
     allowBareKey: true,
   },
   {
@@ -75,11 +82,12 @@ export const SHORTCUT_META: readonly ShortcutMeta[] = [
 ] as const;
 
 export const DEFAULT_SHORTCUTS: ShortcutMap = {
-  autofillPage: 'Alt+Shift+F',
+  catAction: 'Alt+C',
   circleSelect: 'Alt+Shift+C',
   toggleWindow: 'Alt+Shift+W',
   capture: 'Alt+Shift+S',
   acceptSuggestion: 'Tab',
+  editSuggestion: 'Alt+K',
   dismissSuggestion: 'Escape',
   undoAutofill: 'Alt+Shift+Z',
 };
@@ -147,10 +155,10 @@ export function normalizeShortcut(raw: unknown): string {
   return [...orderedMods, mainKey].join('+');
 }
 
-const OLD_AUTOFILL_PAGE_DEFAULT = 'Alt+Shift+G';
+const OLD_AUTOFILL_PAGE_DEFAULTS = new Set(['Alt+Shift+G', 'Alt+Shift+F']);
 
 export function coerceShortcuts(raw: unknown): ShortcutMap {
-  const input = (raw && typeof raw === 'object' ? raw : {}) as Partial<Record<ShortcutId, unknown>>;
+  const input = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const out = { ...DEFAULT_SHORTCUTS };
   for (const id of SHORTCUT_IDS) {
     const candidate = input[id];
@@ -158,12 +166,14 @@ export function coerceShortcuts(raw: unknown): ShortcutMap {
       out[id] = '';
     } else if (typeof candidate === 'string') {
       const normalized = normalizeShortcut(candidate);
-      if (normalized) {
-        out[id] =
-          id === 'autofillPage' && normalized === OLD_AUTOFILL_PAGE_DEFAULT
-            ? DEFAULT_SHORTCUTS.autofillPage
-            : normalized;
-      }
+      if (normalized) out[id] = normalized;
+    }
+  }
+  // migrate a custom shortcut saved under the old `autofillPage` key to `catAction`.
+  if (input.catAction === undefined && typeof input.autofillPage === 'string') {
+    const migrated = normalizeShortcut(input.autofillPage);
+    if (migrated && !OLD_AUTOFILL_PAGE_DEFAULTS.has(migrated)) {
+      out.catAction = migrated;
     }
   }
   return out;
@@ -225,4 +235,65 @@ export function formatShortcutDisplay(binding: string): string {
     .split('+')
     .map((part) => (part === 'Escape' ? 'esc' : part.toLowerCase()))
     .join('+');
+}
+
+/** spaced lowercase key label matching the reference card (`alt + c`, `alt + k`, `tab`). */
+export function formatKeyLabel(binding: string): string {
+  const normalized = normalizeShortcut(binding);
+  if (!normalized) return 'not set';
+  return normalized
+    .split('+')
+    .map((part) => (part === 'Escape' ? 'esc' : part.toLowerCase()))
+    .join(' + ');
+}
+
+const DEFAULT_ACCENT_HEX = '#d42675';
+export const REFERENCE_SPARKS_HEX = '#ec1470';
+
+/** uses #ec1470 when settings accent is the default magenta, otherwise the user's accent. */
+export function catSparksColor(accent: string | undefined): string {
+  const clean = (accent ?? '').trim().toLowerCase();
+  if (!clean || clean === DEFAULT_ACCENT_HEX) return REFERENCE_SPARKS_HEX;
+  return clean;
+}
+
+/** shortens per-cat wave delay so total wave duration never exceeds maxTotalMs (1200ms). */
+export function computeWaveStep(count: number, baseStepMs: number, maxTotalMs = 1200): number {
+  if (count <= 1) return 0;
+  return Math.min(baseStepMs, maxTotalMs / (count - 1));
+}
+
+export const ALT_C_CONFIRM_COOLDOWN_MS = 400;
+
+/**
+ * guards confirm-all against a held `alt + c` key (including repeated chrome
+ * manifest commands that lack `event.repeat`): confirmation is allowed only
+ * once the army cats are out AND at least 400 ms passed since the last ignored call.
+ * every ignored call resets the 400 ms window.
+ */
+export function createAltCGate(now: () => number = () => Date.now()) {
+  let armyReady = false;
+  let lastBlockedAt = 0;
+
+  return {
+    markArmyShown(): void {
+      armyReady = false;
+      lastBlockedAt = now();
+    },
+    markArmyReady(): void {
+      armyReady = true;
+    },
+    reset(): void {
+      armyReady = false;
+      lastBlockedAt = 0;
+    },
+    tryConfirm(): boolean {
+      const ts = now();
+      if (!armyReady || ts - lastBlockedAt < ALT_C_CONFIRM_COOLDOWN_MS) {
+        lastBlockedAt = ts;
+        return false;
+      }
+      return true;
+    },
+  };
 }

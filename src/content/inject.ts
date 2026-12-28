@@ -23,6 +23,8 @@ import {
   isFrameMessage,
   type AckReply,
   type ActiveFieldReply,
+  type CardFieldCheckReply,
+  type CatActionCheckReply,
   type ContentReadyReply,
   type GestureMode,
   type HostMessage,
@@ -49,11 +51,13 @@ import { attachLazyCatController } from './cat-controller';
 import { createCircleSelect } from './circle-select';
 import { createGuidanceLayer } from './guidance-layer';
 import { createAutofillOverlay, type AutofillOverlayController } from './overlay';
+import { createProactiveWatcher } from './proactive';
 import { createRememberBubble } from './remember-bubble';
 import {
   captureDomSnapshot,
   extractSafetyMeta,
   extractStructuredPageContext,
+  hasCardFieldInDocument,
   resolveSnapshotElement,
 } from './snapshot';
 
@@ -89,7 +93,7 @@ if (isExtensionFrame || window.__tabwhiskerInjected) {
 }
 
 const PAGE_ACTIONS: readonly TriggeredShortcutAction[] = [
-  'autofillPage',
+  'catAction',
   'circleSelect',
   'toggleWindow',
   'capture',
@@ -259,6 +263,7 @@ function setupSubframe(): void {
     shadow.append(resetStyle);
     overlay = createAutofillOverlay(shadow);
     overlay.setTheme(frameTheme, frameAccent);
+    overlay.setAutoFilledHook((el, val) => catController.recordAutoFilled(el, val));
     promoteSubframeHost = mountPopoverHost(host);
     return overlay;
   };
@@ -313,6 +318,13 @@ function setupSubframe(): void {
     }
     if (event.repeat) return;
     if (!event.ctrlKey && !event.altKey && !event.metaKey) return;
+
+    const editBinding = shortcuts.editSuggestion;
+    if (editBinding && matchesShortcut(event, editBinding) && overlay?.editFocusedSuggestion()) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
 
     for (const action of PAGE_ACTIONS) {
       const binding = shortcuts[action];
@@ -371,15 +383,49 @@ function setupSubframe(): void {
         return false;
 
       case 'set-suggestions':
-        ensureOverlay().setSuggestions(message.plan, message.style, {
-          focusFirst: message.focusFirst === true,
-          ...(message.source ? { source: message.source } : {}),
-        });
+        ensureOverlay().setSuggestions(
+          message.plan,
+          {
+            ...message.style,
+            catActionShortcut: message.style.catActionShortcut ?? shortcuts.catAction,
+            editSuggestionShortcut: message.style.editSuggestionShortcut ?? shortcuts.editSuggestion,
+          },
+          {
+            focusFirst: message.focusFirst === true,
+            ...(message.source ? { source: message.source } : {}),
+          },
+        );
         sendResponse({ ok: true } satisfies AckReply);
         return false;
 
+      case 'confirm-all-suggestions':
+        void (async () => {
+          if (overlay?.hasActiveSuggestions()) {
+            const res = await overlay.confirmAll(message.fromKey === true);
+            sendResponse({ ok: true, ...res } satisfies CatActionCheckReply);
+            return;
+          }
+          sendResponse({ ok: true, handled: false } satisfies CatActionCheckReply);
+        })();
+        return true;
+
+      case 'edit-suggestion':
+        sendResponse({ ok: Boolean(overlay?.editFocusedSuggestion()) } satisfies AckReply);
+        return false;
+
+      case 'check-card-field':
+        sendResponse({
+          ok: true,
+          hasCard: hasCardFieldInDocument(subframeHost, HOST_ID),
+        } satisfies CardFieldCheckReply);
+        return false;
+
       case 'update-suggestion-style':
-        overlay?.updateStyle(message.style);
+        overlay?.updateStyle({
+          ...message.style,
+          catActionShortcut: message.style.catActionShortcut ?? shortcuts.catAction,
+          editSuggestionShortcut: message.style.editSuggestionShortcut ?? shortcuts.editSuggestion,
+        });
         sendResponse({ ok: true } satisfies AckReply);
         return false;
 
@@ -769,6 +815,28 @@ function setupTopFrame(): void {
     getOverlay: () => autofillOverlay,
     hasOverlay: () => true,
   });
+  autofillOverlay.setAutoFilledHook((el, val) => catController.recordAutoFilled(el, val));
+  let currentSettings = { ...DEFAULT_SETTINGS };
+  const proactiveWatcher = createProactiveWatcher({
+    getHostEl: () => host,
+    getWindowRect: () => (isOpen() ? frame.getBoundingClientRect() : null),
+    getOverlay: () => autofillOverlay,
+    onTriggerArmy: () => {
+      chrome.runtime
+        .sendMessage({ type: 'shortcut-triggered', action: 'catAction' } satisfies RuntimeMessage)
+        .catch(() => {});
+    },
+  });
+  const syncProactive = (): void => {
+    proactiveWatcher.configure({
+      consented,
+      autofillMode: currentSettings.autofillMode,
+      catProactive: currentSettings.catProactive,
+      blockedDomains: currentSettings.blockedDomains,
+      lang: currentSettings.uiLanguage,
+      catActionShortcut: shortcuts.catAction,
+    });
+  };
   let cropRevealTimer: number | undefined;
   const clearCropRevealTimer = (): void => {
     if (cropRevealTimer !== undefined) {
@@ -930,12 +998,14 @@ function setupTopFrame(): void {
     }
     if (stored[SETTINGS_KEY]) {
       const coerced = coerceSettings(stored[SETTINGS_KEY]);
+      currentSettings = coerced;
       shortcuts = coerced.shortcuts;
       applyWindowTheme(coerced.theme, coerced.accent);
       autofillOverlay.setLanguage(coerced.uiLanguage);
       rememberBubble.setLanguage(coerced.uiLanguage);
       circleSelect.setLanguage(coerced.uiLanguage);
     }
+    syncProactive();
     const parsed = readyReply as ContentReadyReply | undefined;
     if (parsed?.ok && parsed.open && !isOpen()) {
       setOpen(true, false);
@@ -971,19 +1041,24 @@ function setupTopFrame(): void {
         autofillOverlay.clear();
         autofillOverlay.hideStatus();
         autofillOverlay.clearLocalFilledMemoryValues();
+        autofillOverlay.hideBannerProposal();
+        autofillOverlay.hideProactiveHint();
         rememberBubble.hide();
         guidanceLayer.clear();
         circleSelect.cancel(false);
       }
+      syncProactive();
     }
     if (SETTINGS_KEY in changes) {
       const raw = changes[SETTINGS_KEY]?.newValue;
       const coerced = raw ? coerceSettings(raw) : DEFAULT_SETTINGS;
+      currentSettings = coerced;
       shortcuts = coerced.shortcuts;
       applyWindowTheme(coerced.theme, coerced.accent);
       autofillOverlay.setLanguage(coerced.uiLanguage);
       rememberBubble.setLanguage(coerced.uiLanguage);
       circleSelect.setLanguage(coerced.uiLanguage);
+      syncProactive();
     }
   });
 
@@ -1103,7 +1178,8 @@ function setupTopFrame(): void {
     if (event.repeat) return;
 
     // when active suggestions live inside a cross-origin subframe, forward
-    // Tab/Esc pressed in the top frame so keyboard acceptance still works.
+    // Esc pressed in the top frame (Tab stays normal browser Tab when focus is
+    // not inside the proposed field).
     if (
       remoteSuggestionsActive &&
       !autofillOverlay.hasActiveSuggestions() &&
@@ -1121,20 +1197,17 @@ function setupTopFrame(): void {
           .catch(() => { });
         return;
       }
-      const acceptBinding =
-        remoteSuggestionStyle.acceptShortcut ?? DEFAULT_SHORTCUTS.acceptSuggestion;
-      if (acceptBinding && matchesShortcut(event, acceptBinding)) {
-        event.preventDefault();
-        event.stopImmediatePropagation();
-        chrome.runtime
-          .sendMessage({ type: 'remote-suggestion-key', action: 'accept' } satisfies RuntimeMessage)
-          .catch(() => { });
-        return;
-      }
     }
 
     // require at least one modifier for global page triggers so normal typing is never intercepted.
     if (!event.ctrlKey && !event.altKey && !event.metaKey) return;
+
+    const editBinding = shortcuts.editSuggestion;
+    if (editBinding && matchesShortcut(event, editBinding) && autofillOverlay.editFocusedSuggestion()) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
 
     for (const action of PAGE_ACTIONS) {
       const binding = shortcuts[action];
@@ -1336,11 +1409,49 @@ function setupTopFrame(): void {
       case 'set-suggestions':
         promoteHostToTopLayer();
         remoteSuggestionsActive = false;
-        autofillOverlay.setSuggestions(message.plan, message.style, {
-          focusFirst: message.focusFirst === true,
-          ...(message.source ? { source: message.source } : {}),
-        });
+        autofillOverlay.setSuggestions(
+          message.plan,
+          {
+            ...message.style,
+            catActionShortcut: message.style.catActionShortcut ?? shortcuts.catAction,
+            editSuggestionShortcut: message.style.editSuggestionShortcut ?? shortcuts.editSuggestion,
+          },
+          {
+            focusFirst: message.focusFirst === true,
+            ...(message.source ? { source: message.source } : {}),
+          },
+        );
         sendResponse({ ok: true } satisfies AckReply);
+        return false;
+
+      case 'confirm-all-suggestions':
+        void (async () => {
+          if (autofillOverlay.hasActiveSuggestions()) {
+            const res = await autofillOverlay.confirmAll(message.fromKey === true);
+            sendResponse({ ok: true, ...res } satisfies CatActionCheckReply);
+            return;
+          }
+          sendResponse({ ok: true, handled: false } satisfies CatActionCheckReply);
+        })();
+        return true;
+
+      case 'edit-suggestion':
+        sendResponse({ ok: autofillOverlay.editFocusedSuggestion() } satisfies AckReply);
+        return false;
+
+      case 'cat-action-check':
+        void (async () => {
+          promoteHostToTopLayer();
+          const res = await proactiveWatcher.handleCatActionCheck(message.scanBanner === true);
+          sendResponse(res);
+        })();
+        return true;
+
+      case 'check-card-field':
+        sendResponse({
+          ok: true,
+          hasCard: hasCardFieldInDocument(host, HOST_ID),
+        } satisfies CardFieldCheckReply);
         return false;
 
       case 'set-remote-suggestions':
@@ -1349,11 +1460,17 @@ function setupTopFrame(): void {
         sendResponse({ ok: true } satisfies AckReply);
         return false;
 
-      case 'update-suggestion-style':
-        if (remoteSuggestionsActive) remoteSuggestionStyle = message.style;
-        autofillOverlay.updateStyle(message.style);
+      case 'update-suggestion-style': {
+        const mergedStyle = {
+          ...message.style,
+          catActionShortcut: message.style.catActionShortcut ?? shortcuts.catAction,
+          editSuggestionShortcut: message.style.editSuggestionShortcut ?? shortcuts.editSuggestion,
+        };
+        if (remoteSuggestionsActive) remoteSuggestionStyle = mergedStyle;
+        autofillOverlay.updateStyle(mergedStyle);
         sendResponse({ ok: true } satisfies AckReply);
         return false;
+      }
 
       case 'clear-suggestions':
         remoteSuggestionsActive = false;
@@ -1488,7 +1605,10 @@ function setupTopFrame(): void {
   // is not lost in the process.
   window.addEventListener('pagehide', () => {
     clearCropRevealTimer();
+    proactiveWatcher.dispose();
     catController.dispose();
+    autofillOverlay.hideBannerProposal();
+    autofillOverlay.hideProactiveHint();
     autofillOverlay.clearLocalFilledMemoryValues();
     autofillOverlay.clear();
     guidanceLayer.clear();

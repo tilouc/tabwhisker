@@ -40,14 +40,14 @@ describe('manifest', () => {
     expect(manifest.background.type).toBe('module');
   });
 
-  it('declares active shortcuts for window toggle, capture, and autofill within chrome’s 4-suggested-key cap', () => {
+  it('declares active shortcuts for window toggle, capture, and cat action within chrome’s 4-suggested-key cap', () => {
     expect(Object.keys(manifest.commands).sort()).toEqual([
-      'autofill-page',
       'capture',
+      'cat-action',
       'toggle-window',
     ]);
-    expect(manifest.commands['autofill-page']?.suggested_key?.default).toBe('Alt+Shift+F');
-    expect(manifest.commands['autofill-page']?.suggested_key?.mac).toBe('Alt+Shift+F');
+    expect(manifest.commands['cat-action']?.suggested_key?.default).toBe('Alt+C');
+    expect(manifest.commands['cat-action']?.suggested_key?.mac).toBe('Alt+C');
     const suggestedCount = Object.values(manifest.commands).filter(
       (entry) => Boolean(entry.suggested_key),
     ).length;

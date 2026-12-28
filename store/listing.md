@@ -17,10 +17,12 @@ if you apply to internships, jobs, or schools, you keep typing the same details 
 tabwhisker is a free, open source chrome extension that remembers what you type and fills it next time. your answers stay inside your browser. there is no server.
 
 how it works:
-1. click in a field
-2. the cat comes out
-3. press `tab`
+1. press `alt + c` on a cookie banner that has a clear reject button to knock it down
+2. press `alt + c` on a form to see the cats on every field tabwhisker knows
+3. press `tab` to confirm one field, `alt + c` to confirm all remaining safe fields, or `alt + k` to put the suggestion in the field and edit it
 4. say yes to what you want to keep
+
+it does not work on every site or every cookie banner. you can turn off automatic hints with `the cat shows up by itself` in settings (`alt + c` still checks the page when you press it).
 
 when you open tabwhisker for the first time, it shows a short card explaining what it reads and asks for your agreement before it does anything. you can turn it off or erase everything in settings at any time.
 
@@ -52,7 +54,7 @@ local storage counts as handling user data under chrome web store rules, and the
 data categories to declare:
 - **personally identifiable information**: yes. the user can type details like their name, email, phone, or city and choose to save them locally in `chrome.storage.local`. saved answers are never sent to an ai or to any tabwhisker server.
 - **authentication information**: yes. an optional api key is stored locally in the browser (`chrome.storage.local`) and sent only to the ai provider the user chose. no password or login of a website is ever read or saved.
-- **website content**: yes. after consent, tabwhisker reads form field labels and values on visited pages (excluding blocked sites) to match saved answers. when the user explicitly sends a chat question or clicks `fill the rest with ai`, the earlier chat messages, page address, title, visible text, unmatched fields, and any selected-area text go to the ai provider the user chose (with saved emails, phone numbers, addresses, and long answers removed from page-derived text). images and other tabs are sent only if the user attaches them.
+- **website content**: yes. after consent, tabwhisker looks locally at visited pages (excluding blocked sites) for form field labels and values to match saved answers and for cookie banners with a clear reject button; it saves nothing about those checks and sends nothing. when the user explicitly sends a chat question or clicks `fill the rest with ai`, the earlier chat messages, page address, title, visible text, unmatched fields, and any selected-area text go to the ai provider the user chose (with saved emails, phone numbers, addresses, and long answers removed from page-derived text). images and other tabs are sent only if the user attaches them.
 
 data categories not handled:
 - health information

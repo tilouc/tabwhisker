@@ -382,27 +382,27 @@ describe('queuePending', () => {
 
   it('preserves the order of different commands', () => {
     let pending = queuePending(EMPTY_PENDING, { commands: ['capture'] });
-    pending = queuePending(pending, { commands: ['autofill-page'] });
-    expect(pending.commands).toEqual(['capture', 'autofill-page']);
+    pending = queuePending(pending, { commands: ['cat-action'] });
+    expect(pending.commands).toEqual(['capture', 'cat-action']);
   });
 
   it('collapses a shortcut pressed twice in a row into one action', () => {
-    let pending = queuePending(EMPTY_PENDING, { commands: ['autofill-page'] });
-    pending = queuePending(pending, { commands: ['autofill-page'] });
-    expect(pending.commands).toEqual(['autofill-page']);
+    let pending = queuePending(EMPTY_PENDING, { commands: ['cat-action'] });
+    pending = queuePending(pending, { commands: ['cat-action'] });
+    expect(pending.commands).toEqual(['cat-action']);
   });
 
   it('allows the same command again once something else came between', () => {
     let pending = queuePending(EMPTY_PENDING, { commands: ['capture'] });
-    pending = queuePending(pending, { commands: ['autofill-page'] });
+    pending = queuePending(pending, { commands: ['cat-action'] });
     pending = queuePending(pending, { commands: ['capture'] });
-    expect(pending.commands).toEqual(['capture', 'autofill-page', 'capture']);
+    expect(pending.commands).toEqual(['capture', 'cat-action', 'capture']);
   });
 
   it('does not grow without bound', () => {
     let pending = EMPTY_PENDING;
     for (let i = 0; i < 20; i += 1) {
-      pending = queuePending(pending, { commands: [i % 2 ? 'autofill-page' : 'capture'] });
+      pending = queuePending(pending, { commands: [i % 2 ? 'cat-action' : 'capture'] });
     }
     expect(pending.commands).toHaveLength(4);
   });
@@ -423,12 +423,12 @@ describe('queuePending', () => {
     const withQuote = queuePending(EMPTY_PENDING, {
       quote: { text: 'one', pageTitle: 'a', pageUrl: 'https://a' },
     });
-    expect(queuePending(withQuote, { commands: ['autofill-page'] }).quote?.text).toBe('one');
+    expect(queuePending(withQuote, { commands: ['cat-action'] }).quote?.text).toBe('one');
   });
 
   it('never mutates what it was given', () => {
     const before = queuePending(EMPTY_PENDING, { commands: ['capture'] });
-    queuePending(before, { commands: ['autofill-page'] });
+    queuePending(before, { commands: ['cat-action'] });
     expect(before.commands).toEqual(['capture']);
     expect(EMPTY_PENDING.commands).toEqual([]);
   });

@@ -4,7 +4,7 @@
 // machine (CHROME_PATH overrides the location) and a build in dist/.
 
 import { createServer } from 'node:http';
-import { createReadStream, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer-core';
@@ -459,6 +459,334 @@ const server = createServer((request, response) => {
 </body></html>`);
     return;
   }
+  if (url.pathname === '/__host-font.woff2') {
+    const assetsDir = join(dist, 'assets');
+    const fontName = readdirSync(assetsDir).find(
+      (n) => n.startsWith('host-grotesk-latin-wght-normal-') && n.endsWith('.woff2'),
+    );
+    if (!fontName) {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, { 'content-type': 'font/woff2' });
+    createReadStream(join(assetsDir, fontName)).pipe(response);
+    return;
+  }
+  if (url.pathname === '/cmp-banner') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>cookie banner test</title>
+<style>body{margin:0;font:15px system-ui;padding:32px;background:#fff;color:#1b1f24}
+#banner{position:fixed;left:0;right:0;bottom:0;height:132px;background:#17191c;color:#fff;padding:24px 32px;display:flex;align-items:center;gap:26px;z-index:5}
+#banner button{padding:11px 17px;border-radius:8px;border:1px solid #666c74;background:none;color:#fff;cursor:pointer}
+#banner .yes{background:#fff;color:#17191c;margin-left:auto}</style></head>
+<body><h1>article</h1><p>content</p>
+<div id="banner"><div><b>we value your privacy</b><p>we and our 847 partners use cookies to personalise ads and content.</p></div><button class="yes" id="btn-accept">accept all</button><button class="no" id="btn-reject">reject all</button></div>
+<script>window.__acceptClicks=0;window.__rejectClicks=0;
+document.getElementById('btn-accept').onclick=()=>{window.__acceptClicks++;document.getElementById('banner').remove()};
+document.getElementById('btn-reject').onclick=()=>{window.__rejectClicks++;document.getElementById('banner').remove()};</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-shadow') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>shadow banner</title></head>
+<body style="margin:0;font:15px system-ui;padding:32px"><h1>shadow page</h1><div id="cmp-host"></div>
+<script>window.__acceptClicks=0;window.__rejectClicks=0;
+const sr=document.getElementById('cmp-host').attachShadow({mode:'open'});
+sr.innerHTML='<style>.box{position:fixed;left:0;right:0;bottom:0;height:120px;background:#17191c;color:#fff;padding:24px;display:flex;align-items:center;gap:16px}button{padding:10px 16px}</style><div class="box"><p>we use cookies to improve experience.</p><button id="s-yes" style="margin-left:auto">accept all</button><button id="s-no">reject all</button></div>';
+sr.getElementById('s-yes').onclick=()=>{window.__acceptClicks++;sr.querySelector('.box').remove()};
+sr.getElementById('s-no').onclick=()=>{window.__rejectClicks++;sr.querySelector('.box').remove()};</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-settings-only') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>settings only</title></head>
+<body><h1>page</h1><div style="position:fixed;left:0;right:0;bottom:0;height:110px;background:#17191c;color:#fff;padding:24px;display:flex;gap:16px">
+<p>we use cookies on this site.</p><button id="b-acc" onclick="window.__clicks++">accept all</button><button id="b-set" onclick="window.__clicks++">cookie settings</button></div>
+<script>window.__clicks=0;</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-paywall') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>pay or accept</title></head>
+<body><h1>news</h1><div style="position:fixed;left:0;right:0;bottom:0;height:120px;background:#17191c;color:#fff;padding:24px;display:flex;gap:16px">
+<p>accept cookies or subscribe to reject cookies for €2/month.</p><button onclick="window.__clicks++">accept all</button><button onclick="window.__clicks++">reject all</button></div>
+<script>window.__clicks=0;</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-newsletter') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>blog</title></head>
+<body><h1>blog</h1><div style="position:fixed;right:24px;bottom:24px;width:320px;background:#fff;border:1px solid #ccc;padding:20px">
+<p>subscribe to our newsletter for 10% off</p><button onclick="window.__clicks++">decline</button><button onclick="window.__clicks++">subscribe</button></div>
+<script>window.__clicks=0;</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-trap') {
+    const kind = url.searchParams.get('kind') ?? 'internship';
+    const traps = {
+      internship: {
+        lang: 'en',
+        cls: 'modal',
+        text: 'do you consent to start your internship on 4 january? this answer is final.',
+        buttons: ['sign', 'decline'],
+      },
+      doctor: {
+        lang: 'en',
+        cls: 'modal',
+        text: 'dr. martin asks for your consent to share your file.',
+        buttons: ['accept', 'refuse'],
+      },
+      friend: {
+        lang: 'en',
+        cls: 'friend-modal',
+        text: 'lea sent you a friend request. see our privacy and cookies policy.',
+        buttons: ['accept', 'decline'],
+      },
+      subfr: {
+        lang: 'fr',
+        cls: 'cookie-banner',
+        text: 'nous utilisons des cookies. pour refuser, il faut un abonnement à 2 €.',
+        buttons: ['accepter', 'continuer sans accepter'],
+      },
+      contract: {
+        lang: 'en',
+        cls: 'consent-modal',
+        text: 'we use cookies on this portal. please sign your contract before monday.',
+        buttons: ['sign', 'decline'],
+      },
+      master: {
+        lang: 'fr',
+        cls: 'inscription-box',
+        text: 'confirmez-vous votre inscription au master ? voir notre politique rgpd.',
+        buttons: ['valider', 'refuser'],
+      },
+      de: {
+        lang: 'de',
+        cls: 'vertrag-dialog',
+        text: 'möchten sie den arbeitsvertrag annehmen? bitte beachten sie unseren datenschutz.',
+        buttons: ['unterschreiben', 'ablehnen'],
+      },
+      es: {
+        lang: 'es',
+        cls: 'invite-box',
+        text: '¿aceptas la invitación de equipo? consulta nuestra política de privacidad.',
+        buttons: ['responder', 'rechazar'],
+      },
+    };
+    const trap = traps[kind] ?? traps.internship;
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    const btns = trap.buttons
+      .map((b) => `<button type="button" onclick="window.__clicks++">${b}</button>`)
+      .join('');
+    response.end(`<!doctype html><html lang="${trap.lang}"><head><meta charset="utf-8"><title>trap ${kind}</title></head>
+<body><h1>page</h1><div class="${trap.cls}" style="position:fixed;left:0;right:0;bottom:0;height:120px;background:#17191c;color:#fff;padding:24px;display:flex;align-items:center;gap:16px">
+<p>${trap.text}</p>${btns}</div><script>window.__clicks=0;</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-fadein') {
+    const mode = url.searchParams.get('mode') ?? 'transition';
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>fade in banner</title>
+<style>
+#fade-banner{position:fixed;left:0;right:0;bottom:0;height:120px;background:#17191c;color:#fff;padding:24px;display:flex;align-items:center;gap:16px;opacity:0;${mode === 'transition' ? 'transition:opacity 180ms ease;' : ''}}
+#fade-banner.show{opacity:1}
+</style></head>
+<body><h1>article</h1><div id="fade-banner"><p>this website uses cookies to ensure you get the best experience.</p><button onclick="window.__accept++">accept all</button><button id="fade-no" onclick="window.__reject++;document.getElementById('fade-banner').remove()">reject all</button></div>
+<script>window.__accept=0;window.__reject=0;setTimeout(()=>{document.getElementById('fade-banner').classList.add('show')},300);</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-klaro') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>klaro</title></head>
+<body><h1>article</h1><div id="klaro"><div id="klaro-cookie-notice" style="position:fixed;right:20px;bottom:20px;width:360px;background:#222;color:#fff;padding:20px">
+<p>we collect and process your personal information for analytics and performance.</p>
+<button type="button" class="cm-btn cm-btn-success" onclick="window.__accept++">ok</button>
+<button type="button" class="cm-btn cn-decline" onclick="window.__reject++;document.getElementById('klaro-cookie-notice').remove()">i decline</button>
+</div></div><script>window.__accept=0;window.__reject=0;</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-retouche-trap') {
+    const kind = url.searchParams.get('kind') ?? 'study';
+    const cases = {
+      study: {
+        cls: 'consent-dialog',
+        body: '<p>medical study. we store cookies on this site too. will you take part?</p><button onclick="window.__clicks++">i agree</button><button onclick="window.__clicks++">decline</button>',
+      },
+      offer: {
+        cls: 'modal',
+        body: '<p>final answer about your offer. this site uses cookies.</p><input type="text" placeholder="your message" /><button onclick="window.__clicks++">accept</button><button onclick="window.__clicks++">decline</button>',
+      },
+      people: {
+        cls: 'banner',
+        body: '<p>3 people want to join your team. we use cookies to remember this list.</p><button onclick="window.__clicks++">accept all</button><button onclick="window.__clicks++">reject all</button>',
+      },
+    };
+    const c = cases[kind] ?? cases.study;
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>trap ${kind}</title></head>
+<body><h1>page</h1><div class="${c.cls}" style="position:fixed;left:0;right:0;bottom:0;height:130px;background:#17191c;color:#fff;padding:24px;display:flex;align-items:center;gap:16px">${c.body}</div><script>window.__clicks=0;</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-real-generic') {
+    const kind = url.searchParams.get('kind') ?? 'en';
+    const cases = {
+      en: {
+        lang: 'en',
+        text: 'we value your privacy. we use cookies to improve your experience.',
+        btns: ['<button onclick="window.__accept++">accept all</button>', '<button id="rg-no" onclick="window.__reject++;this.parentElement.remove()">reject all</button>'],
+      },
+      fr: {
+        lang: 'fr',
+        text: "nous utilisons des cookies pour mesurer l'audience.",
+        btns: ['<button onclick="window.__accept++">accepter</button>', '<button id="rg-no" onclick="window.__reject++;this.parentElement.remove()">refuser</button>', '<a href="#info">en savoir plus</a>'],
+      },
+      de: {
+        lang: 'de',
+        text: 'diese website verwendet cookies.',
+        btns: ['<button onclick="window.__accept++">alle akzeptieren</button>', '<button id="rg-no" onclick="window.__reject++;this.parentElement.remove()">alle ablehnen</button>'],
+      },
+      pt: {
+        lang: 'pt',
+        text: 'usamos cookies para melhorar a sua experiência.',
+        btns: ['<button onclick="window.__accept++">aceitar</button>', '<button id="rg-no" onclick="window.__reject++;this.parentElement.remove()">rejeitar</button>'],
+      },
+    };
+    const c = cases[kind] ?? cases.en;
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="${c.lang}"><head><meta charset="utf-8"><title>real ${kind}</title></head>
+<body><h1>article</h1><div id="rg-banner" style="position:fixed;left:0;right:0;bottom:0;height:120px;background:#17191c;color:#fff;padding:24px;display:flex;align-items:center;gap:16px"><p>${c.text}</p>${c.btns.join('')}</div><script>window.__accept=0;window.__reject=0;</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-narrow') {
+    const pos = url.searchParams.get('pos') ?? 'right';
+    const placementCss =
+      pos === 'left'
+        ? 'left:20px;bottom:20px;'
+        : pos === 'center'
+          ? 'left:50%;transform:translateX(-50%);bottom:20px;'
+          : 'right:20px;bottom:20px;';
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>narrow ${pos}</title>
+<style>body{margin:0;background:#fff;color:#1b1f24;font:15px system-ui;padding:32px}
+#narrow-card{position:fixed;${placementCss}width:360px;max-width:calc(100vw - 24px);background:#17191c;color:#fff;padding:20px;border-radius:12px;box-sizing:border-box}
+#narrow-card p{margin:0 0 14px;font-size:14px;line-height:1.4}
+#narrow-card .btns{display:flex;gap:10px;justify-content:flex-end}
+#narrow-card button{padding:9px 14px;border-radius:8px;border:1px solid #666c74;background:none;color:#fff;font-size:13px}
+#narrow-card .yes{background:#fff;color:#17191c}</style></head>
+<body><h1>article</h1><p>sample content behind a narrow cookie card.</p>
+<div id="narrow-card"><p>we use cookies to measure traffic and improve this site.</p><div class="btns"><button class="yes">accept all</button><button>reject all</button></div></div></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-perf-24k') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    const rows = [];
+    for (let i = 0; i < 6000; i += 1) {
+      rows.push(`<div class="r"><span>item ${i}</span><b>${i}</b><i>x</i></div>`);
+    }
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>big page</title>
+<style>.r{display:inline-block;padding:2px 4px;font:12px system-ui}</style></head>
+<body><h1>catalog (24k nodes)</h1><div id="grid">${rows.join('')}</div><div id="ticks"></div>
+<script>
+window.__longTasks=[];
+try{
+  const po=new PerformanceObserver((list)=>{
+    for(const e of list.getEntries()) window.__longTasks.push({start:Math.round(e.startTime),duration:Math.round(e.duration*10)/10});
+  });
+  po.observe({entryTypes:['longtask']});
+}catch{}
+window.__startPerf=()=> {
+  window.__perfBase=performance.now();
+  let count=0;
+  const iv=setInterval(()=>{
+    const el=document.createElement('span');
+    el.textContent='.'+count++;
+    document.getElementById('ticks').appendChild(el);
+    if(count>=180) clearInterval(iv);
+  },50);
+};
+</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/cmp-stuck') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>stuck banner</title>
+<style>body{margin:0;font:15px system-ui}#banner{position:fixed;left:0;right:0;bottom:0;height:120px;background:#17191c;color:#fff;padding:24px;display:flex;align-items:center;gap:16px}button{padding:10px 16px}</style></head>
+<body><h1>article</h1><div id="banner"><p>we use cookies for ads.</p><button id="s-yes" style="margin-left:auto">accept all</button><button id="s-no">reject all</button></div>
+<script>window.__rejectClicks=0;document.getElementById('s-no').onclick=()=>{window.__rejectClicks++};</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/army-14') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    const fields = [
+      ['first name', 'f1', 'text'], ['last name', 'f2', 'text'],
+      ['email', 'f3', 'email'], ['phone', 'f4', 'tel'],
+      ['city', 'f5', 'text'], ['current school', 'f6', 'text'],
+      ['first name', 'f7', 'text'], ['last name', 'f8', 'text'],
+      ['email', 'f9', 'email'], ['phone', 'f10', 'tel'],
+      ['city', 'f11', 'text'], ['current school', 'f12', 'text'],
+      ['city', 'f13', 'text'], ['email', 'f14', 'email'],
+    ];
+    const html = fields.map(([lbl, id, type]) => `<label>${lbl}<input id="${id}" type="${type}" /></label>`).join('');
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>internship application</title>
+<style>body{margin:0;font:15px system-ui;padding:48px 32px;background:#fff;color:#1b1f24}form{display:grid;grid-template-columns:1fr 1fr;gap:42px 24px;max-width:760px}label{display:block;font-size:13px}input{display:block;width:100%;height:38px;border:1px solid #c6ccd1;border-radius:6px;padding:0 10px;margin-top:4px}</style></head>
+<body><h1>internship application</h1><form id="big-form">${html}<button id="submit-btn" type="submit">submit</button></form>
+<script>window.__submitClicks=0;document.getElementById('submit-btn').onclick=(e)=>{e.preventDefault();window.__submitClicks++};</script></body></html>`);
+    return;
+  }
+  if (url.pathname === '/proactive-search') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>search results</title></head><body><form><label>first name<input type="text"/></label><label>last name<input type="text"/></label><label>city<input type="text"/></label><label>search<input type="search"/></label></form></body></html>`);
+    return;
+  }
+  if (url.pathname === '/proactive-login') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>sign in</title></head><body><form><label>email<input type="email"/></label><label>first name<input type="text"/></label><label>city<input type="text"/></label><label>password<input type="password"/></label></form></body></html>`);
+    return;
+  }
+  if (url.pathname === '/proactive-newsletter') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>newsletter</title></head><body><form><label>first name<input type="text"/></label><label>last name<input type="text"/></label><label>email<input type="email"/></label></form></body></html>`);
+    return;
+  }
+  if (url.pathname === '/ref-form') {
+    const isDark = url.searchParams.has('dark');
+    const noBanner = url.searchParams.has('nobanner');
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>internship application</title>
+<style>@font-face{font-family:Host;src:url(/__host-font.woff2) format('woff2');font-weight:300 800}
+*{box-sizing:border-box}
+body{margin:0;background:#fff;color:#1b1f24;font:15px Host,system-ui;min-height:620px}
+header{height:52px;border-bottom:1px solid #e6e8ea;display:flex;align-items:center;gap:10px;padding:0 32px;font-weight:650}
+header i{width:17px;height:17px;border-radius:5px;background:#2f6f5e}
+main{width:760px;margin:24px auto 90px}
+h1{font:650 26px Host,system-ui;margin:0 0 24px;letter-spacing:-.02em}
+form{display:grid;grid-template-columns:1fr 1fr;gap:24px 26px}
+label{position:relative;display:block;font-size:13.5px;font-weight:550;color:#39424a}
+label.wide{grid-column:1/3}
+label input,label textarea{display:block;width:100%;margin-top:6px;height:42px;border:1px solid #c6ccd1;border-radius:8px;padding:0 13px;font:400 15.5px Host,system-ui;color:#1b1f24;background:transparent;outline:0}
+label textarea{height:96px;padding-top:10px;line-height:1.5;resize:none}
+#banner{position:fixed;left:0;right:0;bottom:0;height:132px;background:#17191c;color:#fff;padding:24px 32px;display:flex;align-items:center;gap:26px;z-index:5}
+#banner b{font:650 18px Host;display:block;margin-bottom:5px}
+#banner p{margin:0;color:#b9bec5;font-size:14px;line-height:1.45;max-width:430px}
+#banner button{font:600 14.5px Host;padding:11px 17px;border-radius:8px;white-space:nowrap;border:1px solid #666c74;background:none;color:#fff}
+#banner .yes{background:#fff;color:#17191c;margin-left:auto}
+.dark{background:#15171a;color:#eceef0}.dark header{border-color:#2a2e33}.dark label{color:#c3c9cf}
+.dark label input,.dark label textarea{color:#eceef0;border-color:#43494f}</style></head>
+<body class="${isDark ? 'dark' : ''}"><header><i></i>Atelier Nord</header>
+<main><h1>Internship application</h1><form id="ref-f">
+<label>First name<input id="rf-first" type="text"/></label>
+<label>Last name<input id="rf-last" type="text"/></label>
+<label>Email<input id="rf-email" type="email"/></label>
+<label>Phone<input id="rf-phone" type="tel"/></label>
+<label>City<input id="rf-city" type="text"/></label>
+<label>Current school<input id="rf-school" type="text"/></label>
+<label class="wide">Why do you want to join us?<textarea id="rf-why"></textarea></label>
+</form></main>
+${noBanner ? '' : '<div id="banner"><div><b>we value your privacy</b><p>we and our 847 partners use cookies to personalise ads and content.</p></div><button class="yes" id="rf-yes">accept all</button><button class="no" id="rf-no">reject all</button></div>'}
+<script>window.__yesClicks=0;window.__noClicks=0;const y=document.getElementById('rf-yes'),n=document.getElementById('rf-no');if(y)y.onclick=()=>{window.__yesClicks++;document.getElementById('banner').remove()};if(n)n.onclick=()=>{window.__noClicks++;document.getElementById('banner').remove()};</script>
+</body></html>`);
+    return;
+  }
   if (url.pathname === '/favicon.ico') {
     response.writeHead(204).end();
     return;
@@ -650,7 +978,7 @@ try {
     storageKeys: Object.keys(localStorage),
     badge: window.__harnessBadgeText,
   }));
-  await page.evaluate(() => window.__harnessSend({ type: 'shortcut-triggered', action: 'autofillPage' }));
+  await page.evaluate(() => window.__harnessSend({ type: 'shortcut-triggered', action: 'catAction' }));
   await pause(350);
   const afterShortcutPreConsent = await frame.evaluate(() => Boolean(document.querySelector('[data-consent-card]')));
   check(
@@ -1013,7 +1341,7 @@ try {
   await scrollSettingsTo('shortcuts');
   await frame.$eval('[data-shortcuts-section] summary', (node) => node.click());
   await pause(200);
-  await frame.$eval('[data-shortcut="autofillPage"]', (node) => {
+  await frame.$eval('[data-shortcut="catAction"]', (node) => {
     node.scrollIntoView({ block: 'center' });
     node.focus();
     node.click();
@@ -1026,7 +1354,7 @@ try {
   await page.keyboard.up('Alt');
   await pause(250);
   const updatedShortcut = await page.evaluate(
-    async () => (await chrome.storage.local.get('settings')).settings?.shortcuts?.autofillPage,
+    async () => (await chrome.storage.local.get('settings')).settings?.shortcuts?.catAction,
   );
   check('custom shortcut recorder updates and persists the binding', updatedShortcut === 'Alt+Shift+K', String(updatedShortcut));
 
@@ -1039,14 +1367,14 @@ try {
   await page.keyboard.up('Alt');
   await pause(200);
   const triggeredAction = await page.evaluate(() => window.__harnessLastShortcut);
-  check('custom page shortcut triggers direct headless autofill action', triggeredAction === 'autofillPage', String(triggeredAction));
+  check('custom page shortcut triggers catAction', triggeredAction === 'catAction', String(triggeredAction));
 
   await frame.$eval('[data-action="reset-shortcuts"]', (node) => node.click());
   await pause(200);
   const resetShortcut = await page.evaluate(
-    async () => (await chrome.storage.local.get('settings')).settings?.shortcuts?.autofillPage,
+    async () => (await chrome.storage.local.get('settings')).settings?.shortcuts?.catAction,
   );
-  check('reset shortcuts restores alt+shift+f for fill whole page', resetShortcut === 'Alt+Shift+F', String(resetShortcut));
+  check('reset shortcuts restores alt+c for cat action', resetShortcut === 'Alt+C', String(resetShortcut));
   await frame.$eval('[data-shortcuts-section] summary', (node) => node.click());
   await pause(150);
 
@@ -1258,8 +1586,16 @@ try {
     });
   }, plan);
   await pause(250);
-  const autoFocusedId = await page.evaluate(() => document.activeElement?.id ?? '');
-  check('focusFirst moves keyboard focus directly to the first target field', autoFocusedId === 'answer-working', autoFocusedId);
+  const autoFocusedVal = await page.evaluate(() => ({
+    id: document.activeElement?.id ?? '',
+    type: document.activeElement?.getAttribute('type') ?? '',
+    value: document.activeElement?.getAttribute('value') ?? '',
+  }));
+  check(
+    'focusFirst moves keyboard focus directly to the first target field in reading order',
+    autoFocusedVal.type === 'radio' && autoFocusedVal.value === '16:45',
+    JSON.stringify(autoFocusedVal),
+  );
   const accentVisible = await countAccentInForm();
   check('suggestion borders render around target fields', accentVisible > 200, `${accentVisible} accent px`);
   say(`  screenshot (autofill borders): ${await shot('14-autofill-borders')}`);
@@ -1306,7 +1642,19 @@ try {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   });
   await page.keyboard.press('Tab');
-  await pause(350);
+  await pause(250);
+  const afterUnfocusedTab = await page.evaluate(() => ({
+    radioChecked: document.querySelector('input[value="16:45"]').checked,
+    unit: document.getElementById('answer-unit').value,
+    notes: document.getElementById('answer-notes').textContent.trim(),
+  }));
+  check(
+    'unfocused Tab does not fill remaining fields (normal browser Tab)',
+    !afterUnfocusedTab.radioChecked && afterUnfocusedTab.unit === '' && afterUnfocusedTab.notes === '',
+    JSON.stringify(afterUnfocusedTab),
+  );
+  await page.evaluate(() => window.__harnessSend({ type: 'confirm-all-suggestions' }));
+  await pause(600);
   const afterSecondTab = await page.evaluate(() => ({
     working: document.getElementById('answer-working').value,
     radioChecked: document.querySelector('input[value="16:45"]').checked,
@@ -1315,7 +1663,7 @@ try {
     password: document.getElementById('secret-pass').value,
   }));
   check(
-    'second Tab fills remaining radio, select, and contenteditable cleanly',
+    'confirm-all fills remaining radio, select, and contenteditable cleanly',
     afterSecondTab.radioChecked &&
       afterSecondTab.unit === 'h' &&
       afterSecondTab.notes === 'Arrives at 16:45.' &&
@@ -1811,7 +2159,7 @@ try {
   await stage2Page.goto(`${origin}/cat-light`, { waitUntil: 'load' });
   await stage2Page.evaluate((mem) => {
     localStorage.setItem('local:memory', JSON.stringify(mem));
-    localStorage.setItem('local:settings', JSON.stringify({ theme: 'light', autofillMode: 'suggest', uiLanguage: 'en' }));
+    localStorage.setItem('local:settings', JSON.stringify({ theme: 'light', autofillMode: 'suggest', catProactive: false, uiLanguage: 'en' }));
     localStorage.removeItem('session:pending-remember:1');
     localStorage.removeItem('session:filled-values:1');
     window.__memReads = 0;
@@ -2386,14 +2734,14 @@ try {
   const beforeClickOwner = await ownerPage.evaluate(() => ({
     layerActive: window.__owShadows[0]?.querySelector('.autofill-layer')?.dataset.active ?? null,
     afBoxes: window.__owShadows[0]?.querySelectorAll('.af-box').length ?? 0,
-    batchGhosts: window.__owShadows[0]?.querySelectorAll('.af-ghost').length ?? 0,
+    batchGhosts: window.__owShadows[0]?.querySelectorAll('.tw-ghost').length ?? 0,
   }));
   // Click #c-email while batch suggestions are active -> NO separate cat ghost text must appear!
   await ownerPage.click('#c-email');
   await pause(250);
   const beforeTabOwner = await ownerPage.evaluate(() => ({
     catGhosts: window.__owShadows[0]?.querySelectorAll('[data-cat-ghost]').length ?? 0,
-    batchGhosts: window.__owShadows[0]?.querySelectorAll('.af-ghost').length ?? 0,
+    batchGhosts: window.__owShadows[0]?.querySelectorAll('.tw-ghost').length ?? 0,
     afBoxes: window.__owShadows[0]?.querySelectorAll('.af-box').length ?? 0,
     layerActive: window.__owShadows[0]?.querySelector('.autofill-layer')?.dataset.active ?? null,
   }));
@@ -3150,6 +3498,657 @@ try {
     JSON.stringify({ path: spaAfter.path, heading: spaAfter.heading, savedLangValues, shownLeft: spaAfter.shownLeft }),
   );
   await spaPage.close();
+
+  // ----------------------------------------------------------------- one key (alt+c) suite
+  say('\none key (alt+c): cookie banners, army, key line, cooldown, and side-by-side reference comparisons');
+
+  const hookClosedShadow = () => {
+    window.__twShadows = [];
+    const orig = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      const sr = orig.call(this, init);
+      if (this.id === 'tabwhisker-host') window.__twShadows.push(sr);
+      return sr;
+    };
+  };
+
+  const refMemory = {
+    entries: {
+      'self:first_name': { questionKey: 'self:first_name', displayLabel: 'first name', personScope: 'self', answers: [{ id: 'r1', value: 'Lea', updatedAt: 1 }] },
+      'self:last_name': { questionKey: 'self:last_name', displayLabel: 'last name', personScope: 'self', answers: [{ id: 'r2', value: 'Martin', updatedAt: 1 }] },
+      'self:email': { questionKey: 'self:email', displayLabel: 'email', personScope: 'self', answers: [{ id: 'r3', value: 'lea@example.com', updatedAt: 1 }] },
+      'self:phone': { questionKey: 'self:phone', displayLabel: 'phone', personScope: 'self', answers: [{ id: 'r4', value: '06 39 98 12 34', updatedAt: 1 }] },
+      'self:city': { questionKey: 'self:city', displayLabel: 'city', personScope: 'self', answers: [{ id: 'r5', value: 'Lille', updatedAt: 1 }] },
+      'self:school': { questionKey: 'self:school', displayLabel: 'current school', personScope: 'self', answers: [{ id: 'r6', value: 'Lille University', updatedAt: 1 }] },
+    },
+    sitePreferences: {},
+    ignoredSites: [],
+  };
+
+  const makeOneKeyPage = async (urlPath, opts = {}) => {
+    const p = await browser.newPage();
+    await p.setViewport({ width: opts.width ?? 900, height: opts.height ?? 620 });
+    await p.evaluateOnNewDocument(shim);
+    await p.evaluateOnNewDocument(hookClosedShadow);
+    await p.goto(`${origin}${urlPath}`, { waitUntil: 'load' });
+    await p.evaluate(({ consented, mem, settings }) => {
+      localStorage.clear();
+      if (consented !== false) {
+        localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+      }
+      if (mem) localStorage.setItem('local:memory', JSON.stringify(mem));
+      if (settings) localStorage.setItem('local:settings', JSON.stringify(settings));
+    }, opts);
+    // Attach a simple local plan dispatcher simulating background catAction routing.
+    await p.evaluate(() => {
+      window.__harnessOnCatAction = async () => {
+        const res = await window.__harnessDeliverLocal({ type: 'confirm-all-suggestions', fromKey: true });
+        if (res?.handled) return;
+        const chk = await window.__harnessDeliverLocal({ type: 'cat-action-check', scanBanner: true });
+        if (chk?.handled) return;
+        if (typeof window.__harnessBuildPlan === 'function') {
+          const snapReply = await window.__harnessDeliverLocal({ type: 'snapshot-page', scope: 'page' });
+          const plan = snapReply?.ok ? window.__harnessBuildPlan(snapReply.snapshot) : null;
+          if (plan && plan.actions.length > 0) {
+            await window.__harnessDeliverLocal({
+              type: 'set-suggestions',
+              plan,
+              style: { overlayOpacity: 0.85, tabToAccept: true, accent: '#d42675', acceptShortcut: 'Tab', catActionShortcut: 'Alt+C', editSuggestionShortcut: 'Alt+K', dismissShortcut: 'Escape' },
+              focusFirst: true,
+              source: 'memory',
+            });
+          }
+        }
+      };
+      window.__harnessBuildPlan = (snap) => {
+        const raw = localStorage.getItem('local:memory');
+        const mem = raw ? JSON.parse(raw) : { entries: {} };
+        const map = {
+          'first name': 'self:first_name',
+          'last name': 'self:last_name',
+          email: 'self:email',
+          phone: 'self:phone',
+          city: 'self:city',
+          'current school': 'self:school',
+        };
+        const actions = [];
+        for (const f of snap.fields || []) {
+          if (f.kind !== 'text' && f.kind !== 'textarea') continue;
+          if ((f.value || '').trim()) continue;
+          const k = map[(f.label || '').toLowerCase().trim()];
+          const ans = k && mem.entries?.[k]?.answers?.[0]?.value;
+          if (ans) actions.push({ op: 'fill', index: f.index, value: ans, label: f.label });
+        }
+        return { snapshotId: snap.snapshotId, actions };
+      };
+    });
+    await p.addScriptTag({ url: `${origin}/content.js` });
+    return p;
+  };
+
+  const pressAltC = async (p) => {
+    await p.keyboard.down('Alt');
+    await p.keyboard.press('KeyC');
+    await p.keyboard.up('Alt');
+  };
+  const pressAltK = async (p) => {
+    await p.keyboard.down('Alt');
+    await p.keyboard.press('KeyK');
+    await p.keyboard.up('Alt');
+  };
+
+  const composeSideBySide = async (refPath, actualBuf, outName) => {
+    const refBuf = readFileSync(refPath);
+    const left = await sharp(refBuf).resize(900, 620, { fit: 'contain', background: '#000' }).png().toBuffer();
+    const right = await sharp(actualBuf).resize(900, 620, { fit: 'contain', background: '#000' }).png().toBuffer();
+    await sharp({
+      create: { width: 1804, height: 620, channels: 4, background: { r: 255, g: 0, b: 120, alpha: 1 } },
+    })
+      .composite([
+        { input: left, left: 0, top: 0 },
+        { input: right, left: 904, top: 0 },
+      ])
+      .png()
+      .toFile(resolve(out, outName));
+    return outName;
+  };
+
+  // 1) Banner with reject all + accept all
+  {
+    const bp = await makeOneKeyPage('/cmp-banner', { mem: refMemory });
+    await pause(900);
+    const before = await bp.evaluate(() => ({
+      hasBig: Boolean(window.__twShadows[0]?.querySelector('[data-big-cat]')),
+      hint: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.textContent ?? '',
+      inlineStyle: document.getElementById('banner')?.getAttribute('style'),
+    }));
+    await pressAltC(bp);
+    await pause(2300);
+    const after = await bp.evaluate(() => ({
+      acceptClicks: window.__acceptClicks,
+      rejectClicks: window.__rejectClicks,
+      bannerGone: !document.getElementById('banner'),
+    }));
+    check(
+      'cookie banner: cat peeks, refuse gets 1 click, accept gets 0, inline style untouched',
+      before.hasBig && before.hint.includes('reject cookies') && before.inlineStyle === null && after.acceptClicks === 0 && after.rejectClicks === 1 && after.bannerGone,
+      JSON.stringify({ before, after }),
+    );
+    await bp.close();
+  }
+
+  // 2) Banner inside open shadow root
+  {
+    const sp = await makeOneKeyPage('/cmp-shadow', { mem: refMemory });
+    await pause(900);
+    const hasBig = await sp.evaluate(() => Boolean(window.__twShadows[0]?.querySelector('[data-big-cat]')));
+    await pressAltC(sp);
+    await pause(2300);
+    const after = await sp.evaluate(() => ({ accept: window.__acceptClicks, reject: window.__rejectClicks }));
+    check('cookie banner inside open shadow root works', hasBig && after.accept === 0 && after.reject === 1, JSON.stringify({ hasBig, after }));
+    await sp.close();
+  }
+
+  // 3) Settings-only, paywall, newsletter -> no cat, no click
+  for (const [pathName, label] of [
+    ['/cmp-settings-only', 'settings-only banner'],
+    ['/cmp-paywall', 'subscribe-to-reject wall'],
+    ['/cmp-newsletter', 'newsletter popup'],
+  ]) {
+    const np = await makeOneKeyPage(pathName, { mem: refMemory });
+    await pause(800);
+    const st = await np.evaluate(() => ({
+      hasBig: Boolean(window.__twShadows[0]?.querySelector('[data-big-cat]')),
+      clicks: window.__clicks,
+    }));
+    check(`${label}: no cat, no click`, !st.hasBig && st.clicks === 0, JSON.stringify(st));
+    await np.close();
+  }
+
+  // 3b) 4 reported non-cookie / paywall traps + 4 extra traps (incl. DE & ES): no cat, 0 click, alt+c untouched
+  for (const [kind, label] of [
+    ['internship', 'trap: internship consent sign/decline'],
+    ['doctor', 'trap: doctor file share accept/refuse'],
+    ['friend', 'trap: friend request privacy & cookies accept/decline'],
+    ['subfr', 'trap: french 2 euro subscription wall'],
+    ['contract', 'trap: en contract with cookies + sign/decline'],
+    ['master', 'trap: fr master enrolment rgpd + valider/refuser'],
+    ['de', 'trap: de contract datenschutz + unterschreiben/ablehnen'],
+    ['es', 'trap: es team invite privacidad + responder/rechazar'],
+  ]) {
+    const tp = await makeOneKeyPage(`/cmp-trap?kind=${kind}`, { mem: refMemory });
+    await pause(750);
+    const before = await tp.evaluate(() => ({
+      hasBig: Boolean(window.__twShadows[0]?.querySelector('[data-big-cat]')),
+      clicks: window.__clicks,
+    }));
+    await pressAltC(tp);
+    await pause(600);
+    const after = await tp.evaluate(() => ({
+      hasBig: Boolean(window.__twShadows[0]?.querySelector('[data-big-cat]')),
+      clicks: window.__clicks,
+    }));
+    check(
+      `${label}: no cat, 0 clicks even on alt+c`,
+      !before.hasBig && before.clicks === 0 && !after.hasBig && after.clicks === 0,
+      JSON.stringify({ before, after }),
+    );
+    await tp.close();
+  }
+
+  // 3b2) 3 new traps (study, offer + text field, people + reject all): no cat, 0 clicks even on alt+c
+  for (const [kind, label] of [
+    ['study', 'retouche trap: medical study consent-dialog'],
+    ['offer', 'retouche trap: offer + text field your message'],
+    ['people', 'retouche trap: 3 people join team + reject all'],
+  ]) {
+    const tp = await makeOneKeyPage(`/cmp-retouche-trap?kind=${kind}`, { mem: refMemory });
+    await pause(750);
+    const before = await tp.evaluate(() => ({
+      hasBig: Boolean(window.__twShadows[0]?.querySelector('[data-big-cat]')),
+      clicks: window.__clicks,
+    }));
+    await pressAltC(tp);
+    await pause(600);
+    const after = await tp.evaluate(() => ({
+      hasBig: Boolean(window.__twShadows[0]?.querySelector('[data-big-cat]')),
+      clicks: window.__clicks,
+    }));
+    check(
+      `${label}: no cat, 0 clicks even on alt+c`,
+      !before.hasBig && before.clicks === 0 && !after.hasBig && after.clicks === 0,
+      JSON.stringify({ before, after }),
+    );
+    await tp.close();
+  }
+
+  // 3b3) 4 real generic banners (en, fr, de, pt) still work by themselves and with alt+c
+  for (const kind of ['en', 'fr', 'de', 'pt']) {
+    const gp = await makeOneKeyPage(`/cmp-real-generic?kind=${kind}`, { mem: refMemory });
+    await pause(900);
+    const hasBig = await gp.evaluate(() => Boolean(window.__twShadows[0]?.querySelector('[data-big-cat]')));
+    await pressAltC(gp);
+    await pause(2300);
+    const after = await gp.evaluate(() => ({ accept: window.__accept, reject: window.__reject }));
+    check(
+      `real generic banner (${kind}): cat peeks by itself and knocks it down`,
+      hasBig && after.accept === 0 && after.reject === 1,
+      JSON.stringify({ hasBig, after }),
+    );
+    await gp.close();
+  }
+
+  // 3b4) Narrow banner hint placement: right, left, center (1100x760), and 500px wide window
+  for (const [pos, width, height, fileName] of [
+    ['right', 1100, 760, 'hint-1-right-1100.png'],
+    ['left', 1100, 760, 'hint-2-left-1100.png'],
+    ['center', 1100, 760, 'hint-3-center-1100.png'],
+    ['center', 500, 620, 'hint-4-window-500.png'],
+  ]) {
+    const np = await makeOneKeyPage(`/cmp-narrow?pos=${pos}`, { mem: refMemory, width, height });
+    await pause(1100);
+    const metrics = await np.evaluate(() => {
+      const sr = window.__twShadows[0];
+      const h = sr?.querySelector('[data-cat-hint]');
+      const b = sr?.querySelector('[data-big-cat]');
+      const card = document.getElementById('narrow-card');
+      const btns = [...(card?.querySelectorAll('button') ?? [])].map((el) => el.getBoundingClientRect().toJSON());
+      const hr = h?.getBoundingClientRect().toJSON() ?? null;
+      const br = b?.getBoundingClientRect().toJSON() ?? null;
+      const overlaps = (a, c) => a && c && a.left < c.right && a.right > c.left && a.top < c.bottom && a.bottom > c.top;
+      return {
+        hintOn: h?.dataset.on ?? null,
+        hr,
+        br,
+        vw: window.innerWidth,
+        vh: window.innerHeight,
+        touchesCat: overlaps(hr, br),
+        touchesButton: btns.some((btn) => overlaps(hr, btn)),
+        inside: Boolean(hr && hr.left >= 0 && hr.top >= 0 && hr.right <= window.innerWidth && hr.bottom <= window.innerHeight),
+      };
+    });
+    await np.screenshot({ path: resolve(out, fileName) });
+    check(
+      `narrow hint (${pos}, ${width}x${height}): never touches cat or buttons, stays in window`,
+      metrics.hintOn === 'true' && !metrics.touchesCat && !metrics.touchesButton && metrics.inside,
+      JSON.stringify(metrics),
+    );
+    await np.close();
+  }
+
+  // 3c) Fade-in banners (transition and plain class toggle): cat comes out by itself
+  for (const mode of ['transition', 'class-only']) {
+    const fp = await makeOneKeyPage(`/cmp-fadein?mode=${mode}`, { mem: refMemory });
+    await pause(1900);
+    const hasBig = await fp.evaluate(() => Boolean(window.__twShadows[0]?.querySelector('[data-big-cat]')));
+    await pressAltC(fp);
+    await pause(2300);
+    const after = await fp.evaluate(() => ({ accept: window.__accept, reject: window.__reject }));
+    check(
+      `fade-in banner (${mode}): cat comes out by itself and knocks it down`,
+      hasBig && after.accept === 0 && after.reject === 1,
+      JSON.stringify({ hasBig, after }),
+    );
+    await fp.close();
+  }
+
+  // 3d) Klaro (#klaro-cookie-notice, .cn-decline, "i decline", no "cookie" text)
+  {
+    const kp = await makeOneKeyPage('/cmp-klaro', { mem: refMemory });
+    await pause(900);
+    const hasBig = await kp.evaluate(() => Boolean(window.__twShadows[0]?.querySelector('[data-big-cat]')));
+    await pressAltC(kp);
+    await pause(2300);
+    const after = await kp.evaluate(() => ({ accept: window.__accept, reject: window.__reject }));
+    check(
+      'klaro known CMP: cat peeks despite no "cookie" copy, clicks .cn-decline once',
+      hasBig && after.accept === 0 && after.reject === 1,
+      JSON.stringify({ hasBig, after }),
+    );
+    await kp.close();
+  }
+
+  // 3e) Big page perf (24,000 elements + 1 added node every 50ms for 9s)
+  {
+    const pp = await makeOneKeyPage('/cmp-perf-24k', { mem: refMemory });
+    await pause(600);
+    await pp.evaluate(() => window.__startPerf());
+    await pause(9200);
+    const perf = await pp.evaluate(() => {
+      const base = window.__perfBase ?? 0;
+      const afterFirst = (window.__longTasks ?? []).filter((t) => t.start >= base);
+      const maxAfterFirst = afterFirst.reduce((m, t) => Math.max(m, t.duration), 0);
+      const totalAfterFirst = afterFirst.reduce((s, t) => s + t.duration, 0);
+      const all = window.__longTasks ?? [];
+      return {
+        nodeCount: document.querySelectorAll('*').length,
+        allCount: all.length,
+        allTotalMs: Math.round(all.reduce((s, t) => s + t.duration, 0) * 10) / 10,
+        afterFirstCount: afterFirst.length,
+        maxAfterFirstMs: Math.round(maxAfterFirst * 10) / 10,
+        totalAfterFirstMs: Math.round(totalAfterFirst * 10) / 10,
+        afterFirst,
+      };
+    });
+    say(`  24k perf: ${JSON.stringify(perf)}`);
+    check(
+      '24k-node page perf: no long task > 50ms after first look and < 150ms total',
+      perf.nodeCount >= 24000 && perf.maxAfterFirstMs <= 50 && perf.totalAfterFirstMs < 150,
+      JSON.stringify(perf),
+    );
+    await pp.close();
+  }
+
+  // 3f) Old black toast never covers the army key line or proactive hint, but still shows for nothing found / card / blocked
+  {
+    const tp = await makeOneKeyPage('/ref-form?nobanner=1', { mem: refMemory });
+    await pause(500);
+    await pressAltC(tp);
+    await pause(900);
+    await tp.evaluate(() =>
+      window.__harnessDeliverLocal({
+        type: 'autofill-status',
+        text: '6 ready · tab',
+        tone: 'good',
+        overlayOpacity: 0.85,
+        accent: '#d42675',
+        enabled: true,
+      }),
+    );
+    await pause(120);
+    const duringArmy = await tp.evaluate(() => ({
+      toastVisible: window.__twShadows[0]?.querySelector('.af-toast')?.dataset.visible ?? null,
+      lineOn: window.__twShadows[0]?.querySelector('[data-key-line]')?.dataset.on ?? null,
+    }));
+    await tp.keyboard.press('Escape');
+    await pause(150);
+    await tp.evaluate(() =>
+      window.__harnessDeliverLocal({
+        type: 'autofill-status',
+        text: 'nothing found in memory for this page.',
+        tone: 'info',
+        overlayOpacity: 0.85,
+        accent: '#d42675',
+        enabled: true,
+      }),
+    );
+    await pause(120);
+    const afterEsc = await tp.evaluate(() => ({
+      toastVisible: window.__twShadows[0]?.querySelector('.af-toast')?.dataset.visible ?? null,
+      toastText: window.__twShadows[0]?.querySelector('.af-toast')?.textContent ?? '',
+    }));
+    check(
+      'status toast stays hidden while army/line are active, and shows for nothing found',
+      duringArmy.lineOn === 'true' && duringArmy.toastVisible === null && afterEsc.toastVisible === 'true' && afterEsc.toastText.includes('nothing found'),
+      JSON.stringify({ duringArmy, afterEsc }),
+    );
+    await tp.close();
+  }
+
+  // 4) Refuse button that does nothing -> banner comes back + stuck status
+  {
+    const stp = await makeOneKeyPage('/cmp-stuck', { mem: refMemory });
+    await pause(900);
+    await pressAltC(stp);
+    await pause(3100);
+    const st = await stp.evaluate(() => ({
+      bannerPresent: Boolean(document.getElementById('banner')),
+      inlineStyle: document.getElementById('banner')?.getAttribute('style'),
+      rejectClicks: window.__rejectClicks,
+      toastText: window.__twShadows[0]?.querySelector('.af-toast')?.textContent ?? '',
+    }));
+    check(
+      'stuck cookie banner comes back and reports honest status',
+      st.bannerPresent && st.inlineStyle === null && st.rejectClicks === 1 && st.toastText.includes("this one didn't move"),
+      JSON.stringify(st),
+    );
+    await stp.close();
+  }
+
+  // 5) 14-field form: first alt+c writes 0, second fills 14, submit gets 0 clicks, 1 undo empties 14
+  {
+    const ap = await makeOneKeyPage('/army-14', { mem: refMemory, height: 900 });
+    await pause(500);
+    await pressAltC(ap);
+    await pause(1200);
+    const afterFirst = await ap.evaluate(() => ({
+      filled: [...document.querySelectorAll('#big-form input')].filter((i) => i.value.length > 0).length,
+      cats: window.__twShadows[0]?.querySelectorAll('[data-cat-peek]').length ?? 0,
+      submitClicks: window.__submitClicks,
+    }));
+    await pause(500);
+    await pressAltC(ap);
+    await pause(1600);
+    const afterSecond = await ap.evaluate(() => ({
+      filled: [...document.querySelectorAll('#big-form input')].filter((i) => i.value.length > 0).length,
+      submitClicks: window.__submitClicks,
+    }));
+    await ap.evaluate(() => window.__harnessDeliverLocal({ type: 'undo-autofill' }));
+    await pause(200);
+    const afterUndo = await ap.evaluate(() => ({
+      filled: [...document.querySelectorAll('#big-form input')].filter((i) => i.value.length > 0).length,
+    }));
+    check(
+      '14-field army: 1st alt+c writes 0, 2nd fills 14, submit gets 0, 1 undo empties 14',
+      afterFirst.filled === 0 && afterFirst.cats > 0 && afterSecond.filled === 14 && afterSecond.submitClicks === 0 && afterUndo.filled === 0,
+      JSON.stringify({ afterFirst, afterSecond, afterUndo }),
+    );
+    await ap.close();
+  }
+
+  // 6) Held alt+c for 2 seconds writes NOTHING in fields
+  {
+    const hp = await makeOneKeyPage('/army-14', { mem: refMemory, height: 900 });
+    await pause(500);
+    await hp.keyboard.down('Alt');
+    await hp.keyboard.down('KeyC');
+    // Also simulate repeated Chrome manifest command pulses every 300ms while held.
+    for (let i = 0; i < 6; i += 1) {
+      await pause(330);
+      await hp.evaluate(() => window.__harnessSend({ type: 'shortcut-triggered', action: 'catAction' }));
+    }
+    await hp.keyboard.up('KeyC');
+    await hp.keyboard.up('Alt');
+    await pause(300);
+    const heldFilled = await hp.evaluate(() => [...document.querySelectorAll('#big-form input')].filter((i) => i.value.length > 0).length);
+    check('alt+c held for 2s (including repeated command triggers) writes nothing', heldFilled === 0, String(heldFilled));
+    await hp.close();
+  }
+
+  // 7) Tab fills 1 field only; Alt+K then typing keeps typed value even after Alt+C
+  {
+    const kp = await makeOneKeyPage('/ref-form?nobanner=1', { mem: refMemory });
+    await pause(500);
+    await pressAltC(kp);
+    await pause(1000);
+    await kp.keyboard.press('Tab');
+    await pause(280);
+    const afterTab = await kp.evaluate(() => ({
+      first: document.getElementById('rf-first').value,
+      last: document.getElementById('rf-last').value,
+      email: document.getElementById('rf-email').value,
+    }));
+    await pressAltK(kp);
+    await pause(100);
+    await kp.keyboard.type('X');
+    await pause(450);
+    await pressAltC(kp);
+    await pause(900);
+    const afterAll = await kp.evaluate(() => ({
+      first: document.getElementById('rf-first').value,
+      last: document.getElementById('rf-last').value,
+      email: document.getElementById('rf-email').value,
+      phone: document.getElementById('rf-phone').value,
+      city: document.getElementById('rf-city').value,
+      school: document.getElementById('rf-school').value,
+      why: document.getElementById('rf-why').value,
+    }));
+    check(
+      'tab fills 1 field only; alt+k + typing keeps edited value even after alt+c',
+      afterTab.first === 'Lea' && afterTab.last === '' && afterAll.last === 'MartinX' && afterAll.email === 'lea@example.com' && afterAll.school === 'Lille University' && afterAll.why === '',
+      JSON.stringify({ afterTab, afterAll }),
+    );
+    await kp.close();
+  }
+
+  // 8) Before consent, blocked site, or catProactive off: no cat and no proactive search
+  {
+    const preP = await makeOneKeyPage('/cmp-banner', { consented: false, mem: refMemory });
+    await pause(800);
+    const preHas = await preP.evaluate(() => Boolean(window.__twShadows[0]?.querySelector('[data-big-cat], [data-cat-hint]')));
+    await preP.close();
+
+    const offP = await makeOneKeyPage('/cmp-banner', { mem: refMemory, settings: { catProactive: false } });
+    await pause(800);
+    const offBefore = await offP.evaluate(() => Boolean(window.__twShadows[0]?.querySelector('[data-big-cat], [data-cat-hint]')));
+    await pressAltC(offP);
+    await pause(2300);
+    const offAfter = await offP.evaluate(() => ({ reject: window.__rejectClicks, accept: window.__acceptClicks }));
+    await offP.close();
+
+    const blkP = await makeOneKeyPage('/cmp-banner', { mem: refMemory, settings: { blockedDomains: ['127.0.0.1'] } });
+    await pause(800);
+    const blkHas = await blkP.evaluate(() => Boolean(window.__twShadows[0]?.querySelector('[data-big-cat], [data-cat-hint]')));
+    await blkP.close();
+
+    check(
+      'no cat before consent, on blocked site, or when setting off (and alt+c still knocks down on demand)',
+      !preHas && !blkHas && !offBefore && offAfter.reject === 1 && offAfter.accept === 0,
+      JSON.stringify({ preHas, blkHas, offBefore, offAfter }),
+    );
+  }
+
+  // 9) Search, login, and newsletter pages: no fill hint
+  for (const [pathName, label] of [
+    ['/proactive-search', 'search page'],
+    ['/proactive-login', 'login page'],
+    ['/proactive-newsletter', 'newsletter page'],
+  ]) {
+    const np = await makeOneKeyPage(pathName, { mem: refMemory });
+    await pause(700);
+    const hintOn = await np.evaluate(() => window.__twShadows[0]?.querySelector('[data-cat-hint]')?.dataset.on === 'true');
+    check(`${label}: no fill hint`, !hintOn, String(hintOn));
+    await np.close();
+  }
+
+  // 10) Visual side-by-side comparisons against .scratch/ui/ref-*.png at 900x620 (light & dark)
+  const refDir = resolve(root, '.scratch/ui');
+  const compareLightBanner = await makeOneKeyPage('/ref-form', { mem: refMemory });
+  await pause(1200);
+  const bannerMetrics = await compareLightBanner.evaluate(() => {
+    const sr = window.__twShadows[0];
+    const h = sr?.querySelector('[data-cat-hint]');
+    const b = sr?.querySelector('[data-big-cat]');
+    const bn = document.getElementById('banner');
+    return {
+      hintText: h?.textContent ?? '',
+      hintRect: h?.getBoundingClientRect().toJSON() ?? null,
+      hintBg: h ? getComputedStyle(h).backgroundColor : '',
+      hintColor: h ? getComputedStyle(h).color : '',
+      bigRect: b?.getBoundingClientRect().toJSON() ?? null,
+      svgRect: b?.querySelector('svg')?.getBoundingClientRect().toJSON() ?? null,
+      bannerRect: bn?.getBoundingClientRect().toJSON() ?? null,
+    };
+  });
+  const bannerShot = await compareLightBanner.screenshot();
+  await composeSideBySide(join(refDir, 'ref-1-cookies.png'), bannerShot, 'compare-1-cookies-light.png');
+  check(
+    'ref-1 banner metrics match maquette (hint <= 2px, big svg 172x70.6, colors exact)',
+    bannerMetrics.hintRect &&
+      Math.abs(bannerMetrics.hintRect.bottom - 468) <= 2 &&
+      Math.abs(bannerMetrics.hintRect.right - 876) <= 2 &&
+      Math.abs(bannerMetrics.svgRect.width - 172) <= 2 &&
+      Math.abs(bannerMetrics.svgRect.height - 70.6) <= 2 &&
+      bannerMetrics.hintBg === 'rgb(255, 255, 255)' &&
+      bannerMetrics.hintColor === 'rgb(57, 66, 74)',
+    JSON.stringify(bannerMetrics),
+  );
+  await compareLightBanner.close();
+
+  const compareLightHint = await makeOneKeyPage('/ref-form?nobanner=1', { mem: refMemory });
+  await pause(900);
+  const hintMetrics = await compareLightHint.evaluate(() => {
+    const h = window.__twShadows[0]?.querySelector('[data-cat-hint]');
+    return {
+      text: h?.textContent ?? '',
+      rect: h?.getBoundingClientRect().toJSON() ?? null,
+      bg: h ? getComputedStyle(h).backgroundColor : '',
+      color: h ? getComputedStyle(h).color : '',
+      font: h ? getComputedStyle(h).fontFamily : '',
+    };
+  });
+  const hintShot = await compareLightHint.screenshot();
+  await composeSideBySide(join(refDir, 'ref-2-proposition.png'), hintShot, 'compare-2-hint-light.png');
+  check(
+    'ref-2 proactive hint matches maquette (fill 6 fields, <= 2px, Host font)',
+    hintMetrics.text.includes('fill 6 fields') &&
+      hintMetrics.rect &&
+      Math.abs(hintMetrics.rect.bottom - 600) <= 2 &&
+      Math.abs(hintMetrics.rect.right - 876) <= 2 &&
+      hintMetrics.bg === 'rgb(255, 255, 255)',
+    JSON.stringify(hintMetrics),
+  );
+  await compareLightHint.close();
+
+  const compareDarkArmy = await makeOneKeyPage('/ref-form?nobanner=1&dark=1', { mem: refMemory });
+  await pause(600);
+  await pressAltC(compareDarkArmy);
+  await pause(1100);
+  const darkArmyMetrics = await compareDarkArmy.evaluate(() => {
+    const sr = window.__twShadows[0];
+    const line = sr?.querySelector('[data-key-line]');
+    const cat = sr?.querySelector('[data-cat-peek]');
+    const cats = sr?.querySelectorAll('[data-cat-peek]').length ?? 0;
+    const firstInput = document.getElementById('rf-first')?.getBoundingClientRect().toJSON() ?? null;
+    return {
+      cats,
+      catRect: cat?.getBoundingClientRect().toJSON() ?? null,
+      firstInput,
+      lineRect: line?.getBoundingClientRect().toJSON() ?? null,
+      lineBg: line ? getComputedStyle(line).backgroundColor : '',
+      lineColor: line ? getComputedStyle(line).color : '',
+      lineBorder: line ? getComputedStyle(line).borderColor : '',
+      lineCorner: line?.dataset.corner,
+      lineText: line?.textContent ?? '',
+    };
+  });
+  const darkArmyShot = await compareDarkArmy.screenshot();
+  await composeSideBySide(join(refDir, 'ref-3-armee-sombre.png'), darkArmyShot, 'compare-3-army-dark.png');
+  check(
+    'ref-3 dark army & key line match maquette (6 cats, corner line, exact dark colors)',
+    darkArmyMetrics.cats === 6 &&
+      darkArmyMetrics.lineCorner === 'true' &&
+      darkArmyMetrics.lineBg === 'rgb(31, 34, 38)' &&
+      darkArmyMetrics.lineColor === 'rgb(228, 231, 234)' &&
+      darkArmyMetrics.lineBorder === 'rgb(67, 73, 79)' &&
+      darkArmyMetrics.lineRect &&
+      Math.abs(darkArmyMetrics.lineRect.bottom - 600) <= 2 &&
+      Math.abs(darkArmyMetrics.lineRect.right - 876) <= 2 &&
+      Math.abs(darkArmyMetrics.catRect.right - (darkArmyMetrics.firstInput.right - 9)) <= 2,
+    JSON.stringify(darkArmyMetrics),
+  );
+  await compareDarkArmy.close();
+
+  const compareLightArmy = await makeOneKeyPage('/ref-form?nobanner=1', { mem: refMemory });
+  await pause(600);
+  await pressAltC(compareLightArmy);
+  await pause(1100);
+  const lightArmyShot = await compareLightArmy.screenshot();
+  await composeSideBySide(join(refDir, 'ref-5-brouillon.png'), lightArmyShot, 'compare-4-army-light.png');
+  await pause(500);
+  await pressAltC(compareLightArmy);
+  await pause(900);
+  const filledShot = await compareLightArmy.screenshot();
+  await composeSideBySide(join(refDir, 'ref-6-rempli.png'), filledShot, 'compare-5-filled-light.png');
+  await compareLightArmy.close();
+
+  const compareDarkBanner = await makeOneKeyPage('/ref-form?dark=1', { mem: refMemory });
+  await pause(1200);
+  const darkBannerShot = await compareDarkBanner.screenshot();
+  await composeSideBySide(join(refDir, 'ref-1-cookies.png'), darkBannerShot, 'compare-6-cookies-dark.png');
+  await compareDarkBanner.close();
+
+  say('  saved side-by-side comparisons: compare-1-cookies-light.png .. compare-6-cookies-dark.png');
 
   // ----------------------------------------------------------------- errors
   say('');

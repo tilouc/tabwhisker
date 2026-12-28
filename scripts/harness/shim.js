@@ -230,7 +230,30 @@
       case 'autofill-status':
       case 'apply-autofill':
       case 'undo-autofill':
+      case 'confirm-all-suggestions':
+      case 'edit-suggestion':
+      case 'cat-action-check':
+      case 'check-card-field':
         return deliverLocal(message);
+      case 'get-host-font': {
+        try {
+          const res = await fetch(`${BASE}/__host-font.woff2`);
+          if (!res.ok) return { ok: false };
+          const bytes = new Uint8Array(await res.arrayBuffer());
+          let binary = '';
+          const chunk = 0x8000;
+          for (let i = 0; i < bytes.length; i += chunk) {
+            binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+          }
+          return { ok: true, base64: btoa(binary) };
+        } catch {
+          return { ok: false };
+        }
+      }
+      case 'has-any-card-field': {
+        const topReply = await deliverLocal({ type: 'check-card-field' });
+        return { ok: true, hasCard: topReply?.hasCard === true };
+      }
       case 'shortcut-triggered':
         if (!isConsentedInHarness()) {
           windowOpenMem = true;
@@ -238,6 +261,11 @@
           return { ok: true };
         }
         window.__harnessLastShortcut = message.action;
+        if (message.action === 'catAction' && typeof window.__harnessOnCatAction === 'function') {
+          await window.__harnessOnCatAction();
+        } else if (message.action === 'undoAutofill') {
+          await deliverLocal({ type: 'undo-autofill' });
+        }
         return { ok: true };
       case 'open-chrome-shortcuts':
         return { ok: true };

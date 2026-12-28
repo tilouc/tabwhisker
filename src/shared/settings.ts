@@ -39,6 +39,8 @@ export interface Settings {
   accent: string;
   /** `suggest` shows borders + Tab/button accept; `auto` fills immediately; `off` disables DOM snapshots. */
   autofillMode: AutofillMode;
+  /** when true, tabwhisker looks for cookie banners and 3+ known form fields on its own. */
+  catProactive: boolean;
   /** separate free-text notes sent ONLY when the user calls the AI; never populates memory rows automatically. */
   aiNotes: string;
   /** user-editable keyboard shortcuts for direct page actions and overlay controls. */
@@ -79,6 +81,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
   accent: DEFAULT_ACCENT,
   autofillMode: 'suggest',
+  catProactive: true,
   aiNotes: '',
   shortcuts: { ...DEFAULT_SHORTCUTS },
   blockedDomains: [],
@@ -156,6 +159,10 @@ export function coerceSettings(raw: unknown): Settings {
     autofillMode: isAutofillMode(input.autofillMode)
       ? input.autofillMode
       : DEFAULT_SETTINGS.autofillMode,
+    catProactive:
+      typeof rawInput.catProactive === 'boolean'
+        ? rawInput.catProactive
+        : DEFAULT_SETTINGS.catProactive,
     aiNotes,
     shortcuts: coerceShortcuts(input.shortcuts),
     blockedDomains: sanitizeBlockedDomains(input.blockedDomains),

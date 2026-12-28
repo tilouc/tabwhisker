@@ -686,45 +686,28 @@ export function describeAction(action: AutofillAction): string {
 }
 
 /**
- * chooses which actions execute on the current Tab press in suggest mode:
- * - if a target control is focused, execute only that action (field-by-field).
- * - if a trailing step-progression button (`op: 'click'`, e.g. Next/Suivant)
- *   exists after earlier selections/fills, execute the selections/fills on this
- *   Tab press and keep the step button for the next Tab press.
- * - if the next action itself is a `click` button, execute one button per Tab.
- * - otherwise (unfocused plain form fields with no step button), apply all.
+ * chooses which action executes on the current Tab press in suggest mode:
+ * - if a proposed control is focused, execute only that action (field-by-field).
+ * - if focus is NOT on a proposed element, execute nothing so Tab remains the
+ *   normal browser Tab.
  */
 export function selectNextTabBatch(
   actions: readonly AutofillAction[],
   focusedIndex: number | null,
 ): { batch: AutofillAction[]; remaining: AutofillAction[] } {
-  if (!actions.length) return { batch: [], remaining: [] };
-
-  if (focusedIndex !== null) {
-    const focused = actions.find((item) => item.index === focusedIndex);
-    if (focused) {
-      return {
-        batch: [focused],
-        remaining: actions.filter((item) => item.index !== focused.index),
-      };
-    }
+  if (!actions.length || focusedIndex === null) {
+    return { batch: [], remaining: [...actions] };
   }
 
-  const firstClickIdx = actions.findIndex((item) => item.op === 'click');
-  if (firstClickIdx > 0) {
-    return {
-      batch: actions.slice(0, firstClickIdx),
-      remaining: actions.slice(firstClickIdx),
-    };
-  }
-  if (firstClickIdx === 0) {
-    return {
-      batch: [actions[0]!],
-      remaining: actions.slice(1),
-    };
+  const focused = actions.find((item) => item.index === focusedIndex);
+  if (!focused) {
+    return { batch: [], remaining: [...actions] };
   }
 
-  return { batch: [...actions], remaining: [] };
+  return {
+    batch: [focused],
+    remaining: actions.filter((item) => item.index !== focused.index),
+  };
 }
 
 /** compact human & model-readable summary of an autofill plan for multi-turn follow-ups. */

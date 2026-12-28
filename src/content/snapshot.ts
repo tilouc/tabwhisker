@@ -1972,6 +1972,50 @@ export function hasCardFieldInScope(
   return fields.some((f) => isCardLikeField(f));
 }
 
+/** checks whether the current frame contains any payment card field (zero memory/text reads). */
+export function hasCardFieldInDocument(
+  hostEl: Element | null,
+  hostId = 'tabwhisker-host',
+): boolean {
+  const scan = (root: Document | ShadowRoot, depth = 0): boolean => {
+    if (depth > 3) return false;
+    for (const node of root.querySelectorAll('input, textarea')) {
+      if (!isHtmlElement(node)) continue;
+      if (isInsideHost(node, hostEl, hostId)) continue;
+      if (!isInputEl(node) && !isTextAreaEl(node)) continue;
+      if (isDisabledOrReadOnly(node)) continue;
+      const inputType = isInputEl(node) ? node.type.toLowerCase() : undefined;
+      if (
+        isInputEl(node) &&
+        inputType &&
+        ['hidden', 'submit', 'button', 'reset', 'image', 'checkbox', 'radio', 'file'].includes(inputType)
+      ) {
+        continue;
+      }
+      const label = readAccessibleLabel(node, node, isTextAreaEl(node) ? 'textarea' : 'text');
+      const autocomplete = node.getAttribute('autocomplete') ?? undefined;
+      if (
+        isCardLikeField({
+          ...(autocomplete ? { autocomplete } : {}),
+          label,
+          ...(node.name ? { name: node.name } : {}),
+          ...(node.id ? { id: node.id } : {}),
+          ...(node.placeholder ? { placeholder: node.placeholder } : {}),
+        })
+      ) {
+        return true;
+      }
+    }
+    for (const child of root.querySelectorAll('*')) {
+      if (isInsideHost(child, hostEl, hostId)) continue;
+      const sr = getAccessibleShadowRoot(child, hostId);
+      if (sr && scan(sr, depth + 1)) return true;
+    }
+    return false;
+  };
+  return scan(document);
+}
+
 /** returns the live section heading around `el` for just-before-write safety re-checks. */
 export function readFieldSectionHeading(
   el: HTMLElement,

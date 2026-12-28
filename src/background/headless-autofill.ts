@@ -54,7 +54,6 @@ import {
   loadSettings,
   type Settings,
 } from '~/shared/settings';
-import { formatShortcutDisplay } from '~/shared/shortcuts';
 import { evaluatePageSafety } from '~/shared/site-guard';
 import { textPart, type Part, type Request, type Turn } from '~/shared/types';
 
@@ -174,6 +173,8 @@ function styleFromSettings(settings: Settings): SuggestionStyle {
     tabToAccept: true,
     accent: settings.accent,
     acceptShortcut: settings.shortcuts.acceptSuggestion,
+    catActionShortcut: settings.shortcuts.catAction,
+    editSuggestionShortcut: settings.shortcuts.editSuggestion,
     dismissShortcut: settings.shortcuts.dismissSuggestion,
   };
 }
@@ -213,7 +214,11 @@ export async function runHeadlessAutofill(
   activeRuns.set(tabId, controller);
 
   const [settings, memory] = await Promise.all([loadSettings(), loadMemory()]);
-  const sendStatus = (text: string, tone: 'busy' | 'good' | 'bad' | 'info') => {
+  const sendStatus = (
+    text: string,
+    tone: 'busy' | 'good' | 'bad' | 'info',
+    showOnPage = true,
+  ) => {
     updateToolbarBadge(tabId, text, tone);
     recordLastStatus(text, tone);
     void deps.tell(tabId, {
@@ -222,7 +227,7 @@ export async function runHeadlessAutofill(
       tone,
       overlayOpacity: DEFAULT_OVERLAY_OPACITY,
       accent: settings.accent,
-      enabled: true,
+      enabled: showOnPage,
     });
   };
 
@@ -305,12 +310,11 @@ export async function runHeadlessAutofill(
     }
 
     const style = styleFromSettings(settings);
-    const isFullPage = scope === 'page';
     await deps.tell(tabId, {
       type: 'set-suggestions',
       plan: memoryResult.plan,
       style,
-      focusFirst: isFullPage && memoryResult.plan.actions.length > 1 ? false : true,
+      focusFirst: true,
       source: 'memory',
     });
 
@@ -319,8 +323,6 @@ export async function runHeadlessAutofill(
       memoryResult.readyCount,
       memoryResult.unknownCount,
     );
-    const acceptKey = formatShortcutDisplay(settings.shortcuts.acceptSuggestion);
-    const statusText = acceptKey !== 'not set' ? `${baseStatus} · ${acceptKey}` : baseStatus;
 
     await recordLastContext({
       url: tab.url || snapshot.url,
@@ -334,7 +336,7 @@ export async function runHeadlessAutofill(
       unknownCount: memoryResult.unknownCount,
       unknownFieldIndices: memoryResult.unknownFieldIndices,
     });
-    sendStatus(statusText, 'good');
+    sendStatus(baseStatus, 'good', false);
   } catch (error) {
     if (!controller.signal.aborted) {
       console.warn('[tabwhisker autofill]', error);
@@ -369,7 +371,11 @@ export async function runAiFillRemaining(
     loadMemory(),
     loadTabFilledValues(tabId),
   ]);
-  const sendStatus = (text: string, tone: 'busy' | 'good' | 'bad' | 'info') => {
+  const sendStatus = (
+    text: string,
+    tone: 'busy' | 'good' | 'bad' | 'info',
+    showOnPage = true,
+  ) => {
     updateToolbarBadge(tabId, text, tone);
     recordLastStatus(text, tone);
     void deps.tell(tabId, {
@@ -378,7 +384,7 @@ export async function runAiFillRemaining(
       tone,
       overlayOpacity: DEFAULT_OVERLAY_OPACITY,
       accent: settings.accent,
-      enabled: true,
+      enabled: showOnPage,
     });
   };
 
@@ -613,8 +619,6 @@ export async function runAiFillRemaining(
       source: 'ai',
     });
     const baseStatus = formatReadyStatus(settings.uiLanguage, extracted.plan.actions.length, 0);
-    const acceptKey = formatShortcutDisplay(settings.shortcuts.acceptSuggestion);
-    const statusText = acceptKey !== 'not set' ? `${baseStatus} · ${acceptKey}` : baseStatus;
     await recordLastContext({
       url: tab.url || safeSnapshot.url,
       scope,
@@ -627,7 +631,7 @@ export async function runAiFillRemaining(
       unknownCount: 0,
       unknownFieldIndices: [],
     });
-    sendStatus(statusText, 'good');
+    sendStatus(baseStatus, 'good', false);
   } catch (error) {
     if (!controller.signal.aborted) {
       console.warn('[tabwhisker autofill]', error);

@@ -148,6 +148,8 @@ describe('runHeadlessAutofill & runAiFillRemaining (service worker environment)'
     const status = [...sent].reverse().find((m) => m.type === 'autofill-status');
     expect(status?.type === 'autofill-status' && status.tone).toBe('good');
     expect(status?.type === 'autofill-status' && status.text).toContain('4 ready · 1 unknown');
+    expect(status?.type === 'autofill-status' && status.text).not.toContain('· tab');
+    expect(status?.type === 'autofill-status' && status.enabled).toBe(false);
   });
 
   it('shows nothing found without opening settings or calling AI when no key and 0 matches', async () => {

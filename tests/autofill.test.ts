@@ -565,32 +565,7 @@ describe('describeAction & summarizeAutofillResult', () => {
 });
 
 describe('selectNextTabBatch', () => {
-  it('splits option selection and Next/Suivant click across two Tab presses even when unfocused', () => {
-    const actions = [
-      { op: 'click-option' as const, index: 1, label: 'A. Océan Pacifique' },
-      { op: 'click' as const, index: 6, label: 'Next' },
-    ];
-
-    const first = selectNextTabBatch(actions, null);
-    expect(first.batch).toEqual([actions[0]]);
-    expect(first.remaining).toEqual([actions[1]]);
-
-    const second = selectNextTabBatch(first.remaining, null);
-    expect(second.batch).toEqual([actions[1]]);
-    expect(second.remaining).toEqual([]);
-  });
-
-  it('steps through consecutive button clicks one Tab press at a time', () => {
-    const actions = [
-      { op: 'click' as const, index: 5, label: 'Check' },
-      { op: 'click' as const, index: 6, label: 'Next' },
-    ];
-    const first = selectNextTabBatch(actions, null);
-    expect(first.batch).toEqual([actions[0]]);
-    expect(first.remaining).toEqual([actions[1]]);
-  });
-
-  it('keeps focused single-field stepping and unfocused bulk form fill intact', () => {
+  it('confirms only the focused field and never accepts everything when focus is elsewhere', () => {
     const actions = [
       { op: 'fill' as const, index: 1, value: 'Alice' },
       { op: 'check' as const, index: 2, label: 'Yes' },
@@ -601,9 +576,24 @@ describe('selectNextTabBatch', () => {
     expect(focused.batch).toEqual([actions[0]]);
     expect(focused.remaining).toEqual([actions[1], actions[2]]);
 
-    const unfocusedBulk = selectNextTabBatch(focused.remaining, null);
-    expect(unfocusedBulk.batch).toEqual([actions[1], actions[2]]);
-    expect(unfocusedBulk.remaining).toEqual([]);
+    const unfocused = selectNextTabBatch(focused.remaining, null);
+    expect(unfocused.batch).toEqual([]);
+    expect(unfocused.remaining).toEqual([actions[1], actions[2]]);
+
+    const wrongFocus = selectNextTabBatch(actions, 99);
+    expect(wrongFocus.batch).toEqual([]);
+    expect(wrongFocus.remaining).toEqual(actions);
+  });
+
+  it('does not advance or click buttons when focus is not on a proposed element', () => {
+    const actions = [
+      { op: 'click-option' as const, index: 1, label: 'A. Océan Pacifique' },
+      { op: 'click' as const, index: 6, label: 'Next' },
+    ];
+
+    expect(selectNextTabBatch(actions, null)).toEqual({ batch: [], remaining: actions });
+    expect(selectNextTabBatch(actions, 1)).toEqual({ batch: [actions[0]], remaining: [actions[1]] });
+    expect(selectNextTabBatch([actions[1]!], 6)).toEqual({ batch: [actions[1]], remaining: [] });
   });
 });
 
@@ -750,6 +740,6 @@ describe('computeGhostLayout & applyGhostLayout', () => {
     expect(overlaySrc).not.toContain('clientLeft');
     expect(overlaySrc).not.toContain('clientWidth');
     expect(overlaySrc).toContain('applyGhostLayout(catGhost,');
-    expect(overlaySrc).toContain('applyGhostLayout(item.ghost,');
+    expect(overlaySrc).toContain('applyGhostLayout(item.ghostEl,');
   });
 });

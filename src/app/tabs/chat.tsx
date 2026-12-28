@@ -580,7 +580,7 @@ export function ChatTab({
     return () => chrome.runtime.onMessage.removeListener(onMessage);
   }, [abortActiveProxies, active, addCroppedShot, lang, tabId]);
 
-  // Hydrate recent headless autofill (Alt+Shift+F / Alt+Shift+G / right-click) so user can follow up cleanly.
+  // Hydrate recent headless autofill (Alt+C / right-click) so user can follow up cleanly.
   useEffect(() => {
     if (!active || isSolveRunning) return;
     let cancelled = false;
@@ -1243,7 +1243,7 @@ export function ChatTab({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [autofill.plan, autofill.busy, isSolveRunning, applyAutofill]);
 
-  // Register keyboard / manifest command handle (`capture`, `circle`, `autofill-page`).
+  // Register keyboard / manifest command handle (`capture`, `circle`, `cat-action`).
   useEffect(() => {
     if (!register) return;
     register({
@@ -1252,7 +1252,7 @@ export function ChatTab({
           void captureShot({ includeSnapshot: settings.autofillMode !== 'off' });
         } else if (command === 'circle') {
           void toggleCircleSelect();
-        } else if (command === 'autofill-page') {
+        } else if (command === 'cat-action') {
           handleAutofillAction();
         }
       },
@@ -1596,7 +1596,7 @@ export function ChatTab({
                 handleAutofillAction();
               }}
               title={t(lang, 'solve.scopePageTitle', {
-                key: formatShortcutDisplay(settings.shortcuts.autofillPage),
+                key: formatShortcutDisplay(settings.shortcuts.catAction),
               })}
               className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted transition-[color,background-color,transform] duration-100 ease-out hover:bg-elevated hover:text-foreground active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-45"
             >

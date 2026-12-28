@@ -90,11 +90,15 @@ export function useAutofill(settings: Settings): AutofillController {
       tabToAccept: true,
       accent: settings.accent,
       acceptShortcut: settings.shortcuts.acceptSuggestion,
+      catActionShortcut: settings.shortcuts.catAction,
+      editSuggestionShortcut: settings.shortcuts.editSuggestion,
       dismissShortcut: settings.shortcuts.dismissSuggestion,
     }),
     [
       settings.accent,
       settings.shortcuts.acceptSuggestion,
+      settings.shortcuts.catAction,
+      settings.shortcuts.editSuggestion,
       settings.shortcuts.dismissSuggestion,
     ],
   );

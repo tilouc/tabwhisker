@@ -105,11 +105,11 @@
 - **Empty state:** centered slightly above midline (`pb-10`). `56px` cat mark on a white chip, display title, and short muted description (no suggestion rows).
 - **Settings:** single scrollable column grouped with lowercase `12px` medium muted section headers and `divide-y` grouped rows:
   - `model`: provider select + connected dot, optional custom endpoint URL, model input, masked API key row (`show` + `check & save`) or `check gemini nano`.
-  - `memory`: search, `+ add`, editable answer rows with scope/domain tags, `erase all` (enabled when answers or ignored sites exist), ignored sites list, `notes for the ai`, and `on` / `off` segmented toggle.
-  - `keyboard shortcuts`: collapsible list of all 7 editable shortcuts + `reset defaults` + `chrome shortcuts`.
+  - `memory`: search, `+ add`, editable answer rows with scope/domain tags, `erase all` (enabled when answers or ignored sites exist), ignored sites list, `notes for the ai`, `on` / `off` autofill toggle, and `the cat shows up by itself` toggle.
+  - `keyboard shortcuts`: collapsible list of all 8 editable shortcuts (`cat action` `alt+c`, `edit suggestion` `alt+k`, etc.) + `reset defaults` + `chrome shortcuts`.
   - `general`: interface language (9 languages), reply language, theme color swatches, collapsible `blocked sites`, `withdraw my consent` (which also offers `erase everything`), and `erase everything` button.
 - **Kbd chips:** `11px` mono, `6px` radius, `elevated` background, `1px` border, zero 3D shadow.
-- **On-page layers (`overlay`, `remember-bubble`, `guidance-layer`, `circle-select`):** rendered inside the closed shadow root with theme-matched palette and radii. Batch autofill field highlight uses a `1.5px` accent outline + `3px` soft accent ring matching the target element's border radius.
+- **On-page layers (`overlay`, `remember-bubble`, `guidance-layer`, `circle-select`):** rendered inside the closed shadow root following `.scratch/ui/maquette.html` exactly (see section 6): `78×42` cats over text fields, `#8b8f97` grey text in the field's own font, clear border + chip without numbers for selects/radios/checkboxes, `Host` key line (`tab` confirm · `alt + c` confirm all · `alt + k` edit), bottom corner `.hint` card, and `172×78` banner cat.
 
 ---
 
@@ -124,36 +124,30 @@ Source: `src/content/cat-svg.ts`, `src/content/overlay.ts`, `src/content/remembe
   - Head, ears, whiskers, and paws fill: `#111111`
   - Eyes fill: `#ffffff` with `#111111` pupils
   - Paw toe lines: `#5a5a5e` (`stroke-width: 13`, rounded caps)
-  - Sparks (upper right): user's accent color (`stroke-width: 34`, rounded caps)
+  - Sparks (upper right): `#ec1470` when settings accent is the default (`#d42675`), otherwise the user's accent color (`stroke-width: 34`, rounded caps)
   - Always-on outer rim outline: `#ffffff` (`stroke-width: 52` on whiskers, `36` on head and paws) so the black cat stays readable on light, dark, and gradient pages regardless of the extension's theme setting.
 - **Two-layer split** for fields:
   - `createCatBodySvg`: outline, whiskers, head, eyes, and sparks.
   - `createCatPawsSvg`: left paw and right paw (right paw carries its own white outline so the rim moves with it during the tap).
 - **Single-SVG variant:** `createCatSvg` combines body and paws for the bottom-left remember bubble pill and card header.
 
-### Size & placement
+### Size & placement (matched to `.scratch/ui/maquette.html`)
 
-- **Over a field:** `78×32` px SVG inside a `78×42` px stack (`.tw-cat-stack`), with `8px` top headroom for the paw tap.
-  - Body mask (`.tw-cat-body-mask`): `78×34` px, `overflow: hidden`, stops strictly at `rect.top` so the head never renders inside the input.
-  - Paws mask (`.tw-cat-paws-mask`): `78×42` px, `overflow: hidden`, extends `8px` lower so both paws grip the field's top edge.
-  - Instance top sits at `rect.top - 34` (placing SVG baseline `y=714` on the field's top edge). When `rect.top < 32`, the cat shifts to the right or left edge of the field (never below, to stay clear of Chrome's autofill popup).
-  - Multiple saved answers add a compact `1/2` pill button (`.tw-cat-chip`, `wrapW = 116px`) next to the cat; clicking switches answers with `mousedown` `preventDefault()` so input focus never drops.
-  - Hidden on tiny fields (`width < 100px` or `height < 18px`). Ghost preview text inside the input switches contrast based on computed ancestor backgrounds (`needsLightCatOutline`).
+- **Over a field (single cat or army):** `78×32` px SVG inside a `78×42` px stack (`.tw-cat-stack`), right edge `9px` from the field's right edge, top at `rect.top - 32` px so paws grip the border. When `rect.top < 32`, shifts beside the field.
+  - Body mask (`.tw-cat-body-mask`): `inset: 0 0 8px`, `overflow: hidden`.
+  - Paws mask (`.tw-cat-paws-mask`): `inset: 0`, `overflow: hidden`.
+  - Multiple saved answers add a compact `1/2` pill button (`.tw-cat-chip`, `wrapW = 116px`) next to the single cat.
+  - Grey preview text (`.tw-ghost`): `#8b8f97`, uses the field's own font, size, and padding (`computeGhostLayout`).
+- **Over a cookie banner (`.tw-big`):** `172×70.6` px SVG inside a `172×78` px box peeking above the banner (or flipped below when the banner touches the top edge). `.tw-hint` (`reject cookies` + key) sits `20px` above on the right.
+- **Key line (`.tw-line`) & hint card (`.tw-hint`):** `Host Grotesk Variable` (loaded lazily via `FontFace` from packaged bytes), `#39424a` / `#c6ccd1` / `#fff` on light pages, `#e4e7ea` / `#43494f` / `#1f2226` on dark pages. The line sits `9px` under the focused field right-aligned, or moves to the bottom-right corner card when page content sits underneath.
 - **Remember bubble:** single bottom-left pill (`left: 16px; bottom: 16px`) with a `34×14` px cat SVG. Opens into a `310px` max-width checklist card.
 
 ### Timings
 
-- **Entrance (focus on empty matching field):**
-  - Body slides up (`translateY(26px -> 0)`): `180ms cubic-bezier(0.22, 1, 0.36, 1)`
-  - Paws slide up (`translateY(26px -> 0)`): `120ms cubic-bezier(0.22, 1, 0.36, 1)` after a `60ms` delay
-- **Exit after `Tab` (`data-state="tapping"`):**
-  - Detached exiting instance animates independently while the next field's cat enters.
-  - Right paw tap (`tw-paw-tap`): `160ms ease-in-out` (`0% -> 40%: translateY(-95px) -> 78%: translateY(48px) -> 100%: 0` in viewBox units)
-  - Answer switcher chip fades out: `90ms ease-out`
-  - Paws release and slide down (`tw-cat-exit`): `110ms ease-in` after a `160ms` delay (`160ms..270ms`)
-  - Body slides down (`tw-cat-exit`): `110ms ease-in` after a `190ms` delay (`190ms..300ms`)
-  - DOM node removed at `340ms`
-- **Reduced motion:** `@media (prefers-reduced-motion: reduce)` sets `transition: none`, `animation: none`, and `transform: none` so the cat appears and disappears statically.
+- **Entrance (single cat or army wave):** `60 + i * step` ms (`step <= 50ms`, total `<= 1.2s`). Body slides up (`translateY(34px -> 0)`): `180ms cubic-bezier(.22,1,.36,1)`. Paws: `120ms cubic-bezier(.22,1,.36,1)` after `60ms`.
+- **Confirm / `Tab` / `alt + c` wave:** `40 + i * step` ms (`step <= 60ms`, total `<= 1.2s`), value written at `110ms` when the paw hits. Paw tap: `160ms ease-in-out`. Paws exit: `110ms ease-in` at `160ms`. Body exit: `110ms ease-in` at `190ms`. Drop (`bye`): `110ms ease-in`.
+- **Cookie banner knock-down:** `.hit` (`340ms`, wait `150ms`), banner `element.animate()` fall (`950ms cubic-bezier(.5,0,.9,.6)`, `transformOrigin: 4% 0`, never mutates inline style) + `.low` (`bottom .42s cubic-bezier(.45,0,.55,1.25) .42s`), click refuse once, check `1.5s`, then wait `600ms` + `.gone` (`200ms`).
+- **Reduced motion:** `@media (prefers-reduced-motion: reduce)` sets `transition: none`, `animation: none`, and `transform: none` everywhere; cookie banner skips the fall and jump.
 
 ---
 
