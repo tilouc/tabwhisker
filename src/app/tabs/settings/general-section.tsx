@@ -95,7 +95,7 @@ export function GeneralSettingsSection({
             <select
               id={uiLangId}
               data-ui-language-select
-              className={`${INPUT_CLASSES} w-auto`}
+              className={`${INPUT_CLASSES} w-auto max-w-full`}
               value={lang}
               onChange={(event) => update({ uiLanguage: event.target.value as UiLanguage })}
             >
@@ -116,7 +116,7 @@ export function GeneralSettingsSection({
             <select
               id={replyLangId}
               data-reply-language-select
-              className={`${INPUT_CLASSES} w-auto`}
+              className={`${INPUT_CLASSES} w-auto max-w-full`}
               value={settings.replyLanguage}
               onChange={(event) => update({ replyLanguage: event.target.value })}
             >

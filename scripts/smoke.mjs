@@ -865,6 +865,15 @@ const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 try {
   const page = await browser.newPage();
+  await page.evaluateOnNewDocument(() => {
+    window.__twPageShadows = [];
+    const origAttach = Element.prototype.attachShadow;
+    Element.prototype.attachShadow = function (init) {
+      const sr = origAttach.call(this, init);
+      if (this.id === 'tabwhisker-host') window.__twPageShadows.push(sr);
+      return sr;
+    };
+  });
   const problems = [];
   page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
   page.on('console', (message) => {
@@ -908,12 +917,23 @@ try {
   });
   check('it lives in a closed shadow root', sealed === null, 'the page cannot reach inside');
 
-  const windowBox = async () => (await frame.frameElement()).boundingBox();
+  const windowBox = async () =>
+    page.evaluate(() => {
+      const sr = window.__twPageShadows?.[window.__twPageShadows.length - 1];
+      const r = sr?.querySelector('.window')?.getBoundingClientRect();
+      return r ? { x: r.left, y: r.top, width: r.width, height: r.height, right: r.right, bottom: r.bottom } : null;
+    });
   const opened = await windowBox();
   check(
-    'it opens at the remembered size',
-    Math.round(opened.width) === 460 && Math.round(opened.height) === 620,
-    `${Math.round(opened.width)}×${Math.round(opened.height)}`,
+    'it opens at the normal size for 1280×860 (400×636, top-right 16px)',
+    Boolean(
+      opened &&
+        Math.round(opened.width) === 400 &&
+        Math.round(opened.height) === 636 &&
+        Math.round(opened.x) === 1280 - 16 - 400 &&
+        Math.round(opened.y) === 16,
+    ),
+    opened ? `${Math.round(opened.x)},${Math.round(opened.y)} ${Math.round(opened.width)}×${Math.round(opened.height)}` : 'missing',
   );
 
   const brand = await frame.evaluate(() => {
@@ -1062,7 +1082,7 @@ try {
     JSON.stringify(firstOpenCheck),
   );
 
-  // shrinking chrome viewport clamps display without saving over the chosen size
+  // shrinking chrome viewport clamps display without saving over the dynamic normal size
   await page.setViewport({ width: 1280, height: 420 });
   await pause(300);
   const shrunkBox = await windowBox();
@@ -1073,15 +1093,18 @@ try {
   await pause(300);
   const restoredBox = await windowBox();
   check(
-    'shrinking then growing chrome restores chosen size without saving in between',
-    Math.round(shrunkBox.height) === 420 &&
+    'shrinking then growing chrome recomputes normal size without saving in between',
+    Math.round(shrunkBox.height) === 404 &&
+      Math.round(shrunkBox.y) === 8 &&
       savedWhileShrunk === null &&
-      Math.round(restoredBox.width) === 460 &&
-      Math.round(restoredBox.height) === 620,
+      Math.round(restoredBox.width) === 400 &&
+      Math.round(restoredBox.height) === 636 &&
+      Math.round(restoredBox.x) === 1280 - 16 - 400 &&
+      Math.round(restoredBox.y) === 16,
     JSON.stringify({
-      shrunkH: Math.round(shrunkBox.height),
+      shrunk: `${Math.round(shrunkBox.x)},${Math.round(shrunkBox.y)} ${Math.round(shrunkBox.width)}×${Math.round(shrunkBox.height)}`,
       savedWhileShrunk,
-      restored: `${Math.round(restoredBox.width)}×${Math.round(restoredBox.height)}`,
+      restored: `${Math.round(restoredBox.x)},${Math.round(restoredBox.y)} ${Math.round(restoredBox.width)}×${Math.round(restoredBox.height)}`,
     }),
   );
 
@@ -1512,6 +1535,13 @@ try {
   // pressing Escape while armed cancels cleanly without adding a shot
   await frame.$eval('[data-action="chat-circle"]', (node) => node.click());
   await pause(200);
+  const escDiag = await page.evaluate(() => ({
+    activeTag: document.activeElement?.tagName,
+    activeId: document.activeElement?.id,
+  }));
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
   await page.keyboard.press('Escape');
   await pause(250);
   const escResetPressed = await frame.$eval(
@@ -1519,7 +1549,7 @@ try {
     (node) => node.getAttribute('aria-pressed') === 'false',
   );
   const afterEscCount = await frame.$$eval('[data-shot]', (nodes) => nodes.length);
-  check('escape cancels crop mode cleanly', escResetPressed && afterEscCount === 5, `${afterEscCount} shots`);
+  check('escape cancels crop mode cleanly', escResetPressed && afterEscCount === 5, `${afterEscCount} shots ${JSON.stringify(escDiag)}`);
 
   await frame.$$eval('[data-shot-remove]', (nodes) => nodes[nodes.length - 1]?.click());
   await pause(200);
@@ -1803,14 +1833,24 @@ try {
   const finalGeometry = await page.evaluate(
     async () => (await chrome.storage.local.get('geometry')).geometry,
   );
+  const navVp = await page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
+  const expectedNavX = finalGeometry
+    ? finalGeometry.side === 'left'
+      ? finalGeometry.dx
+      : navVp.w - finalGeometry.dx - finalGeometry.w
+    : -1;
   check('the window comes back on the new page', Boolean(afterNav));
   check(
     'in the position and size it was left',
-    afterNav &&
-      Math.abs(afterNav.x - finalGeometry.x) <= 2 &&
-      Math.abs(afterNav.width - finalGeometry.width) <= 2,
+    Boolean(
+      afterNav &&
+        finalGeometry &&
+        Math.abs(afterNav.x - expectedNavX) <= 2 &&
+        Math.abs(afterNav.width - finalGeometry.w) <= 2 &&
+        Math.abs(afterNav.height - finalGeometry.h) <= 2,
+    ),
     afterNav
-      ? `${Math.round(afterNav.x)},${Math.round(afterNav.y)} ${Math.round(afterNav.width)}×${Math.round(afterNav.height)}`
+      ? `${Math.round(afterNav.x)},${Math.round(afterNav.y)} ${Math.round(afterNav.width)}×${Math.round(afterNav.height)} (saved ${JSON.stringify(finalGeometry)})`
       : '',
   );
   await page.addScriptTag({ url: `${origin}/content.js` });
@@ -1820,23 +1860,428 @@ try {
   );
   check('injecting it twice leaves one window', hosts === 1, `${hosts} host elements`);
 
-  // ---------------------------------------------------- min & large sizes
-  say('\nmin and large window sizes');
-  const testViewportSize = async (w, h, shotName) => {
-    await page.reload({ waitUntil: 'load' });
+  // -------------------- window size, 8 edges, double click, reload, en/de
+  say('\nwindow size rules: 8 edges, far moves, chrome resize, double click, reload, hint corner, en/de layouts');
+  const sizeSeedMemory = {
+    entries: {
+      'self:first_name': { questionKey: 'self:first_name', displayLabel: 'first name', personScope: 'self', answers: [{ id: 'a_fn1', value: 'Louis', updatedAt: 100 }] },
+      'self:last_name': { questionKey: 'self:last_name', displayLabel: 'last name', personScope: 'self', answers: [{ id: 'a_ln1', value: 'Camara', updatedAt: 100 }] },
+      'self:email': { questionKey: 'self:email', displayLabel: 'email', personScope: 'self', answers: [{ id: 'a_em1', value: 'louis.camara@ecole.fr', updatedAt: 200 }] },
+      'self:phone': { questionKey: 'self:phone', displayLabel: 'phone', personScope: 'self', answers: [{ id: 'a_ph1', value: '06 12 34 56 78', updatedAt: 100 }] },
+      'self:city': { questionKey: 'self:city', displayLabel: 'city', personScope: 'self', answers: [{ id: 'a_ct1', value: 'Lille', updatedAt: 100 }] },
+    },
+    sitePreferences: {},
+    ignoredSites: [],
+  };
+  {
+    const sizePage = page;
+    await sizePage.setViewport({ width: 1440, height: 900 });
+    await sizePage.goto(`${origin}/quiz`, { waitUntil: 'load' });
+    await sizePage.evaluate(() => {
+      localStorage.clear();
+      localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+    });
+    await sizePage.addScriptTag({ url: `${origin}/content.js` });
+    await pause(350);
+    await sizePage.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+    await pause(900);
+
+    const getSizeFrame = () =>
+      sizePage.frames().find((candidate) => candidate.url().startsWith(panelUrl));
+    const getWinBox = async () =>
+      sizePage.evaluate(() => {
+        const sr = window.__twPageShadows?.[window.__twPageShadows.length - 1];
+        const r = sr?.querySelector('.window')?.getBoundingClientRect();
+        return r ? { x: r.left, y: r.top, width: r.width, height: r.height, right: r.right, bottom: r.bottom } : null;
+      });
+    const assertInsideAndComposer = async (stepLabel, vpW, vpH) => {
+      const f = getSizeFrame();
+      const box = await getWinBox();
+      const inner = f
+        ? await f.evaluate(() => {
+            const input = document.querySelector('[data-chat-input]')?.getBoundingClientRect();
+            const send = document.querySelector('[data-chat-send]')?.getBoundingClientRect();
+            return {
+              scrollW: document.documentElement.scrollWidth,
+              clientW: document.documentElement.clientWidth,
+              scrollH: document.documentElement.scrollHeight,
+              clientH: document.documentElement.clientHeight,
+              inputOk: Boolean(input && input.height >= 20 && input.bottom <= window.innerHeight + 1),
+              sendOk: Boolean(send && send.bottom <= window.innerHeight + 1 && send.right <= window.innerWidth + 1),
+            };
+          })
+        : null;
+      const ok = Boolean(
+        box &&
+          inner &&
+          box.x >= 7 &&
+          box.y >= 7 &&
+          box.right <= vpW - 7 &&
+          box.bottom <= vpH - 7 &&
+          inner.inputOk &&
+          inner.sendOk &&
+          inner.scrollW <= inner.clientW + 1 &&
+          inner.scrollH <= inner.clientH + 1,
+      );
+      check(
+        stepLabel,
+        ok,
+        JSON.stringify({ box: box && { x: Math.round(box.x), y: Math.round(box.y), w: Math.round(box.width), h: Math.round(box.height) }, vp: `${vpW}x${vpH}`, inner }),
+      );
+      return box;
+    };
+
+    // 1) Initial normal placement at 1440x900: top right, 400x666, 16px from right/top
+    const initBox = await assertInsideAndComposer('normal placement at 1440x900 is top-right 400x666', 1440, 900);
+    check(
+      'normal box matches 27% width [400..460] and 74% height [520..760] top-right 16px',
+      initBox &&
+        Math.round(initBox.width) === 400 &&
+        Math.round(initBox.height) === 666 &&
+        Math.round(initBox.x) === 1024 &&
+        Math.round(initBox.y) === 16,
+      JSON.stringify(initBox),
+    );
+
+    // 2) Move to center with real mouse so all 8 edges have room
+    const dragBar = async (dx, dy) => {
+      const f = getSizeFrame();
+      const b = await getWinBox();
+      const bar = await f.$eval('[data-titlebar]', (el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      });
+      const sx = b.x + bar.x;
+      const sy = b.y + bar.y;
+      await sizePage.mouse.move(sx, sy);
+      await sizePage.mouse.down();
+      await sizePage.mouse.move(sx + dx, sy + dy, { steps: 10 });
+      await sizePage.mouse.up();
+      await pause(120);
+    };
+
+    await dragBar(-520, 80);
+    await assertInsideAndComposer('move toward center stays inside with composer visible', 1440, 900);
+
+    // 3) Far moves in all 4 directions
+    for (const [label, dx, dy] of [
+      ['far move left', -1500, 0],
+      ['far move right', 2000, 0],
+      ['far move top', 0, -1500],
+      ['far move bottom', 0, 1500],
+    ]) {
+      await dragBar(dx, dy);
+      await assertInsideAndComposer(label, 1440, 900);
+    }
+
+    // 4) Switch to 1920x1080 and drag all 8 edges with real mouse (including past old MAX_SIZE 520x700)
+    await sizePage.setViewport({ width: 1920, height: 1080 });
+    await pause(250);
+    // Position near middle (room on all 4 sides, including top > 120px so 'n' can grow)
+    await dragBar(-800, -400);
+    await dragBar(0, 180);
+    const gripRect = async (edge) =>
+      sizePage.evaluate((e) => {
+        const sr = window.__twPageShadows?.[window.__twPageShadows.length - 1];
+        const el = sr?.querySelector(`[data-resize-edge="${e}"]`);
+        const r = el?.getBoundingClientRect();
+        return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
+      }, edge);
+    const dragEdge = async (edge, dx, dy, useOutsideOffset = false) => {
+      const g = await gripRect(edge);
+      // Sample outside strip (near outer edge) when requested to prove O=6px works!
+      const sx = useOutsideOffset
+        ? edge.includes('w')
+          ? g.x + 2
+          : edge.includes('e')
+            ? g.x + g.w - 2
+            : g.x + g.w / 2
+        : g.x + g.w / 2;
+      const sy = useOutsideOffset
+        ? edge.includes('n')
+          ? g.y + 2
+          : edge.includes('s')
+            ? g.y + g.h - 2
+            : g.y + g.h / 2
+        : g.y + g.h / 2;
+      await sizePage.mouse.move(sx, sy);
+      await sizePage.mouse.down();
+      await sizePage.mouse.move(sx + dx, sy + dy, { steps: 10 });
+      await sizePage.mouse.up();
+      await pause(120);
+    };
+
+    const edgeSteps = [
+      ['e', 240, 0, true],
+      ['s', 0, 120, true],
+      ['w', -180, 0, true],
+      ['n', 0, -90, true],
+      ['ne', 60, -30, true],
+      ['nw', -60, -30, true],
+      ['se', 90, 50, true],
+      ['sw', -50, 40, true],
+    ];
+    for (const [edge, dx, dy, outside] of edgeSteps) {
+      const before = await getWinBox();
+      await dragEdge(edge, dx, dy, outside);
+      const after = await assertInsideAndComposer(`resize edge ${edge} (real mouse, outside grip)`, 1920, 1080);
+      const rightFixed = !edge.includes('w') || Math.abs(after.right - before.right) <= 2;
+      const leftFixed = !edge.includes('e') || Math.abs(after.x - before.x) <= 2;
+      const bottomFixed = !edge.includes('n') || Math.abs(after.bottom - before.bottom) <= 2;
+      const topFixed = !edge.includes('s') || Math.abs(after.y - before.y) <= 2;
+      const changed =
+        Math.abs(after.width - before.width) > 10 || Math.abs(after.height - before.height) > 10;
+      check(
+        `resize edge ${edge} changed size and kept opposite edge fixed`,
+        changed && rightFixed && leftFixed && bottomFixed && topFixed,
+        JSON.stringify({ before, after }),
+      );
+    }
+
+    const bigBox = await getWinBox();
+    check(
+      'window grew past old MAX_SIZE (520x700) on 1920x1080',
+      bigBox && bigBox.width > 520 && bigBox.height > 700,
+      JSON.stringify(bigBox),
+    );
+    await sizePage.screenshot({ path: resolve(out, 'size-resize-8edges-1920x1080.png') });
+
+    // Drag left edge way past viewport left (-2000px) -> stops cleanly at x=8
+    const beforeWestClamp = await getWinBox();
+    await dragEdge('w', -2000, 0, true);
+    const afterWestClamp = await assertInsideAndComposer('far west resize stops at x=8', 1920, 1080);
+    check(
+      'far west resize stops at x=8 and keeps right edge fixed',
+      Math.abs(afterWestClamp.x - 8) <= 1 && Math.abs(afterWestClamp.right - beforeWestClamp.right) <= 2,
+      JSON.stringify({ beforeWestClamp, afterWestClamp }),
+    );
+
+    // 4b) Fast inward shrinks from right and bottom grips (pointer must not get swallowed by iframe)
+    const fastShrinkEdge = async (edge, dx, dy, steps, stepDelayMs) => {
+      const g = await gripRect(edge);
+      const sx = g.x + g.w / 2;
+      const sy = g.y + g.h / 2;
+      await sizePage.mouse.move(sx, sy);
+      await sizePage.mouse.down();
+      for (let i = 1; i <= steps; i += 1) {
+        await sizePage.mouse.move(sx + (dx * i) / steps, sy + (dy * i) / steps);
+        await pause(stepDelayMs);
+      }
+      await sizePage.mouse.up();
+      await pause(120);
+    };
+
+    const beforeFastRight = await getWinBox();
+    await fastShrinkEdge('e', -200, 0, 20, 12);
+    const afterFastRight = await assertInsideAndComposer('fast shrink right edge (200px in 20×12ms)', 1920, 1080);
+    check(
+      'fast shrink from right edge lowers width cleanly',
+      afterFastRight.width <= beforeFastRight.width - 190,
+      JSON.stringify({ beforeW: Math.round(beforeFastRight.width), afterW: Math.round(afterFastRight.width) }),
+    );
+
+    const beforeFastBottom = await getWinBox();
+    await fastShrinkEdge('s', 0, -150, 12, 10);
+    const afterFastBottom = await assertInsideAndComposer('fast shrink bottom edge (150px in 12×10ms)', 1920, 1080);
+    check(
+      'fast shrink from bottom edge lowers height by 150px (±2px)',
+      Math.abs(beforeFastBottom.height - afterFastBottom.height - 150) <= 2,
+      JSON.stringify({ beforeH: Math.round(beforeFastBottom.height), afterH: Math.round(afterFastBottom.height) }),
+    );
+
+    // After grip resize ends, iframe receives pointer events again (clicking composer focuses it)
+    const afterGripBox = await getWinBox();
+    const afterGripFrame = getSizeFrame();
+    const composerPt = await afterGripFrame.$eval('[data-chat-input]', (el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    });
+    await sizePage.mouse.click(afterGripBox.x + 1 + composerPt.x, afterGripBox.y + 1 + composerPt.y);
+    await pause(120);
+    const composerFocused = await afterGripFrame.evaluate(
+      () => document.activeElement === document.querySelector('[data-chat-input]'),
+    );
+    check('after grip resize ends, clicking composer focuses the iframe textarea', composerFocused);
+
+    // 5) Place window on right at 1440x900, shrink Chrome -> stays on right, then restore
+    await sizePage.setViewport({ width: 1440, height: 900 });
+    await pause(250);
+    // Resize smaller first via east/west edge to ~460x620, then move to right
+    const bStart = await getWinBox();
+    await dragEdge('w', Math.round(bStart.width - 460), 0, false);
+    const bNarrow = await getWinBox();
+    await dragEdge('s', 0, Math.round(620 - bNarrow.height), false);
+    await dragBar(1200, -100);
+    await pause(550);
+    const rightBase = await assertInsideAndComposer('placed on right at 1440x900', 1440, 900);
+    const rightDist = Math.round(1440 - rightBase.right);
+
+    await sizePage.setViewport({ width: 1000, height: 900 });
+    await pause(250);
+    const at1000 = await assertInsideAndComposer('chrome narrower (1000x900) stays on right', 1000, 900);
+    check(
+      'right distance preserved when chrome goes from 1440 to 1000 wide',
+      Math.abs(Math.round(1000 - at1000.right) - rightDist) <= 2,
+      JSON.stringify({ rightDist, at1000RightDist: Math.round(1000 - at1000.right) }),
+    );
+
+    await sizePage.setViewport({ width: 1440, height: 420 });
+    await pause(250);
+    await assertInsideAndComposer('chrome short (1440x420) keeps composer visible', 1440, 420);
+    await sizePage.screenshot({ path: resolve(out, 'size-1440x420-short.png') });
+
+    await sizePage.setViewport({ width: 800, height: 600 });
+    await pause(250);
+    await assertInsideAndComposer('chrome 800x600 stays inside', 800, 600);
+
+    await sizePage.setViewport({ width: 340, height: 400 });
+    await pause(250);
+    await assertInsideAndComposer('chrome 340x400 shrinks to page minus 16px', 340, 400);
+
+    await sizePage.setViewport({ width: 1440, height: 900 });
+    await pause(250);
+    const afterRestore = await assertInsideAndComposer('chrome back to 1440x900 restores chosen size', 1440, 900);
+    check(
+      'restored width, height and right distance match before shrinking',
+      Math.abs(afterRestore.width - rightBase.width) <= 2 &&
+        Math.abs(afterRestore.height - rightBase.height) <= 2 &&
+        Math.abs(Math.round(1440 - afterRestore.right) - rightDist) <= 2,
+      JSON.stringify({ rightBase, afterRestore }),
+    );
+
+    // 6) Double click title bar -> full height, double click again -> back
+    const dblClickBar = async () => {
+      const f = getSizeFrame();
+      const b = await getWinBox();
+      const barPt = await f.$eval('[data-titlebar]', (el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      });
+      await sizePage.mouse.click(b.x + barPt.x, b.y + barPt.y, { count: 2 });
+      await pause(220);
+    };
+    const beforeDbl = await getWinBox();
+    await dblClickBar();
+    const afterDbl1 = await assertInsideAndComposer('double click takes full height', 1440, 900);
+    check(
+      'first double click stretches from y=8 to bottom-8',
+      Math.abs(afterDbl1.y - 8) <= 1 && Math.abs(afterDbl1.height - (900 - 16)) <= 2,
+      JSON.stringify(afterDbl1),
+    );
+    await dblClickBar();
+    const afterDbl2 = await assertInsideAndComposer('second double click restores height', 1440, 900);
+    check(
+      'second double click restores prior y and height',
+      Math.abs(afterDbl2.y - beforeDbl.y) <= 2 && Math.abs(afterDbl2.height - beforeDbl.height) <= 2,
+      JSON.stringify({ beforeDbl, afterDbl2 }),
+    );
+
+    // 7) Wait for save and reload -> stays right-anchored inside viewport with composer visible
+    await pause(550);
+    await sizePage.reload({ waitUntil: 'load' });
+    await sizePage.addScriptTag({ url: `${origin}/content.js` });
+    await pause(350);
+    await sizePage.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+    await pause(900);
+    const afterReload = await assertInsideAndComposer('reload restores anchored window cleanly', 1440, 900);
+    check(
+      'reload preserves right-anchored size and position',
+      Math.abs(afterReload.width - afterDbl2.width) <= 2 &&
+        Math.abs(afterReload.height - afterDbl2.height) <= 2 &&
+        Math.abs(afterReload.right - afterDbl2.right) <= 2,
+      JSON.stringify({ afterDbl2, afterReload }),
+    );
+
+    // 8) Legacy x/y/width/height saved geometry is converted once to nearest-edge format
+    await sizePage.evaluate(() => {
+      localStorage.setItem('local:geometry', JSON.stringify({ x: 960, y: 24, width: 460, height: 620, opacity: 1 }));
+    });
+    await sizePage.reload({ waitUntil: 'load' });
+    await sizePage.addScriptTag({ url: `${origin}/content.js` });
+    await pause(500);
+    const migrated = await sizePage.evaluate(() =>
+      JSON.parse(localStorage.getItem('local:geometry') || 'null'),
+    );
+    check(
+      'legacy saved geometry converts once to anchored nearest-edge format',
+      migrated && migrated.side === 'right' && migrated.dx === 20 && migrated.edge === 'top' && migrated.dy === 24 && migrated.w === 460 && migrated.h === 620,
+      JSON.stringify(migrated),
+    );
+  }
+
+  // Proactive fill hint switches corner when window opens on the right & overlaps bottom-right
+  {
+    const hintWinPage = page;
+    await hintWinPage.setViewport({ width: 900, height: 600 });
+    await hintWinPage.goto(`${origin}/proactive-5`, { waitUntil: 'load' });
+    await hintWinPage.evaluate((mem) => {
+      localStorage.clear();
+      localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+      localStorage.setItem('local:memory', JSON.stringify(mem));
+      localStorage.setItem('local:geometry', JSON.stringify({ side: 'right', dx: 16, edge: 'bottom', dy: 16, w: 400, h: 520 }));
+    }, sizeSeedMemory);
+    await hintWinPage.addScriptTag({ url: `${origin}/content.js` });
+    await pause(900);
+    const beforeOpen = await hintWinPage.evaluate(() => {
+      const sr = window.__twPageShadows?.[window.__twPageShadows.length - 1];
+      const h = sr?.querySelector('[data-cat-hint]');
+      return { on: h?.dataset.on ?? null, corner: h?.dataset.corner ?? 'right' };
+    });
+    await hintWinPage.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+    await pause(350);
+    const afterOpen = await hintWinPage.evaluate(() => {
+      const sr = window.__twPageShadows?.[window.__twPageShadows.length - 1];
+      const h = sr?.querySelector('[data-cat-hint]');
+      return { on: h?.dataset.on ?? null, corner: h?.dataset.corner ?? 'right' };
+    });
+    check(
+      'proactive fill hint switches from right to left when window opens on the right corner',
+      beforeOpen.on === 'true' && beforeOpen.corner === 'right' && afterOpen.on === 'true' && afterOpen.corner === 'left',
+      JSON.stringify({ beforeOpen, afterOpen }),
+    );
+  }
+
+  // -------------------------------------- exact sizes: 320x360, 400x660, 1100x800 (chat & settings, en & de)
+  say('\nresponsive sizes: 320×360, 400×660, 1100×800 in chat and settings (en & de)');
+  const testResponsiveSize = async (w, h, view, langCode, shotName) => {
+    const vpW = Math.max(1200, w + 40);
+    const vpH = Math.max(900, h + 40);
+    await page.setViewport({ width: vpW, height: vpH });
+    await page.goto(`${origin}/quiz`, { waitUntil: 'load' });
     await page.evaluate(
-      (geom) => localStorage.setItem('local:geometry', JSON.stringify(geom)),
-      { x: 24, y: 24, width: w, height: h, opacity: 1 },
+      ({ geom, lang, mem }) => {
+        localStorage.removeItem('session:tab-session:1');
+        localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-27T00:00:00.000Z' }));
+        localStorage.setItem('local:geometry', JSON.stringify(geom));
+        localStorage.setItem('local:memory', JSON.stringify(mem));
+        localStorage.setItem('local:settings', JSON.stringify({ uiLanguage: lang, autofillMode: 'suggest' }));
+      },
+      {
+        geom: { side: 'right', dx: 16, edge: 'top', dy: 16, w, h },
+        lang: langCode,
+        mem: sizeSeedMemory,
+      },
     );
     await page.addScriptTag({ url: `${origin}/content.js` });
     await pause(350);
     await page.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
-    await pause(900);
+    await pause(800);
     const sizedFrame = page.frames().find((candidate) => candidate.url().startsWith(panelUrl));
+    if (view === 'settings') {
+      await sizedFrame.$eval('[data-tab="settings"]', (el) => el.click());
+      await pause(350);
+      await sizedFrame.evaluate(() => {
+        const sc = document.querySelector('[data-shortcuts-section]');
+        if (sc) sc.open = true;
+      });
+      await pause(150);
+    }
     const layout = sizedFrame
-      ? await sizedFrame.evaluate(() => {
-          const docOverflow =
-            document.documentElement.scrollWidth > document.documentElement.clientWidth;
+      ? await sizedFrame.evaluate(({ expectedW, expectedH, viewMode }) => {
+          const docOverflowX =
+            document.documentElement.scrollWidth > document.documentElement.clientWidth + 1;
+          const docOverflowY =
+            document.documentElement.scrollHeight > document.documentElement.clientHeight + 1;
           const bar = document.querySelector('[data-titlebar]')?.getBoundingClientRect();
           const mark = document.querySelector('[data-brand-mark]')?.getBoundingClientRect();
           const name = document.querySelector('[data-brand-name]')?.getBoundingClientRect();
@@ -1855,43 +2300,112 @@ try {
               name.right <= minBtnLeft + 1 &&
               headerButtons.every((r) => r.right <= window.innerWidth + 1),
           );
-          const input = document.querySelector('[data-chat-input]')?.getBoundingClientRect();
-          const send = document.querySelector('[data-chat-send]')?.getBoundingClientRect();
-          return {
-            docOverflow,
-            innerW: window.innerWidth,
-            innerH: window.innerHeight,
-            barOk: Boolean(bar && bar.height > 0 && bar.right <= window.innerWidth + 1),
-            headerNoOverlap,
-            composerOk: Boolean(
+          let viewOk = false;
+          let colOk = true;
+          let emptyCompactOk = true;
+          let innerOverflow = null;
+          if (viewMode === 'chat') {
+            const input = document.querySelector('[data-chat-input]')?.getBoundingClientRect();
+            const send = document.querySelector('[data-chat-send]')?.getBoundingClientRect();
+            const summary = document.querySelector('[data-memory-summary] [role="status"]');
+            const summaryOk = !summary || summary.scrollWidth <= summary.clientWidth + 1;
+            const summaryBtnsOk = [...document.querySelectorAll('[data-memory-summary] button')].every(
+              (el) => el.getBoundingClientRect().right <= window.innerWidth + 1,
+            );
+            viewOk = Boolean(
               input &&
                 send &&
-                input.height > 0 &&
+                input.height >= 20 &&
                 send.width >= 28 &&
                 send.bottom <= window.innerHeight + 1 &&
-                send.right <= window.innerWidth + 1,
-            ),
+                send.right <= window.innerWidth + 1 &&
+                summaryOk &&
+                summaryBtnsOk,
+            );
+            const col = document.querySelector('#panel-chat .tw-col')?.getBoundingClientRect();
+            if (expectedW >= 620 && col) {
+              const leftGap = col.left;
+              const rightGap = window.innerWidth - col.right;
+              colOk = col.width <= 641 && Math.abs(leftGap - rightGap) <= 3;
+            }
+            if (expectedH <= 430) {
+              const body = document.querySelector('.tw-empty-body');
+              if (body) emptyCompactOk = getComputedStyle(body).display === 'none';
+            }
+          } else {
+            const scroller = document.querySelector('[data-settings]');
+            innerOverflow = scroller
+              ? { sw: scroller.scrollWidth, cw: scroller.clientWidth }
+              : null;
+            viewOk = Boolean(scroller && scroller.scrollWidth <= scroller.clientWidth + 1);
+            const col = document.querySelector('[data-settings] .tw-col')?.getBoundingClientRect();
+            if (expectedW >= 620 && col) {
+              const scrollerRect = scroller.getBoundingClientRect();
+              const leftGap = col.left - scrollerRect.left;
+              const rightGap = scrollerRect.left + scroller.clientWidth - col.right;
+              colOk = col.width <= 641 && Math.abs(leftGap - rightGap) <= 4;
+            }
+          }
+          return {
+            docOverflowX,
+            docOverflowY,
+            innerW: window.innerWidth,
+            innerH: window.innerHeight,
+            expectedW,
+            expectedH,
+            barOk: Boolean(bar && bar.height > 0 && bar.right <= window.innerWidth + 1),
+            headerNoOverlap,
+            viewOk,
+            colOk,
+            emptyCompactOk,
+            innerOverflow,
           };
-        })
+        }, { expectedW: w, expectedH: h, viewMode: view })
       : null;
     check(
-      `layout holds at ${w}×${h} without horizontal overflow, header overlap, or clipped composer`,
+      `layout ${w}×${h} (${view}, ${langCode}): no overflow, composer/settings fit, col centered >620`,
       Boolean(
         layout &&
-          Math.round(layout.innerW) === w &&
-          Math.round(layout.innerH) === h &&
-          !layout.docOverflow &&
+          Math.abs(layout.innerW - w) <= 3 &&
+          Math.abs(layout.innerH - h) <= 3 &&
+          !layout.docOverflowX &&
+          !layout.docOverflowY &&
           layout.barOk &&
           layout.headerNoOverlap &&
-          layout.composerOk,
+          layout.viewOk &&
+          layout.colOk &&
+          layout.emptyCompactOk,
       ),
       JSON.stringify(layout),
     );
-    say(`  screenshot (${w}x${h}): ${await shot(shotName)}`);
+    const frameEl = await sizedFrame?.frameElement();
+    if (frameEl) {
+      const box = await frameEl.boundingBox();
+      await page.screenshot({
+        path: resolve(out, `${shotName}.png`),
+        clip: {
+          x: Math.max(0, Math.floor(box.x - 10)),
+          y: Math.max(0, Math.floor(box.y - 10)),
+          width: Math.min(vpW - Math.max(0, Math.floor(box.x - 10)), Math.ceil(box.width + 20)),
+          height: Math.min(vpH - Math.max(0, Math.floor(box.y - 10)), Math.ceil(box.height + 20)),
+        },
+      });
+    }
+    say(`  screenshot (${w}x${h} ${view} ${langCode}): ${shotName}.png`);
   };
 
-  await testViewportSize(280, 240, '18-min-size-280x240');
-  await testViewportSize(520, 700, '19-large-size-520x700');
+  for (const [w, h] of [[320, 360], [400, 660], [1100, 800]]) {
+    for (const view of ['chat', 'settings']) {
+      for (const langCode of ['en', 'de']) {
+        await testResponsiveSize(w, h, view, langCode, `size-${w}x${h}-${view}-${langCode}`);
+      }
+    }
+  }
+  await page.evaluate(() => {
+    localStorage.removeItem('session:tab-session:1');
+    localStorage.setItem('local:settings', JSON.stringify({ uiLanguage: 'en', autofillMode: 'suggest' }));
+  });
+  await page.setViewport({ width: 1280, height: 860 });
 
   // ------------------------------------------------ stage 1: memory & traps
   say('\nstage 1: memory, 4 ready · 1 unknown, 4 phone traps & cross-origin iframe');

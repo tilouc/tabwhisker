@@ -321,6 +321,7 @@ export type FrameMessage =
   | { channel: typeof FRAME_CHANNEL; type: 'gesture-start'; mode: GestureMode }
   | { channel: typeof FRAME_CHANNEL; type: 'gesture-move'; dx: number; dy: number }
   | { channel: typeof FRAME_CHANNEL; type: 'gesture-end' }
+  | { channel: typeof FRAME_CHANNEL; type: 'toggle-full-height' }
   | { channel: typeof FRAME_CHANNEL; type: 'close' };
 
 /** content script -> ui. */
@@ -350,6 +351,7 @@ export function isFrameMessage(value: unknown): value is FrameMessage {
   switch (msg.type) {
     case 'ready':
     case 'gesture-end':
+    case 'toggle-full-height':
     case 'close':
       return true;
     case 'gesture-start':

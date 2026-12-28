@@ -57,7 +57,17 @@ export interface Keys {
   'chrome-ai': string;
 }
 
-/** window geometry, remembered between pages and sessions. */
+/** anchored window geometry, remembered by the two nearest edges rather than raw x/y. */
+export interface AnchoredGeometry {
+  side: 'left' | 'right';
+  dx: number;
+  edge: 'top' | 'bottom';
+  dy: number;
+  w: number;
+  h: number;
+}
+
+/** resolved window geometry in viewport CSS pixels. */
 export interface Geometry {
   x: number;
   y: number;
@@ -100,20 +110,28 @@ export function aiNotesText(settings: Pick<Settings, 'aiNotes'>): string {
   return settings.aiNotes ?? '';
 }
 
+export const GAP = 8;
+export const MIN_SIZE = { width: 320, height: 360 };
+
 export const DEFAULT_GEOMETRY: Geometry = {
-  x: 24,
-  y: 24,
-  width: 460,
-  height: 620,
+  x: 16,
+  y: 16,
+  width: 400,
+  height: 520,
   opacity: 1,
 };
-
-export const MIN_SIZE = { width: 280, height: 240 };
-export const MAX_SIZE = { width: 520, height: 700 };
 
 export type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw';
 
 const clamp = (value: number, low: number, high: number) => Math.min(high, Math.max(low, value));
+const cl = (value: number, low: number, high: number) =>
+  Math.min(Math.max(value, low), Math.max(low, high));
+
+/** converts a screen-pixel pointer delta into CSS pixels for the current tab zoom. */
+export function scaleByZoom(delta: number, zoom: number): number {
+  const safeZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+  return delta / safeZoom;
+}
 
 /** stored json is user-editable and may predate a release, so nothing is trusted. */
 export function coerceSettings(raw: unknown): Settings {
@@ -188,8 +206,8 @@ export function coerceGeometry(raw: unknown): Geometry {
   return {
     x: num(input.x, DEFAULT_GEOMETRY.x),
     y: num(input.y, DEFAULT_GEOMETRY.y),
-    width: clamp(num(input.width, DEFAULT_GEOMETRY.width), MIN_SIZE.width, MAX_SIZE.width),
-    height: clamp(num(input.height, DEFAULT_GEOMETRY.height), MIN_SIZE.height, MAX_SIZE.height),
+    width: Math.max(MIN_SIZE.width, num(input.width, DEFAULT_GEOMETRY.width)),
+    height: Math.max(MIN_SIZE.height, num(input.height, DEFAULT_GEOMETRY.height)),
     opacity: 1,
   };
 }
@@ -199,33 +217,150 @@ export interface Viewport {
   height: number;
 }
 
-/** how much of the title bar must stay on screen to be grabbable again. */
-export const KEEP_VISIBLE = 72;
+/**
+ * default placement and size when the user has never dragged the window:
+ * 27% of page width clamped to [400, 460], 74% of page height clamped to
+ * [520, 760], anchored top-right 16px from the edges.
+ */
+export function normal(viewport: Viewport): AnchoredGeometry {
+  return {
+    side: 'right',
+    dx: 16,
+    edge: 'top',
+    dy: 16,
+    w: Math.round(clamp(viewport.width * 0.27, 400, 460)),
+    h: Math.round(clamp(viewport.height * 0.74, 520, 760)),
+  };
+}
 
 /**
- * keeps the window inside the viewport it is floating over. it may hang off
- * the left or right edge — that is a reasonable place to park it — but never
- * so far that there is nothing left to grab, and never above the top edge,
- * where the title bar would be out of reach entirely.
+ * resolves an anchored window geometry into a box guaranteed to sit strictly
+ * inside the viewport with GAP (8px) on every edge. has no maximum except the
+ * page itself; on pages smaller than MIN_SIZE it takes viewport minus 16px.
+ */
+export function fit(anchor: AnchoredGeometry, viewport: Viewport): Geometry {
+  const maxW = Math.max(0, viewport.width - 2 * GAP);
+  const maxH = Math.max(0, viewport.height - 2 * GAP);
+  const width = cl(anchor.w, Math.min(MIN_SIZE.width, maxW), maxW);
+  const height = cl(anchor.h, Math.min(MIN_SIZE.height, maxH), maxH);
+  const rawX = anchor.side === 'left' ? anchor.dx : viewport.width - anchor.dx - width;
+  const rawY = anchor.edge === 'top' ? anchor.dy : viewport.height - anchor.dy - height;
+  return {
+    x: cl(rawX, GAP, viewport.width - GAP - width),
+    y: cl(rawY, GAP, viewport.height - GAP - height),
+    width,
+    height,
+    opacity: 1,
+  };
+}
+
+/** remembers the two nearest edges instead of raw x and y coordinates. */
+export function keep(
+  box: Pick<Geometry, 'x' | 'y' | 'width' | 'height'>,
+  viewport: Viewport,
+): AnchoredGeometry {
+  const r = viewport.width - box.x - box.width;
+  const d = viewport.height - box.y - box.height;
+  return {
+    w: box.width,
+    h: box.height,
+    side: box.x <= r ? 'left' : 'right',
+    dx: Math.min(box.x, r),
+    edge: box.y <= d ? 'top' : 'bottom',
+    dy: Math.min(box.y, d),
+  };
+}
+
+function isFiniteNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+/**
+ * parses a stored geometry record. valid anchored records are kept as-is;
+ * legacy `{ x, y, width, height }` records are converted once to the nearest
+ * edges against `viewport` while preserving their chosen width/height (floored
+ * at MIN_SIZE).
+ */
+export function coerceAnchoredGeometry(
+  raw: unknown,
+  viewport: Viewport,
+): { anchored: AnchoredGeometry | null; migrated: boolean } {
+  if (!raw || typeof raw !== 'object') {
+    return { anchored: null, migrated: false };
+  }
+  const input = raw as Record<string, unknown>;
+  if (
+    (input.side === 'left' || input.side === 'right') &&
+    (input.edge === 'top' || input.edge === 'bottom') &&
+    isFiniteNumber(input.dx) &&
+    isFiniteNumber(input.dy) &&
+    isFiniteNumber(input.w) &&
+    isFiniteNumber(input.h) &&
+    input.w > 0 &&
+    input.h > 0
+  ) {
+    return {
+      anchored: {
+        side: input.side,
+        dx: input.dx,
+        edge: input.edge,
+        dy: input.dy,
+        w: input.w,
+        h: input.h,
+      },
+      migrated: false,
+    };
+  }
+  if (
+    isFiniteNumber(input.x) &&
+    isFiniteNumber(input.y) &&
+    isFiniteNumber(input.width) &&
+    isFiniteNumber(input.height) &&
+    input.width > 0 &&
+    input.height > 0
+  ) {
+    const maxW = Math.max(0, viewport.width - 2 * GAP);
+    const maxH = Math.max(0, viewport.height - 2 * GAP);
+    const dispW = cl(input.width, Math.min(MIN_SIZE.width, maxW), maxW);
+    const dispH = cl(input.height, Math.min(MIN_SIZE.height, maxH), maxH);
+    const dispX = cl(input.x, GAP, viewport.width - GAP - dispW);
+    const dispY = cl(input.y, GAP, viewport.height - GAP - dispH);
+    const converted = keep({ x: dispX, y: dispY, width: dispW, height: dispH }, viewport);
+    return {
+      anchored: {
+        ...converted,
+        w: Math.max(MIN_SIZE.width, input.width),
+        h: Math.max(MIN_SIZE.height, input.height),
+      },
+      migrated: true,
+    };
+  }
+  return { anchored: null, migrated: false };
+}
+
+/**
+ * keeps a geometry box strictly inside the viewport with GAP (8px) on every
+ * edge. shrinks to viewport minus 16px when the page is smaller than MIN_SIZE
+ * and imposes no maximum beyond the page itself.
  */
 export function clampToViewport(value: Geometry, viewport: Viewport): Geometry {
-  const maxWidth = Math.max(MIN_SIZE.width, Math.min(MAX_SIZE.width, viewport.width));
-  const maxHeight = Math.max(MIN_SIZE.height, Math.min(MAX_SIZE.height, viewport.height));
-  const width = clamp(value.width, MIN_SIZE.width, maxWidth);
-  const height = clamp(value.height, MIN_SIZE.height, maxHeight);
+  const maxW = Math.max(0, viewport.width - 2 * GAP);
+  const maxH = Math.max(0, viewport.height - 2 * GAP);
+  const width = cl(value.width, Math.min(MIN_SIZE.width, maxW), maxW);
+  const height = cl(value.height, Math.min(MIN_SIZE.height, maxH), maxH);
   return {
     ...value,
     width,
     height,
-    x: Math.max(KEEP_VISIBLE - width, Math.min(value.x, viewport.width - KEEP_VISIBLE)),
-    y: Math.max(0, Math.min(value.y, Math.max(0, viewport.height - 32))),
+    x: cl(value.x, GAP, viewport.width - GAP - width),
+    y: cl(value.y, GAP, viewport.height - GAP - height),
   };
 }
 
 /**
  * computes a new window geometry while dragging any of the 8 resize edges or
- * corners, anchoring the opposite edge when clamping to MIN_SIZE / MAX_SIZE or
- * the viewport ceiling so the window never drifts.
+ * corners, anchoring the opposite edge and stopping at GAP (8px) from each
+ * viewport border. no maximum size beyond the page.
  */
 export function resizeGeometry(
   base: Geometry,
@@ -234,8 +369,8 @@ export function resizeGeometry(
   dy: number,
   viewport: Viewport,
 ): Geometry {
-  const maxWidth = Math.max(MIN_SIZE.width, Math.min(MAX_SIZE.width, viewport.width));
-  const maxHeight = Math.max(MIN_SIZE.height, Math.min(MAX_SIZE.height, viewport.height));
+  const mw = Math.min(MIN_SIZE.width, base.width);
+  const mh = Math.min(MIN_SIZE.height, base.height);
 
   let x = base.x;
   let y = base.y;
@@ -243,81 +378,107 @@ export function resizeGeometry(
   let height = base.height;
 
   if (edge.includes('e')) {
-    width = clamp(base.width + dx, MIN_SIZE.width, maxWidth);
+    width = cl(base.width + dx, mw, viewport.width - GAP - base.x);
   } else if (edge.includes('w')) {
-    const right = base.x + base.width;
-    width = clamp(base.width - dx, MIN_SIZE.width, maxWidth);
-    x = right - width;
+    width = cl(base.width - dx, mw, base.x + base.width - GAP);
+    x = base.x + base.width - width;
   }
 
   if (edge.includes('s')) {
-    height = clamp(base.height + dy, MIN_SIZE.height, maxHeight);
+    height = cl(base.height + dy, mh, viewport.height - GAP - base.y);
   } else if (edge.includes('n')) {
-    const bottom = base.y + base.height;
-    let nextHeight = clamp(base.height - dy, MIN_SIZE.height, maxHeight);
-    let nextY = bottom - nextHeight;
-    if (nextY < 0) {
-      nextY = 0;
-      nextHeight = clamp(bottom, MIN_SIZE.height, maxHeight);
-    }
-    height = nextHeight;
-    y = nextY;
+    height = cl(base.height - dy, mh, base.y + base.height - GAP);
+    y = base.y + base.height - height;
   }
 
-  return clampToViewport({ ...base, x, y, width, height }, viewport);
+  return { ...base, x, y, width, height };
 }
 
 export interface WindowGeometryController {
-  readonly preferred: Geometry;
+  readonly preferred: AnchoredGeometry | null;
   readonly displayed: Geometry;
-  hydrate(raw: unknown, viewport: Viewport): Geometry;
+  hydrate(raw: unknown, viewport: Viewport): boolean;
   fit(viewport: Viewport): Geometry;
   moveTo(x: number, y: number, viewport: Viewport): Geometry;
   resizeTo(next: Geometry, viewport: Viewport): Geometry;
+  toggleFullHeight(viewport: Viewport): Geometry;
   commit(): void;
 }
 
 /**
- * Keeps the user's chosen window size/position separate from the viewport-clamped
- * displayed box. Resizing Chrome only calls `fit()`, so the chosen size returns
- * intact once Chrome grows again. Moving while Chrome is small updates only x/y.
+ * keeps the user's anchored choice separate from the viewport-clamped
+ * displayed box. when `preferred` is null, `normal(viewport)` is recomputed
+ * on every resize. only a drag updates the saved anchor and size.
  */
 export function createWindowGeometry(
-  initial?: unknown,
-  onSave?: (preferred: Geometry) => void,
+  initial?: AnchoredGeometry | null,
+  onSave?: (preferred: AnchoredGeometry) => void,
 ): WindowGeometryController {
-  let preferred = coerceGeometry(initial);
-  let displayed = { ...preferred };
+  let preferred: AnchoredGeometry | null = initial ? { ...initial } : null;
+  let beforeFullHeight: AnchoredGeometry | null | undefined;
+  let displayed: Geometry = preferred ? fit(preferred, { width: 1440, height: 900 }) : { ...DEFAULT_GEOMETRY };
 
   return {
-    get preferred(): Geometry {
-      return { ...preferred };
+    get preferred(): AnchoredGeometry | null {
+      return preferred ? { ...preferred } : null;
     },
     get displayed(): Geometry {
       return { ...displayed };
     },
-    hydrate(raw: unknown, viewport: Viewport): Geometry {
-      preferred = coerceGeometry(raw);
-      displayed = clampToViewport(preferred, viewport);
-      return { ...displayed };
+    hydrate(raw: unknown, viewport: Viewport): boolean {
+      const parsed = coerceAnchoredGeometry(raw, viewport);
+      preferred = parsed.anchored;
+      beforeFullHeight = undefined;
+      displayed = fit(preferred ?? normal(viewport), viewport);
+      return parsed.migrated;
     },
     fit(viewport: Viewport): Geometry {
-      displayed = clampToViewport(preferred, viewport);
+      displayed = fit(preferred ?? normal(viewport), viewport);
       return { ...displayed };
     },
     moveTo(x: number, y: number, viewport: Viewport): Geometry {
-      displayed = clampToViewport({ ...preferred, x, y }, viewport);
-      preferred = { ...preferred, x: displayed.x, y: displayed.y };
+      const base = preferred ?? normal(viewport);
+      const current = fit(base, viewport);
+      const nextBox: Geometry = {
+        ...current,
+        x: cl(x, GAP, viewport.width - GAP - current.width),
+        y: cl(y, GAP, viewport.height - GAP - current.height),
+      };
+      const anchored = keep(nextBox, viewport);
+      displayed = nextBox;
+      preferred = {
+        ...anchored,
+        w: base.w,
+        h: base.h,
+      };
       return { ...displayed };
     },
     resizeTo(next: Geometry, viewport: Viewport): Geometry {
+      beforeFullHeight = undefined;
       const clamped = clampToViewport(next, viewport);
-      preferred = clamped;
+      preferred = keep(clamped, viewport);
       displayed = clamped;
       return { ...displayed };
     },
+    toggleFullHeight(viewport: Viewport): Geometry {
+      if (beforeFullHeight !== undefined) {
+        preferred = beforeFullHeight ? { ...beforeFullHeight } : null;
+        beforeFullHeight = undefined;
+      } else {
+        beforeFullHeight = preferred ? { ...preferred } : null;
+        const base = preferred ?? normal(viewport);
+        preferred = { ...base, edge: 'top', dy: GAP, h: 1e5 };
+      }
+      displayed = fit(preferred ?? normal(viewport), viewport);
+      return { ...displayed };
+    },
     commit(): void {
-      onSave?.({ ...preferred });
+      if (!preferred) return;
+      const toSave =
+        beforeFullHeight !== undefined
+          ? { ...preferred, h: displayed.height }
+          : { ...preferred };
+      onSave?.(toSave);
     },
   };
 }

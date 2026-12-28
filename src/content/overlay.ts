@@ -160,6 +160,14 @@ export interface ProactiveHintOptions {
   lang: UiLanguage;
   catActionShortcut: string;
   windowRect?: DOMRect | null;
+  getWindowRect?: () => {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    width: number;
+    height: number;
+  } | null;
   onAction?: () => void;
   onDismiss?: () => void;
 }
@@ -204,6 +212,7 @@ export interface AutofillOverlayController {
   knockBanner(): Promise<boolean>;
   hideBannerProposal(): void;
   showProactiveHint(count: number, options: ProactiveHintOptions): void;
+  repositionProactiveHint(): void;
   hideProactiveHint(): void;
   hasProactiveHint(): boolean;
   pulseHintDown(): void;
@@ -1232,7 +1241,9 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     const rightRect = { left: vw - 24 - hintW, right: vw - 24, top: vh - 20 - hintH, bottom: vh - 20 };
     const leftRect = { left: 24, right: 24 + hintW, top: vh - 20 - hintH, bottom: vh - 20 };
 
-    const winRect = activeHint.opts.windowRect;
+    const winRect = activeHint.opts.getWindowRect
+      ? activeHint.opts.getWindowRect()
+      : activeHint.opts.windowRect;
     const winHitsRight = Boolean(winRect && winRect.width > 0 && rectsOverlap(rightRect, winRect, 8));
     const winHitsLeft = Boolean(winRect && winRect.width > 0 && rectsOverlap(leftRect, winRect, 8));
     const ctrlHitsRight = doesRectCoverPageControl(rightRect, shadow.host);
@@ -2813,6 +2824,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     knockBanner,
     hideBannerProposal,
     showProactiveHint,
+    repositionProactiveHint: positionProactiveHint,
     hideProactiveHint,
     hasProactiveHint: () => activeHint !== null && hintEl?.dataset.on === 'true',
     pulseHintDown,

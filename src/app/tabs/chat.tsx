@@ -1305,17 +1305,18 @@ export function ChatTab({
         draggingFiles ? 'ring-2 ring-inset ring-accent' : ''
       }`}
     >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden">
       {headerCard}
       {/* Main conversation + solve answers timeline */}
       <div
         ref={bodyRef}
-        className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto overflow-x-hidden px-3 py-3"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden px-3 py-3"
       >
+        <div className="tw-col flex flex-1 flex-col gap-3">
         {!hasAnyContent ? (
-          <div className="flex h-full min-h-[168px] flex-col items-center justify-center gap-4 px-2 pb-10 pt-4 text-center">
+          <div className="tw-empty-state flex h-full min-h-[168px] flex-col items-center justify-center gap-4 px-2 pb-10 pt-4 text-center">
             <div
-              className="flex h-14 w-14 items-center justify-center rounded-lg border border-border bg-white p-1.5"
+              className="tw-empty-mark flex h-14 w-14 items-center justify-center rounded-lg border border-border bg-white p-1.5"
               aria-hidden="true"
             >
               <img src="icons/logo-mark.png" alt="" className="h-full w-full object-contain" />
@@ -1324,7 +1325,7 @@ export function ChatTab({
               <p className="tw-display m-0 text-lg font-semibold text-foreground">
                 {t(lang, 'chat.emptyTitle')}
               </p>
-              <p className="m-0 max-w-[300px] text-xs leading-snug text-muted">
+              <p className="tw-empty-body m-0 max-w-[300px] text-xs leading-snug text-muted">
                 {t(lang, 'chat.emptyBody')}
               </p>
             </div>
@@ -1451,78 +1452,90 @@ export function ChatTab({
             ) : null}
           </>
         )}
+        </div>
       </div>
 
       {/* Notices, AutofillBar, Attached Tabs, and Queued Screenshots */}
       {chatError || shots.error || run.error ? (
         <div className="flex shrink-0 flex-col gap-1.5 px-3 pb-1.5">
-          {chatError ? <Note tone="bad">{chatError}</Note> : null}
-          {shots.error ? <Note tone="bad">{shots.error}</Note> : null}
-          {run.error ? <Note tone="bad">{run.error}</Note> : null}
+          <div className="tw-col flex flex-col gap-1.5">
+            {chatError ? <Note tone="bad">{chatError}</Note> : null}
+            {shots.error ? <Note tone="bad">{shots.error}</Note> : null}
+            {run.error ? <Note tone="bad">{run.error}</Note> : null}
+          </div>
         </div>
       ) : null}
 
       {autofill.plan || autofill.status || autofill.canUndo ? (
         <div className="shrink-0 px-3 pb-1.5">
-          <AutofillBar
-            autofill={autofill}
-            acceptShortcut={settings.shortcuts.acceptSuggestion}
-            uiLanguage={lang}
-            aiReady={aiReady}
-            onFillRestWithAi={() => void runSolveTask('autofill-ai')}
-            onOpenMemory={onOpenSettings}
-            onAddKey={onOpenSettings}
-          />
+          <div className="tw-col">
+            <AutofillBar
+              autofill={autofill}
+              acceptShortcut={settings.shortcuts.acceptSuggestion}
+              uiLanguage={lang}
+              aiReady={aiReady}
+              onFillRestWithAi={() => void runSolveTask('autofill-ai')}
+              onOpenMemory={onOpenSettings}
+              onAddKey={onOpenSettings}
+            />
+          </div>
         </div>
       ) : null}
 
       {attachedTabs.length > 0 ? (
         <div className="shrink-0 px-3 pb-1.5">
-          <AttachedTabStrip
-            tabs={attachedTabs}
-            uiLanguage={lang}
-            onRemove={(id) => setAttachedTabs((curr) => curr.filter((tab) => tab.tabId !== id))}
-          />
+          <div className="tw-col">
+            <AttachedTabStrip
+              tabs={attachedTabs}
+              uiLanguage={lang}
+              onRemove={(id) => setAttachedTabs((curr) => curr.filter((tab) => tab.tabId !== id))}
+            />
+          </div>
         </div>
       ) : null}
 
       {uploadedFiles.length > 0 ? (
-        <div data-uploaded-files className="flex shrink-0 flex-wrap gap-1 px-3 pb-1.5">
-          {uploadedFiles.map((file) => (
-            <span
-              key={file.id}
-              className="inline-flex max-w-full items-center gap-1 rounded-sm border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-2xs text-foreground"
-            >
-              <span className="truncate max-w-[180px]">{file.name}</span>
-              <button
-                type="button"
-                aria-label={t(lang, 'solve.removeFileAria', { name: file.name })}
-                onClick={() =>
-                  setUploadedFiles((curr) => curr.filter((item) => item.id !== file.id))
-                }
-                className="inline-flex cursor-pointer items-center border-0 bg-transparent px-0.5 text-subtle hover:text-foreground"
+        <div data-uploaded-files className="shrink-0 px-3 pb-1.5">
+          <div className="tw-col flex flex-wrap gap-1">
+            {uploadedFiles.map((file) => (
+              <span
+                key={file.id}
+                className="inline-flex max-w-full items-center gap-1 rounded-sm border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-2xs text-foreground"
               >
-                <IconClose size={14} className="h-3 w-3" />
-              </button>
-            </span>
-          ))}
+                <span className="truncate max-w-[180px]">{file.name}</span>
+                <button
+                  type="button"
+                  aria-label={t(lang, 'solve.removeFileAria', { name: file.name })}
+                  onClick={() =>
+                    setUploadedFiles((curr) => curr.filter((item) => item.id !== file.id))
+                  }
+                  className="inline-flex cursor-pointer items-center border-0 bg-transparent px-0.5 text-subtle hover:text-foreground"
+                >
+                  <IconClose size={14} className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+          </div>
         </div>
       ) : null}
 
       {shots.shots.length > 0 ? (
         <div className="shrink-0 px-3 pb-1.5">
-          <ShotStrip
-            shots={shots.shots}
-            onRemove={shots.remove}
-            uiLanguage={lang}
-            label={t(lang, hasSolveThread ? 'solve.shotsFollowUp' : 'solve.shotsDefault')}
-          />
+          <div className="tw-col">
+            <ShotStrip
+              shots={shots.shots}
+              onRemove={shots.remove}
+              uiLanguage={lang}
+              label={t(lang, hasSolveThread ? 'solve.shotsFollowUp' : 'solve.shotsDefault')}
+            />
+          </div>
         </div>
       ) : null}
       </div>
 
       {/* Unified bottom composer box */}
-      <div className="relative shrink-0 bg-surface px-3 pb-3 pt-2">
+      <div className="tw-composer relative shrink-0 bg-surface px-3 pb-3 pt-2">
+        <div className="tw-col">
         <input
           ref={fileInputRef}
           type="file"
@@ -1542,7 +1555,7 @@ export function ChatTab({
             onKeyDown={onComposerKeyDown}
             onPaste={handleComposerPaste}
             placeholder={t(lang, hasAnyContent ? 'chat.placeholderSteer' : 'chat.placeholder')}
-            className="max-h-28 min-h-[40px] w-full resize-none border-0 bg-transparent p-0 text-sm leading-[1.55] text-foreground outline-none placeholder:text-subtle"
+            className="tw-composer-input max-h-28 min-h-[40px] w-full resize-none border-0 bg-transparent p-0 text-sm leading-[1.55] text-foreground outline-none placeholder:text-subtle"
           />
           {!aiReady && readiness.status !== 'checking' ? (
             <p className="m-0 pt-1 text-2xs text-subtle" data-chat-no-ai-hint>
@@ -1550,7 +1563,7 @@ export function ChatTab({
             </p>
           ) : null}
 
-          <div className="mt-2 flex items-center gap-1">
+          <div className="tw-composer-tools mt-2 flex items-center gap-1">
             <button
               type="button"
               data-action="chat-capture"
@@ -1729,6 +1742,7 @@ export function ChatTab({
         </div>
 
         <UsageLine usage={effectiveUsage} price={effectivePrice} model={effectiveModel} uiLanguage={lang} />
+        </div>
       </div>
     </div>
   );

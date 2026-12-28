@@ -35,7 +35,7 @@ import { quoteSelection } from '~/llm/prompts';
 import { providerReadiness } from '~/llm/models';
 import { t, type I18nKey, type UiLanguage } from '~/shared/i18n';
 import { countMemoryAnswers } from '~/shared/memory';
-import { loadSettings } from '~/shared/settings';
+import { loadSettings, scaleByZoom } from '~/shared/settings';
 import { formatShortcutDisplay, matchesShortcut } from '~/shared/shortcuts';
 import {
   FRAME_CHANNEL,
@@ -75,9 +75,57 @@ function toHost(message: FrameMessage): void {
   window.parent.postMessage(message, '*');
 }
 
+let tabZoom = 1;
+let tabZoomId: number | null = null;
+let tabZoomInit = false;
+
+function readTabZoom(id: number): void {
+  try {
+    if (typeof chrome?.tabs?.getZoom !== 'function') return;
+    void chrome.tabs
+      .getZoom(id)
+      .then((zoom) => {
+        tabZoom = Number.isFinite(zoom) && zoom > 0 ? zoom : 1;
+      })
+      .catch(() => {});
+  } catch {
+    // keep current zoom if unavailable
+  }
+}
+
+function initTabZoom(): void {
+  if (tabZoomInit) return;
+  tabZoomInit = true;
+  try {
+    if (
+      typeof chrome?.tabs?.getCurrent !== 'function' ||
+      typeof chrome?.tabs?.getZoom !== 'function'
+    ) {
+      return;
+    }
+    void chrome.tabs
+      .getCurrent()
+      .then((tab) => {
+        if (typeof tab?.id !== 'number') return;
+        tabZoomId = tab.id;
+        readTabZoom(tab.id);
+      })
+      .catch(() => {});
+    if (typeof chrome.tabs.onZoomChange?.addListener === 'function') {
+      chrome.tabs.onZoomChange.addListener((info) => {
+        if (tabZoomId === null || info.tabId !== tabZoomId) return;
+        readTabZoom(info.tabId);
+      });
+    }
+  } catch {
+    // chrome.tabs unavailable (tests or standalone page)
+  }
+}
+
 /**
  * runs a drag or a resize and reports the offset to the content script that
- * owns the window. screen coordinates match across the iframe boundary.
+ * owns the window. screen coordinates match across the iframe boundary and are
+ * scaled by the tab zoom factor.
  */
 function startGesture(event: ReactPointerEvent<HTMLElement>, mode: GestureMode): void {
   if (event.button !== 0) return;
@@ -93,8 +141,8 @@ function startGesture(event: ReactPointerEvent<HTMLElement>, mode: GestureMode):
     toHost({
       channel: FRAME_CHANNEL,
       type: 'gesture-move',
-      dx: move.screenX - originX,
-      dy: move.screenY - originY,
+      dx: scaleByZoom(move.screenX - originX, tabZoom),
+      dy: scaleByZoom(move.screenY - originY, tabZoom),
     });
   };
 
@@ -251,6 +299,7 @@ function authenticateFramedMount(): Promise<FrameAuthResult> {
 // parallel with zero waterfall and zero skeleton flash.
 if (typeof window !== 'undefined') {
   preloadSettingsAndKeys();
+  initTabZoom();
   if (isFramedWindow()) {
     void authenticateFramedMount();
   }
@@ -366,11 +415,11 @@ function MemoryWelcomeCard({
   if (count > 0) {
     return (
       <div className="shrink-0 px-3 pt-2" data-memory-summary>
-        <Note tone="good" className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-2xs">
+        <Note tone="good" className="tw-col flex flex-wrap items-center justify-between gap-2 py-1.5 text-2xs">
           <span>
             {t(lang, count === 1 ? 'memory.readySummaryOne' : 'memory.readySummary', { count })}
           </span>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <Button tone="plain" size="sm" data-action="open-memory" onClick={onOpenMemory}>
               {t(lang, 'memory.editLink')}
             </Button>
@@ -389,7 +438,7 @@ function MemoryWelcomeCard({
 
   return (
     <div className="shrink-0 px-3 pt-2" data-memory-welcome>
-      <div className="flex flex-col gap-2 rounded-md border border-border bg-elevated p-2.5">
+      <div className="tw-col flex flex-col gap-2 rounded-md border border-border bg-elevated p-2.5">
         <div className="flex flex-col gap-0.5">
           <div className="text-xs font-medium text-foreground">
             {t(lang, 'memory.firstTitle')}
@@ -446,7 +495,7 @@ function MemoryWelcomeCard({
             placeholder={t(lang, 'memory.fieldCity')}
             className={`${INPUT_CLASSES} h-7 text-xs`}
           />
-          <div className="col-span-2 flex items-center justify-between gap-2 pt-0.5">
+          <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <Button
               tone="accent"
               size="sm"
@@ -480,9 +529,9 @@ function ConsentCard({
   return (
     <div
       data-consent-card
-      className="flex flex-1 flex-col justify-center gap-4 overflow-y-auto px-4 py-5"
+      className="flex flex-1 flex-col justify-center gap-4 overflow-y-auto overflow-x-hidden px-4 py-5"
     >
-      <div className="flex flex-col gap-2.5 rounded-md border border-border bg-elevated p-4">
+      <div className="tw-col flex flex-col gap-2.5 rounded-md border border-border bg-elevated p-4">
         <h1 className="tw-display m-0 text-md font-semibold text-foreground">
           {t(lang, 'consent.title')}
         </h1>
@@ -784,13 +833,17 @@ function TabwhiskerShell({
   );
 
   return (
-    <div className="relative flex h-full flex-col overflow-x-hidden bg-surface text-foreground">
+    <div className="relative flex h-full flex-col overflow-hidden bg-surface text-foreground">
       <header
         data-titlebar
         className="flex h-10 shrink-0 cursor-grab items-center gap-2 border-b border-header-border bg-header px-3 select-none active:cursor-grabbing"
         onPointerDown={(event) => {
           if ((event.target as HTMLElement).closest('button, input, a')) return;
           startGesture(event, 'move');
+        }}
+        onDoubleClick={(event) => {
+          if ((event.target as HTMLElement).closest('button, input, a')) return;
+          toHost({ channel: FRAME_CHANNEL, type: 'toggle-full-height' });
         }}
       >
         <div className="flex min-w-0 flex-1 items-center justify-start gap-1.5 overflow-hidden">
@@ -912,7 +965,7 @@ function TabwhiskerShell({
         </div>
       </header>
 
-      <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+      <main className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {!loaded || !consentLoaded ? (
           <div className="flex flex-1 flex-col gap-3 p-3" aria-busy="true">
             <div className="flex gap-2">
@@ -935,7 +988,7 @@ function TabwhiskerShell({
           <>
             {pageGuard && !pageGuard.allowed && tab !== 'settings' ? (
               <div className="shrink-0 px-3 pt-2" data-site-blocked-banner>
-                <Note tone="bad" className="py-1.5 text-2xs">
+                <Note tone="bad" className="tw-col py-1.5 text-2xs">
                   {pageGuard.reason ?? t(lang, 'header.protectedFallback')}
                 </Note>
               </div>
@@ -943,7 +996,7 @@ function TabwhiskerShell({
 
             {readiness?.notice === 'download-chrome-ai' && tab !== 'settings' ? (
               <div className="shrink-0 px-3 pt-2" data-chrome-ai-note="download">
-                <Note tone="info" className="flex items-center justify-between gap-2 py-1.5 text-2xs">
+                <Note tone="info" className="tw-col flex items-center justify-between gap-2 py-1.5 text-2xs">
                   <span>{t(lang, 'header.chromeAiDownload')}</span>
                   <Button
                     tone="accent"

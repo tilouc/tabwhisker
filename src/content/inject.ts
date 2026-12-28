@@ -721,8 +721,9 @@ function setupTopFrame(): void {
   style.textContent = `
     :host { all: initial; pointer-events: none; }
     .window {
+      box-sizing: border-box;
       position: fixed;
-      z-index: 2147483647;
+      z-index: 2147483646;
       border-radius: 14px;
       border: 1px solid var(--tw-win-border, #ffffff14);
       overflow: hidden;
@@ -776,35 +777,49 @@ function setupTopFrame(): void {
       border: 0;
       color-scheme: dark;
     }
+    /* resize grips live outside .window so the 6px outer strip is never clipped
+       by overflow: hidden, and only 4px sits inside so scrollbars stay usable. */
+    .grips {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483647;
+      pointer-events: none;
+      display: none;
+    }
+    .grips[data-open='true'] { display: block; }
+    .grips[data-concealed='true'] { display: none; }
     .resize-handle {
-      position: absolute;
-      z-index: 2;
+      position: fixed;
+      z-index: 1;
       pointer-events: auto;
       touch-action: none;
     }
-    .resize-handle-n { top: 0; left: 14px; right: 14px; height: 5px; cursor: ns-resize; }
-    .resize-handle-s { bottom: 0; left: 14px; right: 14px; height: 5px; cursor: ns-resize; }
-    .resize-handle-e { top: 14px; bottom: 14px; right: 0; width: 5px; cursor: ew-resize; }
-    .resize-handle-w { top: 14px; bottom: 14px; left: 0; width: 5px; cursor: ew-resize; }
-    .resize-handle-nw { top: 0; left: 0; width: 14px; height: 14px; z-index: 3; cursor: nwse-resize; }
-    .resize-handle-ne { top: 0; right: 0; width: 14px; height: 14px; z-index: 3; cursor: nesw-resize; }
-    .resize-handle-sw { bottom: 0; left: 0; width: 14px; height: 14px; z-index: 3; cursor: nesw-resize; }
-    .resize-handle-se { bottom: 0; right: 0; width: 14px; height: 14px; z-index: 3; cursor: nwse-resize; }
+    .resize-handle-n,
+    .resize-handle-s { cursor: ns-resize; }
+    .resize-handle-e,
+    .resize-handle-w { cursor: ew-resize; }
+    .resize-handle-nw,
+    .resize-handle-se { z-index: 2; cursor: nwse-resize; }
+    .resize-handle-ne,
+    .resize-handle-sw { z-index: 2; cursor: nesw-resize; }
     /* laid over the page while dragging, so the pointer keeps reaching us even
-       once it has left the window. */
+       once it has left the window or sweeps across an iframe. */
     .sheet {
       position: fixed;
       inset: 0;
-      z-index: 2147483646;
+      z-index: 2147483645;
       display: none;
       cursor: grabbing;
       pointer-events: auto;
     }
     .sheet[data-active='true'] { display: block; }
     .sheet[data-mode='resize'] { cursor: nwse-resize; }
+    .sheet[data-resizing='true'] ~ .window iframe { pointer-events: none; }
   `;
 
-  shadow.append(style, sheet, frame);
+  const gripsContainer = document.createElement('div');
+  gripsContainer.className = 'grips';
+  shadow.append(style, sheet, frame, gripsContainer);
   const autofillOverlay = createAutofillOverlay(shadow);
   const rememberBubble = createRememberBubble(shadow);
   const guidanceLayer = createGuidanceLayer(shadow, HOST_ID);
@@ -817,9 +832,33 @@ function setupTopFrame(): void {
   });
   autofillOverlay.setAutoFilledHook((el, val) => catController.recordAutoFilled(el, val));
   let currentSettings = { ...DEFAULT_SETTINGS };
+  const windowRectFromGeom = (): DOMRect | null => {
+    if (!isOpen()) return null;
+    const shown = geom.displayed;
+    return {
+      x: shown.x,
+      y: shown.y,
+      left: shown.x,
+      top: shown.y,
+      width: shown.width,
+      height: shown.height,
+      right: shown.x + shown.width,
+      bottom: shown.y + shown.height,
+      toJSON: () => ({
+        x: shown.x,
+        y: shown.y,
+        left: shown.x,
+        top: shown.y,
+        width: shown.width,
+        height: shown.height,
+        right: shown.x + shown.width,
+        bottom: shown.y + shown.height,
+      }),
+    };
+  };
   const proactiveWatcher = createProactiveWatcher({
     getHostEl: () => host,
-    getWindowRect: () => (isOpen() ? frame.getBoundingClientRect() : null),
+    getWindowRect: windowRectFromGeom,
     getOverlay: () => autofillOverlay,
     onTriggerArmy: () => {
       chrome.runtime
@@ -845,8 +884,13 @@ function setupTopFrame(): void {
     }
   };
   const setLayersConcealed = (concealed: boolean): void => {
-    if (concealed) frame.dataset.concealed = 'true';
-    else delete frame.dataset.concealed;
+    if (concealed) {
+      frame.dataset.concealed = 'true';
+      gripsContainer.dataset.concealed = 'true';
+    } else {
+      delete frame.dataset.concealed;
+      delete gripsContainer.dataset.concealed;
+    }
     autofillOverlay.setConcealed(concealed);
     guidanceLayer.setConcealed(concealed);
   };
@@ -875,6 +919,38 @@ function setupTopFrame(): void {
 
   // ------------------------------------------------------------- geometry
 
+  const GRIP_OUTSIDE = 6;
+  const GRIP_INSIDE = 4;
+  const GRIP_CORNER = 20;
+  const gripElements: { edge: ResizeEdge; el: HTMLDivElement }[] = [];
+
+  const paintGrips = (shown: Geometry): void => {
+    const { x, y, width, height } = shown;
+    for (const { edge, el } of gripElements) {
+      const isCorner = edge.length > 1;
+      let l = x + GRIP_CORNER - GRIP_OUTSIDE;
+      let t = y + GRIP_CORNER - GRIP_OUTSIDE;
+      let w = Math.max(0, width - 2 * (GRIP_CORNER - GRIP_OUTSIDE));
+      let h = Math.max(0, height - 2 * (GRIP_CORNER - GRIP_OUTSIDE));
+      if (isCorner) {
+        w = GRIP_CORNER;
+        h = GRIP_CORNER;
+        l = edge.includes('w') ? x - GRIP_OUTSIDE : x + width + GRIP_OUTSIDE - GRIP_CORNER;
+        t = edge.includes('n') ? y - GRIP_OUTSIDE : y + height + GRIP_OUTSIDE - GRIP_CORNER;
+      } else if (edge === 'n' || edge === 's') {
+        h = GRIP_OUTSIDE + GRIP_INSIDE;
+        t = edge === 'n' ? y - GRIP_OUTSIDE : y + height - GRIP_INSIDE;
+      } else {
+        w = GRIP_OUTSIDE + GRIP_INSIDE;
+        l = edge === 'w' ? x - GRIP_OUTSIDE : x + width - GRIP_INSIDE;
+      }
+      el.style.left = `${l}px`;
+      el.style.top = `${t}px`;
+      el.style.width = `${w}px`;
+      el.style.height = `${h}px`;
+    }
+  };
+
   const paint = (): void => {
     const shown = geom.displayed;
     frame.style.left = `${shown.x}px`;
@@ -882,6 +958,8 @@ function setupTopFrame(): void {
     frame.style.width = `${shown.width}px`;
     frame.style.height = `${shown.height}px`;
     frame.style.setProperty('--tw-win-opacity', String(shown.opacity));
+    paintGrips(shown);
+    autofillOverlay.repositionProactiveHint();
   };
 
   const applyWindowTheme = (theme: ThemeMode, accent: string): void => {
@@ -921,25 +999,38 @@ function setupTopFrame(): void {
       event.preventDefault();
       event.stopPropagation();
       const pointerId = event.pointerId;
-      const originX = event.screenX;
-      const originY = event.screenY;
+      const originX = event.clientX;
+      const originY = event.clientY;
       const startGeom = geom.displayed;
       let moved = false;
+      let pendingDx = 0;
+      let pendingDy = 0;
+      let resizeRafId: number | null = null;
+      const applyPending = (): void => {
+        if (pendingDx !== 0 || pendingDy !== 0) moved = true;
+        const viewport = currentViewport();
+        geom.resizeTo(resizeGeometry(startGeom, edge, pendingDx, pendingDy, viewport), viewport);
+        paint();
+      };
       try {
         handle.setPointerCapture(pointerId);
       } catch {
         // Ignore if pointer capture is rejected by the host document.
       }
       sheet.dataset.active = 'true';
+      sheet.dataset.resizing = 'true';
       sheet.style.cursor = cursor;
 
       const onMove = (move: PointerEvent): void => {
         if (move.pointerId !== pointerId) return;
-        const dx = move.screenX - originX;
-        const dy = move.screenY - originY;
-        if (dx !== 0 || dy !== 0) moved = true;
-        geom.resizeTo(resizeGeometry(startGeom, edge, dx, dy, currentViewport()), currentViewport());
-        paint();
+        pendingDx = move.clientX - originX;
+        pendingDy = move.clientY - originY;
+        if (pendingDx !== 0 || pendingDy !== 0) moved = true;
+        if (resizeRafId !== null) return;
+        resizeRafId = requestAnimationFrame(() => {
+          resizeRafId = null;
+          applyPending();
+        });
       };
 
       const onDone = (end: PointerEvent): void => {
@@ -947,7 +1038,17 @@ function setupTopFrame(): void {
         handle.removeEventListener('pointermove', onMove);
         handle.removeEventListener('pointerup', onDone);
         handle.removeEventListener('pointercancel', onDone);
+        if (resizeRafId !== null) {
+          cancelAnimationFrame(resizeRafId);
+          resizeRafId = null;
+        }
+        pendingDx = end.clientX - originX;
+        pendingDy = end.clientY - originY;
+        if (moved || pendingDx !== 0 || pendingDy !== 0) {
+          applyPending();
+        }
         delete sheet.dataset.active;
+        delete sheet.dataset.resizing;
         sheet.style.cursor = '';
         if (moved) geom.commit();
         tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry: geom.displayed });
@@ -957,7 +1058,8 @@ function setupTopFrame(): void {
       handle.addEventListener('pointerup', onDone);
       handle.addEventListener('pointercancel', onDone);
     });
-    frame.append(handle);
+    gripElements.push({ edge, el: handle });
+    gripsContainer.append(handle);
   }
 
   geom.fit(currentViewport());
@@ -992,9 +1094,12 @@ function setupTopFrame(): void {
     consented = hasValidConsent(stored[CONSENT_KEY]);
     consentHydrated = true;
     if (stored[GEOMETRY_KEY]) {
-      geom.hydrate(stored[GEOMETRY_KEY], currentViewport());
+      const migrated = geom.hydrate(stored[GEOMETRY_KEY], currentViewport());
       paint();
       tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry: geom.displayed });
+      if (migrated && isRuntimeAlive() && consented && geom.preferred) {
+        void chrome.storage.local.set({ [GEOMETRY_KEY]: geom.preferred });
+      }
     }
     if (stored[SETTINGS_KEY]) {
       const coerced = coerceSettings(stored[SETTINGS_KEY]);
@@ -1028,6 +1133,7 @@ function setupTopFrame(): void {
     openState = false;
     delete frame.dataset.open;
     delete frame.dataset.mounted;
+    delete gripsContainer.dataset.open;
     syncOpenState();
   });
 
@@ -1082,6 +1188,7 @@ function setupTopFrame(): void {
       ensureIframe();
       promoteHostToTopLayer();
       geom.fit(currentViewport());
+      gripsContainer.dataset.open = 'true';
       paint();
       tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry: geom.displayed });
       const alreadyVisible = frame.dataset.mounted === 'true' && frame.dataset.open === 'true';
@@ -1096,6 +1203,8 @@ function setupTopFrame(): void {
       }
     } else {
       frame.dataset.open = 'false';
+      delete gripsContainer.dataset.open;
+      autofillOverlay.repositionProactiveHint();
       const finalizeClose = (): void => {
         if (closeTimer !== null) {
           window.clearTimeout(closeTimer);
@@ -1129,29 +1238,58 @@ function setupTopFrame(): void {
   let mode: GestureMode | null = null;
   let base: Geometry = geom.displayed;
   let gestureMoved = false;
+  let pendingGestureDx = 0;
+  let pendingGestureDy = 0;
+  let gestureRafId: number | null = null;
+
+  const applyGesture = (): void => {
+    if (!mode) return;
+    if (pendingGestureDx !== 0 || pendingGestureDy !== 0) gestureMoved = true;
+    const viewport = currentViewport();
+    if (mode === 'move') {
+      geom.moveTo(base.x + pendingGestureDx, base.y + pendingGestureDy, viewport);
+    } else {
+      geom.resizeTo(
+        resizeGeometry(base, 'se', pendingGestureDx, pendingGestureDy, viewport),
+        viewport,
+      );
+    }
+    paint();
+  };
 
   const beginGesture = (next: GestureMode): void => {
     mode = next;
     base = geom.displayed;
     gestureMoved = false;
+    pendingGestureDx = 0;
+    pendingGestureDy = 0;
+    if (gestureRafId !== null) {
+      cancelAnimationFrame(gestureRafId);
+      gestureRafId = null;
+    }
     sheet.dataset.active = 'true';
     sheet.dataset.mode = next;
   };
 
   const moveGesture = (dx: number, dy: number): void => {
     if (!mode) return;
+    pendingGestureDx = dx;
+    pendingGestureDy = dy;
     if (dx !== 0 || dy !== 0) gestureMoved = true;
-    const viewport = currentViewport();
-    if (mode === 'move') {
-      geom.moveTo(base.x + dx, base.y + dy, viewport);
-    } else {
-      geom.resizeTo(resizeGeometry(base, 'se', dx, dy, viewport), viewport);
-    }
-    paint();
+    if (gestureRafId !== null) return;
+    gestureRafId = requestAnimationFrame(() => {
+      gestureRafId = null;
+      applyGesture();
+    });
   };
 
   const endGesture = (): void => {
     if (!mode) return;
+    if (gestureRafId !== null) {
+      cancelAnimationFrame(gestureRafId);
+      gestureRafId = null;
+    }
+    if (gestureMoved) applyGesture();
     mode = null;
     delete sheet.dataset.active;
     delete sheet.dataset.mode;
@@ -1276,6 +1414,11 @@ function setupTopFrame(): void {
         break;
       case 'gesture-end':
         endGesture();
+        break;
+      case 'toggle-full-height':
+        geom.toggleFullHeight(currentViewport());
+        paint();
+        tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry: geom.displayed });
         break;
       case 'close':
         setOpen(false, false);
@@ -1616,7 +1759,7 @@ function setupTopFrame(): void {
     if (saveTimer !== undefined) {
       clearTimeout(saveTimer);
       saveTimer = undefined;
-      if (isRuntimeAlive() && consented) {
+      if (isRuntimeAlive() && consented && geom.preferred) {
         void chrome.storage.local.set({ [GEOMETRY_KEY]: geom.preferred });
       }
     }

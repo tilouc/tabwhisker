@@ -190,6 +190,7 @@ export function createProactiveWatcher(options: {
           lang,
           catActionShortcut,
           windowRect: options.getWindowRect(),
+          getWindowRect: options.getWindowRect,
           onAction: () => options.onTriggerArmy(),
           onDismiss: () => {
             formHintDismissed = true;
@@ -428,6 +429,7 @@ export function createProactiveWatcher(options: {
           lang,
           catActionShortcut,
           windowRect: options.getWindowRect(),
+          getWindowRect: options.getWindowRect,
           onAction: () => options.onTriggerArmy(),
           onDismiss: () => {
             formHintDismissed = true;

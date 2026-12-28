@@ -100,7 +100,7 @@ export function ShortcutsSettingsSection({
           <p className="m-0 min-w-0 flex-1 text-2xs leading-snug text-subtle">
             {t(lang, 'settings.commandsHint')}
           </p>
-          <div className="flex shrink-0 items-center gap-1">
+          <div className="flex max-w-full flex-wrap items-center gap-1">
             <Button
               tone="quiet"
               size="sm"
@@ -140,7 +140,7 @@ export function ShortcutsSettingsSection({
                 <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
                   {shortcutLabel}
                 </span>
-                <div className="flex shrink-0 items-center gap-1">
+                <div className="flex max-w-full flex-wrap items-center gap-1">
                   <button
                     type="button"
                     data-shortcut={meta.id}

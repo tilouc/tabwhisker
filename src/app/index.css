@@ -167,6 +167,7 @@
   body,
   #root {
     height: 100%;
+    overflow: hidden;
   }
 
   ::selection {
@@ -551,6 +552,53 @@ kbd {
 
 .tw-msg-enter {
   animation: twMsgEnter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* responsive layout inside the iframe: centered 640px column on wide windows,
+   compact empty state first on short windows. */
+.tw-col {
+  width: 100%;
+}
+
+@media (min-width: 620px) {
+  .tw-col {
+    max-width: 640px;
+    margin-inline: auto;
+  }
+}
+
+@media (max-height: 430px) {
+  .tw-empty-state {
+    height: auto;
+    min-height: 0;
+    justify-content: flex-start;
+    gap: 4px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+
+  .tw-empty-mark {
+    display: none;
+  }
+
+  .tw-empty-body {
+    display: none;
+  }
+
+  .tw-composer {
+    padding-top: 6px;
+    padding-bottom: 8px;
+  }
+
+  .tw-composer-input {
+    min-height: 24px;
+    max-height: 56px;
+    field-sizing: content;
+  }
+
+  .tw-composer-tools {
+    margin-top: 4px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

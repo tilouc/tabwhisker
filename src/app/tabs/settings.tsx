@@ -178,8 +178,9 @@ export function SettingsTab(): JSX.Element {
   return (
     <div
       data-settings
-      className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto overscroll-contain bg-surface p-3"
+      className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden overscroll-contain bg-surface p-3"
     >
+      <div className="tw-col flex flex-col gap-5">
       <SettingsSection id="ai" title={t(lang, 'settings.nav.ai')}>
         <SettingsRow
           label={t(lang, 'settings.provider')}
@@ -451,6 +452,7 @@ export function SettingsTab(): JSX.Element {
       <ShortcutsSettingsSection settings={settings} lang={lang} update={update} />
 
       <GeneralSettingsSection settings={settings} lang={lang} update={update} />
+      </div>
     </div>
   );
 }

@@ -19,22 +19,29 @@ import {
 } from '~/shared/protocol';
 import {
   clampToViewport,
+  coerceAnchoredGeometry,
   coerceGeometry,
   coerceKeys,
   coerceSettings,
   createWindowGeometry,
   DEFAULT_GEOMETRY,
   DEFAULT_SETTINGS,
-  KEEP_VISIBLE,
+  fit,
+  GAP,
+  keep,
   KEYS_KEY,
   loadKeys,
   loadSettings,
   MAX_PROFILE_CHARS,
-  MAX_SIZE,
   MIN_SIZE,
+  normal,
   resizeGeometry,
   saveSettings,
+  scaleByZoom,
   SETTINGS_KEY,
+  type AnchoredGeometry,
+  type ResizeEdge,
+  type Viewport,
 } from '~/shared/settings';
 import {
   clearTabSession,
@@ -345,14 +352,14 @@ describe('coerceGeometry', () => {
     expect(coerceGeometry(undefined)).toEqual(DEFAULT_GEOMETRY);
   });
 
-  it('refuses to shrink or grow the window past min and max bounds', () => {
+  it('enforces MIN_SIZE with no MAX_SIZE cap', () => {
     const tooSmall = coerceGeometry({ width: 10, height: 10 });
     expect(tooSmall.width).toBe(MIN_SIZE.width);
     expect(tooSmall.height).toBe(MIN_SIZE.height);
 
-    const tooLarge = coerceGeometry({ width: 4000, height: 4000 });
-    expect(tooLarge.width).toBe(MAX_SIZE.width);
-    expect(tooLarge.height).toBe(MAX_SIZE.height);
+    const large = coerceGeometry({ width: 1800, height: 1000 });
+    expect(large.width).toBe(1800);
+    expect(large.height).toBe(1000);
   });
 
   it('always restores old saved window opacity back to 1', () => {
@@ -369,8 +376,166 @@ describe('coerceGeometry', () => {
     expect(geometry.width).toBe(DEFAULT_GEOMETRY.width);
   });
 
-  it('keeps a negative x, so a window dragged off the left edge comes back', () => {
+  it('keeps finite x values when coercing raw geometry prior to viewport fitting', () => {
     expect(coerceGeometry({ x: -40 }).x).toBe(-40);
+  });
+});
+
+describe('window size rules: normal, fit, keep', () => {
+  const VIEWPORTS: readonly Viewport[] = [
+    { width: 2560, height: 1440 },
+    { width: 1920, height: 1080 },
+    { width: 1440, height: 900 },
+    { width: 1024, height: 640 },
+    { width: 800, height: 600 },
+    { width: 1440, height: 420 },
+    { width: 340, height: 400 },
+  ];
+
+  const assertInside = (
+    box: { x: number; y: number; width: number; height: number },
+    vp: Viewport,
+    label: string,
+  ) => {
+    expect(box.x, `${label} left`).toBeGreaterThanOrEqual(GAP);
+    expect(box.y, `${label} top`).toBeGreaterThanOrEqual(GAP);
+    expect(box.x + box.width, `${label} right`).toBeLessThanOrEqual(vp.width - GAP);
+    expect(box.y + box.height, `${label} bottom`).toBeLessThanOrEqual(vp.height - GAP);
+  };
+
+  it('uses GAP=8 and MIN_SIZE=320x360', () => {
+    expect(GAP).toBe(8);
+    expect(MIN_SIZE).toEqual({ width: 320, height: 360 });
+  });
+
+  it('computes normal() and fit(normal()) accurately across all 7 reference viewports', () => {
+    const cases: { vp: Viewport; expectedNormal: AnchoredGeometry; expectedFit: { x: number; y: number; width: number; height: number } }[] = [
+      {
+        vp: { width: 2560, height: 1440 },
+        expectedNormal: { side: 'right', dx: 16, edge: 'top', dy: 16, w: 460, h: 760 },
+        expectedFit: { x: 2084, y: 16, width: 460, height: 760 },
+      },
+      {
+        vp: { width: 1920, height: 1080 },
+        expectedNormal: { side: 'right', dx: 16, edge: 'top', dy: 16, w: 460, h: 760 },
+        expectedFit: { x: 1444, y: 16, width: 460, height: 760 },
+      },
+      {
+        vp: { width: 1440, height: 900 },
+        expectedNormal: { side: 'right', dx: 16, edge: 'top', dy: 16, w: 400, h: 666 },
+        expectedFit: { x: 1024, y: 16, width: 400, height: 666 },
+      },
+      {
+        vp: { width: 1024, height: 640 },
+        expectedNormal: { side: 'right', dx: 16, edge: 'top', dy: 16, w: 400, h: 520 },
+        expectedFit: { x: 608, y: 16, width: 400, height: 520 },
+      },
+      {
+        vp: { width: 800, height: 600 },
+        expectedNormal: { side: 'right', dx: 16, edge: 'top', dy: 16, w: 400, h: 520 },
+        expectedFit: { x: 384, y: 16, width: 400, height: 520 },
+      },
+      {
+        vp: { width: 1440, height: 420 },
+        expectedNormal: { side: 'right', dx: 16, edge: 'top', dy: 16, w: 400, h: 520 },
+        expectedFit: { x: 1024, y: 8, width: 400, height: 404 },
+      },
+      {
+        vp: { width: 340, height: 400 },
+        expectedNormal: { side: 'right', dx: 16, edge: 'top', dy: 16, w: 400, h: 520 },
+        expectedFit: { x: 8, y: 8, width: 324, height: 384 },
+      },
+    ];
+
+    for (const c of cases) {
+      const label = `${c.vp.width}x${c.vp.height}`;
+      const n = normal(c.vp);
+      expect(n, `normal ${label}`).toEqual(c.expectedNormal);
+      const shown = fit(n, c.vp);
+      expect(shown, `fit ${label}`).toEqual({ ...c.expectedFit, opacity: 1 });
+      assertInside(shown, c.vp, label);
+    }
+  });
+
+  it('has no maximum size except the viewport minus 16px, and shrinks to viewport minus 16px when smaller than minimum', () => {
+    for (const vp of VIEWPORTS) {
+      const huge = fit({ side: 'right', dx: 16, edge: 'top', dy: 16, w: 5000, h: 5000 }, vp);
+      expect(huge.width, `huge w ${vp.width}x${vp.height}`).toBe(vp.width - 2 * GAP);
+      expect(huge.height, `huge h ${vp.width}x${vp.height}`).toBe(vp.height - 2 * GAP);
+      assertInside(huge, vp, `huge ${vp.width}x${vp.height}`);
+
+      const tiny = fit({ side: 'left', dx: 0, edge: 'bottom', dy: 0, w: 100, h: 100 }, vp);
+      expect(tiny.width, `tiny w ${vp.width}x${vp.height}`).toBe(Math.min(MIN_SIZE.width, vp.width - 2 * GAP));
+      expect(tiny.height, `tiny h ${vp.width}x${vp.height}`).toBe(Math.min(MIN_SIZE.height, vp.height - 2 * GAP));
+      assertInside(tiny, vp, `tiny ${vp.width}x${vp.height}`);
+    }
+
+    const smallerPage = { width: 280, height: 300 };
+    const fitted = fit(normal(smallerPage), smallerPage);
+    expect(fitted).toEqual({ x: 8, y: 8, width: 264, height: 284, opacity: 1 });
+    assertInside(fitted, smallerPage, '280x300');
+  });
+
+  it('remembers the two nearest edges with keep() and keeps right-placed windows on the right on resize', () => {
+    // Placed on the right at 1440x900
+    const rightAnchor = keep({ x: 980, y: 24, width: 440, height: 620 }, { width: 1440, height: 900 });
+    expect(rightAnchor).toEqual({ side: 'right', dx: 20, edge: 'top', dy: 24, w: 440, h: 620 });
+
+    // Chrome shrinks from 1440 to 1000 wide: stays 20px from the right edge, fully inside
+    const at1000 = fit(rightAnchor, { width: 1000, height: 900 });
+    expect(at1000).toEqual({ x: 540, y: 24, width: 440, height: 620, opacity: 1 });
+    assertInside(at1000, { width: 1000, height: 900 }, 'right->1000');
+
+    // Bottom-right corner anchor stays near bottom-right across all 7 viewports
+    const brAnchor = keep({ x: 1400, y: 600, width: 500, height: 450 }, { width: 1920, height: 1080 });
+    expect(brAnchor).toEqual({ side: 'right', dx: 20, edge: 'bottom', dy: 30, w: 500, h: 450 });
+    for (const vp of VIEWPORTS) {
+      const shown = fit(brAnchor, vp);
+      assertInside(shown, vp, `br ${vp.width}x${vp.height}`);
+      if (vp.width >= 500 + 2 * GAP) {
+        expect(vp.width - (shown.x + shown.width)).toBe(20);
+      }
+      if (vp.height >= 450 + 2 * GAP) {
+        expect(vp.height - (shown.y + shown.height)).toBe(30);
+      }
+    }
+
+    // Left edge anchor
+    const leftAnchor = keep({ x: 16, y: 500, width: 400, height: 400 }, { width: 1440, height: 920 });
+    expect(leftAnchor).toEqual({ side: 'left', dx: 16, edge: 'bottom', dy: 20, w: 400, h: 400 });
+  });
+
+  it('converts legacy x/y/width/height saved positions once and preserves valid anchored records', () => {
+    const legacyRight = coerceAnchoredGeometry(
+      { x: 960, y: 24, width: 460, height: 620, opacity: 1 },
+      { width: 1440, height: 900 },
+    );
+    expect(legacyRight.migrated).toBe(true);
+    expect(legacyRight.anchored).toEqual({ side: 'right', dx: 20, edge: 'top', dy: 24, w: 460, h: 620 });
+
+    const legacyOffscreen = coerceAnchoredGeometry(
+      { x: -35, y: -10, width: 460, height: 620, opacity: 1 },
+      { width: 1440, height: 420 },
+    );
+    expect(legacyOffscreen.migrated).toBe(true);
+    expect(legacyOffscreen.anchored).toEqual({ side: 'left', dx: 8, edge: 'top', dy: 8, w: 460, h: 620 });
+
+    const legacyTooSmall = coerceAnchoredGeometry(
+      { x: 24, y: 24, width: 280, height: 240, opacity: 1 },
+      { width: 1440, height: 900 },
+    );
+    expect(legacyTooSmall.migrated).toBe(true);
+    expect(legacyTooSmall.anchored).toEqual({ side: 'left', dx: 24, edge: 'top', dy: 24, w: 320, h: 360 });
+
+    const anchored = coerceAnchoredGeometry(
+      { side: 'right', dx: 16, edge: 'top', dy: 24, w: 720, h: 860 },
+      { width: 1440, height: 900 },
+    );
+    expect(anchored.migrated).toBe(false);
+    expect(anchored.anchored).toEqual({ side: 'right', dx: 16, edge: 'top', dy: 24, w: 720, h: 860 });
+
+    const empty = coerceAnchoredGeometry(undefined, { width: 1440, height: 900 });
+    expect(empty).toEqual({ anchored: null, migrated: false });
   });
 });
 
@@ -434,49 +599,61 @@ describe('queuePending', () => {
   });
 });
 
+describe('scaleByZoom', () => {
+  it('divides screen deltas by valid zoom factors and treats 0 or invalid zoom as 1', () => {
+    expect(scaleByZoom(120, 2)).toBe(60);
+    expect(scaleByZoom(75, 1.25)).toBe(60);
+    expect(scaleByZoom(48, 0.8)).toBeCloseTo(60, 10);
+    expect(scaleByZoom(60, 0)).toBe(60);
+    expect(scaleByZoom(60, -2)).toBe(60);
+    expect(scaleByZoom(60, Number.NaN)).toBe(60);
+    expect(scaleByZoom(60, Number.POSITIVE_INFINITY)).toBe(60);
+  });
+});
+
 describe('clampToViewport', () => {
   const viewport = { width: 1280, height: 800 };
   const base = { ...DEFAULT_GEOMETRY, x: 100, y: 100, width: 420, height: 560 };
 
-  it('leaves a window that already fits alone', () => {
+  it('leaves a window that already fits inside GAP alone', () => {
     expect(clampToViewport(base, viewport)).toEqual(base);
   });
 
-  it('caps a large window at MAX_SIZE and shrinks to fit smaller viewports', () => {
+  it('has no MAX_SIZE cap and shrinks to viewport minus 2*GAP when larger', () => {
     const fitted = clampToViewport({ ...base, width: 4000, height: 4000 }, viewport);
-    expect(fitted.width).toBe(MAX_SIZE.width);
-    expect(fitted.height).toBe(MAX_SIZE.height);
+    expect(fitted.width).toBe(viewport.width - 2 * GAP);
+    expect(fitted.height).toBe(viewport.height - 2 * GAP);
+    expect(fitted.x).toBe(GAP);
+    expect(fitted.y).toBe(GAP);
+
+    const large = clampToViewport({ ...base, width: 900, height: 740 }, { width: 1920, height: 1080 });
+    expect(large.width).toBe(900);
+    expect(large.height).toBe(740);
 
     const tight = clampToViewport({ ...base, width: 520, height: 700 }, { width: 400, height: 500 });
-    expect(tight.width).toBe(400);
-    expect(tight.height).toBe(500);
+    expect(tight.width).toBe(384);
+    expect(tight.height).toBe(484);
+    expect(tight.x).toBe(GAP);
+    expect(tight.y).toBe(GAP);
   });
 
-  it('lets the window hang off an edge but keeps a grabbable strip', () => {
+  it('keeps the window strictly inside GAP from all 4 edges', () => {
     const offRight = clampToViewport({ ...base, x: 5000 }, viewport);
-    expect(offRight.x).toBe(viewport.width - KEEP_VISIBLE);
+    expect(offRight.x).toBe(viewport.width - GAP - base.width);
 
     const offLeft = clampToViewport({ ...base, x: -5000 }, viewport);
-    expect(offLeft.x).toBe(KEEP_VISIBLE - base.width);
-    expect(offLeft.x + base.width).toBe(KEEP_VISIBLE);
+    expect(offLeft.x).toBe(GAP);
+
+    expect(clampToViewport({ ...base, y: -200 }, viewport).y).toBe(GAP);
+    expect(clampToViewport({ ...base, y: 5000 }, viewport).y).toBe(viewport.height - GAP - base.height);
   });
 
-  it('never lets the title bar go above the top edge', () => {
-    expect(clampToViewport({ ...base, y: -200 }, viewport).y).toBe(0);
-  });
-
-  it('keeps the title bar reachable at the bottom', () => {
-    expect(clampToViewport({ ...base, y: 5000 }, viewport).y).toBe(viewport.height - 32);
-  });
-
-  it('survives a viewport smaller than the minimum window', () => {
-    // the window stops shrinking at the minimum and simply overflows, but the
-    // title bar still has its 32px on screen.
-    const tiny = clampToViewport(base, { width: 120, height: 90 });
-    expect(tiny.width).toBe(MIN_SIZE.width);
-    expect(tiny.height).toBe(MIN_SIZE.height);
-    expect(tiny.y).toBe(90 - 32);
-    expect(tiny.x).toBe(120 - KEEP_VISIBLE);
+  it('shrinks to viewport minus 16px on a page smaller than MIN_SIZE', () => {
+    const tiny = clampToViewport(base, { width: 280, height: 300 });
+    expect(tiny.width).toBe(264);
+    expect(tiny.height).toBe(284);
+    expect(tiny.x).toBe(GAP);
+    expect(tiny.y).toBe(GAP);
   });
 
   it('leaves opacity untouched', () => {
@@ -485,37 +662,62 @@ describe('clampToViewport', () => {
 });
 
 describe('resizeGeometry', () => {
-  const viewport = { width: 1280, height: 800 };
+  const viewport = { width: 1920, height: 1080 };
   const base = { x: 200, y: 120, width: 460, height: 620, opacity: 1 };
 
-  it('clamps se growth at MAX_SIZE and shrinking at MIN_SIZE', () => {
-    const grown = resizeGeometry(base, 'se', 500, 500, viewport);
-    expect(grown.width).toBe(MAX_SIZE.width);
-    expect(grown.height).toBe(MAX_SIZE.height);
-    expect(grown.x).toBe(base.x);
-    expect(grown.y).toBe(base.y);
+  it('has no MAX_SIZE cap, stops at viewport GAP, and shrinks only to MIN_SIZE', () => {
+    const grownPastOldMax = resizeGeometry(base, 'se', 500, 300, viewport);
+    expect(grownPastOldMax.width).toBe(960);
+    expect(grownPastOldMax.height).toBe(920);
+    expect(grownPastOldMax.x).toBe(base.x);
+    expect(grownPastOldMax.y).toBe(base.y);
+
+    const grownToEdge = resizeGeometry(base, 'se', 5000, 5000, viewport);
+    expect(grownToEdge.x + grownToEdge.width).toBe(viewport.width - GAP);
+    expect(grownToEdge.y + grownToEdge.height).toBe(viewport.height - GAP);
 
     const shrunk = resizeGeometry(base, 'se', -500, -500, viewport);
     expect(shrunk.width).toBe(MIN_SIZE.width);
     expect(shrunk.height).toBe(MIN_SIZE.height);
   });
 
-  it('anchors opposite right and bottom edges during west and north resizing', () => {
-    const fromWest = resizeGeometry(base, 'w', -40, 0, viewport);
-    expect(fromWest.width).toBe(500);
-    expect(fromWest.x + fromWest.width).toBe(base.x + base.width);
+  it('anchors the opposite edge on all 8 resize directions and never leaves the viewport', () => {
+    const right = base.x + base.width;
+    const bottom = base.y + base.height;
+    const edges: readonly ResizeEdge[] = ['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'];
+
+    for (const edge of edges) {
+      const pulledFar = resizeGeometry(
+        base,
+        edge,
+        edge.includes('w') ? -500 : edge.includes('e') ? 5000 : 0,
+        edge.includes('n') ? -500 : edge.includes('s') ? 5000 : 0,
+        viewport,
+      );
+      expect(pulledFar.x, `${edge} left`).toBeGreaterThanOrEqual(GAP);
+      expect(pulledFar.y, `${edge} top`).toBeGreaterThanOrEqual(GAP);
+      expect(pulledFar.x + pulledFar.width, `${edge} right`).toBeLessThanOrEqual(viewport.width - GAP);
+      expect(pulledFar.y + pulledFar.height, `${edge} bottom`).toBeLessThanOrEqual(viewport.height - GAP);
+      if (edge.includes('w')) expect(pulledFar.x + pulledFar.width, `${edge} right fixed`).toBe(right);
+      if (edge.includes('e')) expect(pulledFar.x, `${edge} left fixed`).toBe(base.x);
+      if (edge.includes('n')) expect(pulledFar.y + pulledFar.height, `${edge} bottom fixed`).toBe(bottom);
+      if (edge.includes('s')) expect(pulledFar.y, `${edge} top fixed`).toBe(base.y);
+    }
 
     const westClamped = resizeGeometry(base, 'w', 400, 0, viewport);
     expect(westClamped.width).toBe(MIN_SIZE.width);
-    expect(westClamped.x + westClamped.width).toBe(base.x + base.width);
-
-    const fromNorth = resizeGeometry(base, 'n', 0, -50, viewport);
-    expect(fromNorth.height).toBe(670);
-    expect(fromNorth.y + fromNorth.height).toBe(base.y + base.height);
+    expect(westClamped.x + westClamped.width).toBe(right);
 
     const northTopClamped = resizeGeometry({ ...base, y: 40, height: 500 }, 'n', 0, -200, viewport);
-    expect(northTopClamped.y).toBe(0);
-    expect(northTopClamped.height).toBe(540);
+    expect(northTopClamped.y).toBe(GAP);
+    expect(northTopClamped.height).toBe(532);
+  });
+
+  it('allows dragging west edge far left without going negative (stops at x = GAP)', () => {
+    const start = { x: 265, y: 24, width: 460, height: 620, opacity: 1 };
+    const dragged = resizeGeometry(start, 'w', -300, 0, { width: 1440, height: 900 });
+    expect(dragged.x).toBe(GAP);
+    expect(dragged.x + dragged.width).toBe(start.x + start.width);
   });
 });
 
@@ -862,69 +1064,112 @@ describe('tab session write serialization & clear safety', () => {
 });
 
 describe('createWindowGeometry', () => {
-  it('keeps chosen size when chrome shrinks and grows, saving nothing in between', () => {
+  it('recomputes normal() dynamically on viewport resize when the user never dragged', () => {
     const saved: unknown[] = [];
-    const geom = createWindowGeometry(
-      { x: 24, y: 24, width: 460, height: 620, opacity: 1 },
-      (preferred) => saved.push(preferred),
-    );
+    const geom = createWindowGeometry(undefined, (preferred) => saved.push(preferred));
 
-    geom.hydrate({ x: 24, y: 24, width: 460, height: 620, opacity: 1 }, { width: 1280, height: 860 });
-    expect(geom.displayed).toEqual({ x: 24, y: 24, width: 460, height: 620, opacity: 1 });
-    expect(geom.preferred).toEqual({ x: 24, y: 24, width: 460, height: 620, opacity: 1 });
-    expect(saved).toHaveLength(0);
+    geom.fit({ width: 1440, height: 900 });
+    expect(geom.preferred).toBeNull();
+    expect(geom.displayed).toEqual({ x: 1024, y: 16, width: 400, height: 666, opacity: 1 });
 
-    // chrome shrinks to 420 px tall: display fits, preferred stays 460x620, nothing saved
-    geom.fit({ width: 1280, height: 420 });
-    expect(geom.displayed.height).toBe(420);
-    expect(geom.displayed.width).toBe(460);
-    expect(geom.preferred.height).toBe(620);
-    expect(geom.preferred.width).toBe(460);
-    expect(saved).toHaveLength(0);
+    geom.fit({ width: 1920, height: 1080 });
+    expect(geom.displayed).toEqual({ x: 1444, y: 16, width: 460, height: 760, opacity: 1 });
 
-    // chrome gets tall again: window comes back to 460x620, nothing saved
-    geom.fit({ width: 1280, height: 860 });
-    expect(geom.displayed).toEqual({ x: 24, y: 24, width: 460, height: 620, opacity: 1 });
-    expect(geom.preferred).toEqual({ x: 24, y: 24, width: 460, height: 620, opacity: 1 });
+    geom.fit({ width: 1440, height: 420 });
+    expect(geom.displayed).toEqual({ x: 1024, y: 8, width: 400, height: 404, opacity: 1 });
     expect(saved).toHaveLength(0);
   });
 
-  it('changes only position when moving while chrome is small, preserving chosen size', () => {
-    const saved: { x: number; y: number; width: number; height: number; opacity: number }[] = [];
-    const geom = createWindowGeometry(
+  it('keeps chosen anchored size when chrome shrinks and grows, saving nothing in between', () => {
+    const saved: unknown[] = [];
+    const geom = createWindowGeometry(undefined, (preferred) => saved.push(preferred));
+
+    const migrated = geom.hydrate(
       { x: 24, y: 24, width: 460, height: 620, opacity: 1 },
+      { width: 1280, height: 860 },
+    );
+    expect(migrated).toBe(true);
+    expect(geom.displayed).toEqual({ x: 24, y: 24, width: 460, height: 620, opacity: 1 });
+    expect(geom.preferred).toEqual({ side: 'left', dx: 24, edge: 'top', dy: 24, w: 460, h: 620 });
+    expect(saved).toHaveLength(0);
+
+    // chrome shrinks to 420 px tall: display fits with 8px margins, preferred stays 460x620
+    geom.fit({ width: 1280, height: 420 });
+    expect(geom.displayed).toEqual({ x: 24, y: 8, width: 460, height: 404, opacity: 1 });
+    expect(geom.preferred).toEqual({ side: 'left', dx: 24, edge: 'top', dy: 24, w: 460, h: 620 });
+    expect(saved).toHaveLength(0);
+
+    // chrome gets tall again: window comes back to 460x620 at x=24, y=24
+    geom.fit({ width: 1280, height: 860 });
+    expect(geom.displayed).toEqual({ x: 24, y: 24, width: 460, height: 620, opacity: 1 });
+    expect(geom.preferred).toEqual({ side: 'left', dx: 24, edge: 'top', dy: 24, w: 460, h: 620 });
+    expect(saved).toHaveLength(0);
+  });
+
+  it('changes only anchor position when moving while chrome is small, preserving chosen size', () => {
+    const saved: AnchoredGeometry[] = [];
+    const geom = createWindowGeometry(
+      { side: 'left', dx: 24, edge: 'top', dy: 24, w: 460, h: 620 },
       (preferred) => saved.push(preferred),
     );
 
     geom.fit({ width: 1280, height: 420 });
-    expect(geom.displayed.height).toBe(420);
+    expect(geom.displayed.height).toBe(404);
 
-    geom.moveTo(140, 0, { width: 1280, height: 420 });
+    // move to right side while short
+    geom.moveTo(800, 0, { width: 1280, height: 420 });
     geom.commit();
 
     expect(saved).toHaveLength(1);
-    expect(saved[0]).toEqual({ x: 140, y: 0, width: 460, height: 620, opacity: 1 });
-    expect(geom.displayed).toEqual({ x: 140, y: 0, width: 460, height: 420, opacity: 1 });
+    expect(saved[0]).toEqual({ side: 'right', dx: 20, edge: 'top', dy: 8, w: 460, h: 620 });
+    expect(geom.displayed).toEqual({ x: 800, y: 8, width: 460, height: 404, opacity: 1 });
 
-    // when chrome gets tall again, moved position and original size are both kept
-    geom.fit({ width: 1280, height: 860 });
-    expect(geom.displayed).toEqual({ x: 140, y: 0, width: 460, height: 620, opacity: 1 });
+    // when chrome gets tall and narrower (1000x860), window stays 20px from right and restores h=620
+    geom.fit({ width: 1000, height: 860 });
+    expect(geom.displayed).toEqual({ x: 520, y: 8, width: 460, height: 620, opacity: 1 });
   });
 
-  it('updates preferred size and saves only on a real resize', () => {
-    const saved: { x: number; y: number; width: number; height: number; opacity: number }[] = [];
+  it('updates preferred size and saves only on a real resize drag', () => {
+    const saved: AnchoredGeometry[] = [];
     const geom = createWindowGeometry(
-      { x: 24, y: 24, width: 460, height: 620, opacity: 1 },
+      { side: 'left', dx: 24, edge: 'top', dy: 24, w: 460, h: 620 },
       (preferred) => saved.push(preferred),
     );
 
-    const next = resizeGeometry(geom.displayed, 'se', -60, -100, { width: 1280, height: 860 });
-    geom.resizeTo(next, { width: 1280, height: 860 });
+    const vp = { width: 1920, height: 1080 };
+    geom.fit(vp);
+    const next = resizeGeometry(geom.displayed, 'se', 340, 220, vp);
+    geom.resizeTo(next, vp);
     geom.commit();
 
     expect(saved).toHaveLength(1);
-    expect(saved[0]).toEqual({ x: 24, y: 24, width: 400, height: 520, opacity: 1 });
-    expect(geom.preferred).toEqual({ x: 24, y: 24, width: 400, height: 520, opacity: 1 });
-    expect(geom.displayed).toEqual({ x: 24, y: 24, width: 400, height: 520, opacity: 1 });
+    expect(saved[0]).toEqual({ side: 'left', dx: 24, edge: 'top', dy: 24, w: 800, h: 840 });
+    expect(geom.preferred).toEqual({ side: 'left', dx: 24, edge: 'top', dy: 24, w: 800, h: 840 });
+    expect(geom.displayed).toEqual({ x: 24, y: 24, width: 800, height: 840, opacity: 1 });
+  });
+
+  it('toggles full height on double-click and restores previous state on second double-click', () => {
+    const saved: AnchoredGeometry[] = [];
+    const geom = createWindowGeometry(undefined, (preferred) => saved.push(preferred));
+    const vp = { width: 1440, height: 900 };
+
+    geom.fit(vp);
+    const initial = geom.displayed;
+    expect(initial).toEqual({ x: 1024, y: 16, width: 400, height: 666, opacity: 1 });
+
+    // first dblclick: full height from y=8 to y=892, keeping horizontal anchor
+    geom.toggleFullHeight(vp);
+    expect(geom.displayed).toEqual({ x: 1024, y: 8, width: 400, height: 884, opacity: 1 });
+    expect(saved).toHaveLength(0);
+
+    // stays full height if viewport grows while maximized
+    geom.fit({ width: 1440, height: 1080 });
+    expect(geom.displayed).toEqual({ x: 1024, y: 8, width: 400, height: 1064, opacity: 1 });
+
+    // second dblclick: restores normal dynamic mode (null)
+    geom.toggleFullHeight({ width: 1440, height: 1080 });
+    expect(geom.preferred).toBeNull();
+    expect(geom.displayed).toEqual({ x: 1024, y: 16, width: 400, height: 760, opacity: 1 });
+    expect(saved).toHaveLength(0);
   });
 });

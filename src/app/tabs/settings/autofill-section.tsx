@@ -109,7 +109,7 @@ export function AutofillSettingsSection({
             data-memory-editor
             className="flex flex-col gap-1.5 rounded-md border border-border bg-elevated p-2"
           >
-            <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               <input
                 type="text"
                 data-memory-edit-label
@@ -117,7 +117,7 @@ export function AutofillSettingsSection({
                 disabled={!editing.isNew}
                 onChange={(event) => setEditing({ ...editing, label: event.target.value })}
                 placeholder={t(lang, 'memory.labelPlaceholder')}
-                className={`${INPUT_CLASSES} h-7 flex-1 text-xs`}
+                className={`${INPUT_CLASSES} h-7 min-w-[120px] flex-1 text-xs`}
               />
               <select
                 data-memory-edit-scope
@@ -126,7 +126,7 @@ export function AutofillSettingsSection({
                 onChange={(event) =>
                   setEditing({ ...editing, personScope: event.target.value as PersonScope })
                 }
-                className={`${INPUT_CLASSES} h-7 w-28 text-xs`}
+                className={`${INPUT_CLASSES} h-7 w-28 max-w-full text-xs`}
               >
                 {PERSON_SCOPES.map((scope) => (
                   <option key={scope} value={scope}>
@@ -181,7 +181,7 @@ export function AutofillSettingsSection({
                     data-memory-row={entry.questionKey}
                     className="flex flex-col gap-1 rounded-md border border-border bg-elevated px-2 py-1.5"
                   >
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-2xs font-medium text-muted">
@@ -207,7 +207,7 @@ export function AutofillSettingsSection({
                           {ans.value.length > 140 ? `${ans.value.slice(0, 140)}…` : ans.value}
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1">
+                      <div className="flex shrink-0 flex-wrap items-center gap-1">
                         <Button
                           tone="quiet"
                           size="sm"

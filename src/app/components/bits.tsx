@@ -8,7 +8,7 @@ import type { Price } from '~/shared/pricing';
 import type { Usage } from '~/shared/types';
 
 export const INPUT_CLASSES =
-  'h-8 w-full rounded-md border border-border bg-surface px-2.5 text-xs text-foreground placeholder:text-subtle transition-[border-color,box-shadow] duration-150 focus:border-border-strong focus:outline-none focus:ring-2 focus:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-50';
+  'h-8 w-full min-w-0 rounded-md border border-border bg-surface px-2.5 text-xs text-foreground placeholder:text-subtle transition-[border-color,box-shadow] duration-150 focus:border-border-strong focus:outline-none focus:ring-2 focus:ring-accent/30 disabled:cursor-not-allowed disabled:opacity-50';
 
 type ButtonProps = ButtonHTMLAttributes<HTMLButtonElement> & {
   tone?: 'accent' | 'plain' | 'quiet';
