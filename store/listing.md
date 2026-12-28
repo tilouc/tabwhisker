@@ -6,30 +6,28 @@ tabwhisker
 
 ## short description
 
-never type the same thing twice. a cat remembers your answers and fills your forms. your answers stay in your browser.
+one key for the boring part of websites: a cat fills your forms and rejects cookie banners. your answers stay in your browser.
 
-character count: 118 (maximum: 132)
+character count: 126 (maximum: 132)
 
 ## long description
 
-if you apply to internships, jobs, or schools, you keep typing the same details into every form. name, email, phone, city, school, and the same long answers over and over.
+websites keep asking you the same things. your name, your email, your phone, your school, and on almost every one of them: do you accept the cookies?
 
-tabwhisker is a free, open source chrome extension that remembers what you type and fills it next time. your answers stay inside your browser. there is no server.
+tabwhisker is a free, open source chrome extension that answers these repeated questions with one key. a black cat looks at the page, shows you what it can do, and waits for alt + c.
 
-how it works:
-1. press `alt + c` on a cookie banner that has a clear reject button to knock it down
-2. press `alt + c` on a form to see the cats on every field tabwhisker knows
-3. press `tab` to confirm one field, `alt + c` to confirm all remaining safe fields, or `alt + k` to put the suggestion in the field and edit it
-4. say yes to what you want to keep
+- on a form, a cat comes out on every field it knows, with your answer in grey. press alt + c again to confirm them all, tab to confirm one, or alt + k to change it.
+- on a cookie banner, the cat clicks the site's own reject button and knocks the banner down.
+- when you type something new, it asks if it should remember it. it saves nothing without your yes.
 
-it does not work on every site or every cookie banner. you can turn off automatic hints with `the cat shows up by itself` in settings (`alt + c` still checks the page when you press it).
+it never sends a form for you, and it never clicks accept. it does not work on every site or every banner: if a banner has no clear reject button, the cat stays away. you can turn off the cat shows up by itself in settings, and alt + c still works.
 
 when you open tabwhisker for the first time, it shows a short card explaining what it reads and asks for your agreement before it does anything. you can turn it off or erase everything in settings at any time.
 
 the cat and your saved answers work with no api key and no ai. if you want help with a new question, you can optionally use chrome's built-in gemini nano or plug in your own api key for anthropic, openai, google, or a local server like ollama. nothing is sent unless you ask, and your saved list is never sent to an ai. tabwhisker never takes automatic screenshots.
 
 what we try never to touch:
-- nothing runs before you click `i agree, start`
+- nothing runs before you click i agree, start
 - we do our best to recognise and skip password fields, payment card forms, one-time codes, and bank/tax/identity numbers (iban, french rib, french social security number, us ssn, api tokens)
 - hidden, transparent, or covered trap fields are skipped
 - banking, crypto, checkout, login, password managers, government and health portals, cloud consoles, captchas, adult sites, and weapon sites are blocked
@@ -37,15 +35,15 @@ what we try never to touch:
 
 ## single purpose
 
-tabwhisker remembers form answers locally in your browser to fill matching fields on pages you visit, with an optional user-triggered ai helper for questions about the current page.
+tabwhisker answers the questions that websites ask again and again, with one key: form fields, with the answers the user chose to save in the browser, and the cookie question, with the site's own reject button. the optional ai helper answers questions about the current page, only when the user asks.
 
 ## permissions
 
 - `activeTab`: lets tabwhisker work on the current tab and capture a screenshot only when you click capture or select an area.
-- `scripting`: adds `content.js` into open web frames (including form iframes) so the cat, suggestion borders, and floating window work without a reload after installing.
+- `scripting`: adds `content.js` into open web frames (including form iframes) so the cat, the suggestions, and the floating window work without a reload after installing.
 - `storage`: keeps your consent choice, saved answers, settings, optional api keys, and temporary per-tab chat state inside your browser (`chrome.storage.local` and `chrome.storage.session`).
 - `contextMenus`: adds the right-click options `fill whole page` and `ask tabwhisker about "%s"`.
-- access to all sites (`<all_urls>`, `http://*/*`, `https://*/*`): job, school, and internship forms live on thousands of different domains and inside embedded iframes. the cat needs to match form fields on those sites after you give consent, while skipping all built-in and user-blocked sites.
+- access to all sites (`<all_urls>`, `http://*/*`, `https://*/*`): forms and cookie banners are on thousands of different domains, and many forms are inside embedded iframes. after the user agrees, the cat needs to see the fields and the banner on the page to propose something. built-in and user-blocked sites are skipped.
 
 ## privacy practices answers
 
@@ -74,11 +72,11 @@ privacy policy url:
 
 ## screenshots (1280x800)
 
-1. `screenshot-1.png` ("the cat knows the answer. press tab."): the black cat peeking over the email field on an internship application form, with grey preview text (`lea@example.com`) inside the field, ready for `tab`.
-2. `screenshot-2.png` ("nothing is saved without your yes."): the bottom-left remember bubble open (`remember 1 answer?`) after typing a new answer (`current school`), with a checkbox, `save selected`, `ignore`, and `don't ask here again`.
-3. `screenshot-3.png` ("it asks before it starts."): the first-open consent card (`before we start`) inside the floating window, explaining what stays in the browser before anything runs.
-4. `screenshot-4.png` ("or fill the whole page at once."): full-page `fill` highlighting 5 matched fields with numbered pills and grey preview text, next to the floating window showing `fill 5`, `5 ready · 2 unknown`, and `fill the rest with ai`.
-5. `screenshot-5.png` ("see everything it remembers."): the `memory` section in settings with `search memory...`, `+ add`, and saved answers with `edit` and `delete` buttons.
+1. `screenshot-1.png` ("one key fills the whole form."): an internship application with a black cat and a grey answer on each of the six fields, and the line `tab` confirm, `alt + c` confirm all, `alt + k` edit.
+2. `screenshot-2.png` ("the same key rejects the cookies."): the big cat after its paw hit the cookie banner, which tips and falls out of the page.
+3. `screenshot-3.png` ("nothing is saved without your yes."): the remember bubble (`remember 1 answer?`) after typing a new answer, with a checkbox, `save selected`, `ignore`, and `don't ask here again`.
+4. `screenshot-4.png` ("it asks before it starts."): the first-open card (`before we start`), before anything runs.
+5. `screenshot-5.png` ("see everything it remembers."): the `memory` section in settings with `search memory...`, `+ add`, `edit` and `delete`.
 
 ## support contact
 

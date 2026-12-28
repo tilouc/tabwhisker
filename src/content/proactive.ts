@@ -44,6 +44,7 @@ const BANNER_THROTTLE_MS = 1_000;
 const BANNER_RETRY_DELAYS_MS = [500, 1_500, 3_000, 6_000] as const;
 const FORM_WATCH_MS = 30_000;
 const FORM_THROTTLE_MS = 1_000;
+const RECOUNT_THROTTLE_MS = 300;
 
 function isEligibleTextControl(
   el: Element,
@@ -95,6 +96,7 @@ export function createProactiveWatcher(options: {
   let bannerFound = false;
   let bannerDismissed = false;
   let formHintDismissed = false;
+  let formHintDepleted = false;
   let bannerObserver: MutationObserver | null = null;
   let bannerStopTimer: number | null = null;
   let bannerScanTimer: number | null = null;
@@ -104,6 +106,10 @@ export function createProactiveWatcher(options: {
   const hiddenBannerCandidates = new Set<HTMLElement>();
   const pendingBannerAdded = new Set<Element>();
   const pendingBannerStyled = new Set<Element>();
+  let cachedKnownGroups: (HTMLInputElement | HTMLTextAreaElement)[][] = [];
+  let valueListenersAttached = false;
+  let recountTimer: number | null = null;
+  let lastRecountAt = 0;
   let formObserver: MutationObserver | null = null;
   let formStopTimer: number | null = null;
   let formThrottleTimer: number | null = null;
@@ -158,6 +164,82 @@ export function createProactiveWatcher(options: {
     pendingBannerStyled.clear();
   };
 
+  const recountCachedKnownFields = (): void => {
+    if (disposed || !catProactive || !isAllowed() || formHintDismissed || formHintDepleted) return;
+    if (!cachedKnownGroups.length) return;
+    const overlay = options.getOverlay();
+    if (overlay.hasBannerProposal()) return;
+
+    const hostEl = options.getHostEl();
+    let bestCount = 0;
+    for (const group of cachedKnownGroups) {
+      let emptyInGroup = 0;
+      for (const el of group) {
+        if (!el.isConnected) continue;
+        if (!isEligibleTextControl(el, hostEl)) continue;
+        if (el.value.trim().length > 0) continue;
+        if (!isElementVisiblyFillableDom(el, hostEl)) continue;
+        emptyInGroup += 1;
+      }
+      if (emptyInGroup > bestCount) bestCount = emptyInGroup;
+    }
+
+    if (bestCount >= 3) {
+      if (!overlay.hasActiveSuggestions()) {
+        overlay.showProactiveHint(bestCount, {
+          lang,
+          catActionShortcut,
+          windowRect: options.getWindowRect(),
+          onAction: () => options.onTriggerArmy(),
+          onDismiss: () => {
+            formHintDismissed = true;
+            stopValueWatch();
+          },
+        });
+      }
+    } else {
+      formHintDepleted = true;
+      cachedKnownGroups = [];
+      stopValueWatch();
+      overlay.hideProactiveHint();
+    }
+  };
+
+  const onPageValueChanged = (event: Event): void => {
+    if (disposed || formHintDismissed || formHintDepleted || !cachedKnownGroups.length) return;
+    const target = event.target;
+    if (target instanceof Element) {
+      const hostEl = options.getHostEl();
+      if (hostEl && (target === hostEl || hostEl.contains(target))) return;
+    }
+    if (recountTimer !== null) return;
+    const wait = Math.max(0, RECOUNT_THROTTLE_MS - (Date.now() - lastRecountAt));
+    recountTimer = window.setTimeout(() => {
+      recountTimer = null;
+      lastRecountAt = Date.now();
+      recountCachedKnownFields();
+    }, wait);
+  };
+
+  const startValueWatch = (): void => {
+    if (valueListenersAttached) return;
+    valueListenersAttached = true;
+    document.addEventListener('input', onPageValueChanged, { capture: true, passive: true });
+    document.addEventListener('change', onPageValueChanged, { capture: true, passive: true });
+  };
+
+  const stopValueWatch = (): void => {
+    if (recountTimer !== null) {
+      clearTimeout(recountTimer);
+      recountTimer = null;
+    }
+    if (valueListenersAttached) {
+      document.removeEventListener('input', onPageValueChanged, { capture: true });
+      document.removeEventListener('change', onPageValueChanged, { capture: true });
+      valueListenersAttached = false;
+    }
+  };
+
   const stopFormWatch = (): void => {
     if (formObserver) {
       formObserver.disconnect();
@@ -185,6 +267,8 @@ export function createProactiveWatcher(options: {
     }
     stopBannerWatch();
     stopFormWatch();
+    stopValueWatch();
+    cachedKnownGroups = [];
   };
 
   const presentBanner = (found: FoundCookieBanner): boolean => {
@@ -241,7 +325,16 @@ export function createProactiveWatcher(options: {
   };
 
   const checkFormForHint = async (): Promise<void> => {
-    if (disposed || !catProactive || !isAllowed() || formHintDismissed || formCheckInFlight) return;
+    if (
+      disposed ||
+      !catProactive ||
+      !isAllowed() ||
+      formHintDismissed ||
+      formHintDepleted ||
+      formCheckInFlight
+    ) {
+      return;
+    }
     const overlay = options.getOverlay();
     if (overlay.hasBannerProposal() || overlay.hasActiveSuggestions()) return;
 
@@ -283,6 +376,7 @@ export function createProactiveWatcher(options: {
       // Only now read memory.
       const memory: MemoryStore = await loadMemory();
       const domain = topLevelDomain(location.href);
+      const nextKnownGroups: (HTMLInputElement | HTMLTextAreaElement)[][] = [];
       let bestCount = 0;
 
       for (const [scope, fields] of candidateGroups) {
@@ -290,7 +384,7 @@ export function createProactiveWatcher(options: {
         if (scope === document && hasPasswordInput(document)) continue;
 
         const summaries: FormFieldSummary[] = [];
-        let matchedCount = 0;
+        const matchedEls: (HTMLInputElement | HTMLTextAreaElement)[] = [];
         let blockedHeading = false;
 
         for (const el of fields) {
@@ -315,15 +409,21 @@ export function createProactiveWatcher(options: {
             hasSiblingFirstOrFullNameInGroup: meta.hasSiblingFirstOrFullNameInGroup,
             hasCardFieldInForm: meta.hasCardFieldInForm,
           });
-          if (match) matchedCount += 1;
+          if (match) matchedEls.push(el);
         }
 
         if (blockedHeading) continue;
         if (!hasKnownPersonField(summaries)) continue;
-        if (matchedCount > bestCount) bestCount = matchedCount;
+        if (matchedEls.length >= 3) {
+          nextKnownGroups.push(matchedEls);
+          if (matchedEls.length > bestCount) bestCount = matchedEls.length;
+        }
       }
 
       if (bestCount >= 3 && !overlay.hasBannerProposal() && !overlay.hasActiveSuggestions()) {
+        cachedKnownGroups = nextKnownGroups;
+        lastRecountAt = Date.now();
+        startValueWatch();
         overlay.showProactiveHint(bestCount, {
           lang,
           catActionShortcut,
@@ -331,6 +431,7 @@ export function createProactiveWatcher(options: {
           onAction: () => options.onTriggerArmy(),
           onDismiss: () => {
             formHintDismissed = true;
+            stopValueWatch();
           },
         });
       }
@@ -409,6 +510,7 @@ export function createProactiveWatcher(options: {
                 added.tagName === 'FORM' ||
                 added.querySelector?.('form')
               ) {
+                formHintDepleted = false;
                 scheduleFormCheck();
                 return;
               }

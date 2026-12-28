@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest';
 
 const EXPECTED_VERSION = '1.0.0';
 const EXPECTED_DESCRIPTION =
-  'never type the same thing twice. a cat remembers your answers and fills your forms. your answers stay in your browser.';
+  'one key for the boring part of websites: a cat fills your forms and rejects cookie banners. your answers stay in your browser.';
 
 const manifest = JSON.parse(readFileSync('public/manifest.json', 'utf8')) as {
   manifest_version: number;

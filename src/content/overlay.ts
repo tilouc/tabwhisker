@@ -354,13 +354,18 @@ function rectsOverlap(
   return a.left < b.right + pad && a.right > b.left - pad && a.top < b.bottom + pad && a.bottom > b.top - pad;
 }
 
-function doesRectCoverPageButton(
+function doesRectCoverPageControl(
   candidate: { left: number; top: number; right: number; bottom: number },
   hostEl: Element | null,
 ): boolean {
-  for (const node of document.querySelectorAll('button, [role="button"], input[type="submit"], input[type="button"], a[role="button"]')) {
+  for (const node of document.querySelectorAll(
+    'button, [role="button"], input, textarea, select, [contenteditable="true"], [contenteditable=""], a[role="button"]',
+  )) {
     if (!(node instanceof HTMLElement)) continue;
     if (hostEl && (node === hostEl || hostEl.contains(node))) continue;
+    if (node instanceof HTMLInputElement && (node.type || '').trim().toLowerCase() === 'hidden') {
+      continue;
+    }
     const cs = window.getComputedStyle(node);
     if (cs.display === 'none' || cs.visibility === 'hidden' || Number.parseFloat(cs.opacity) <= 0.05) {
       continue;
@@ -1217,11 +1222,41 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     syncListenerState();
   };
 
+  const positionProactiveHint = (): void => {
+    if (!activeHint || activePlan || activeBanner || !hintEl) return;
+    const el = hintEl;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const hintW = Math.max(150, el.offsetWidth || 160);
+    const hintH = Math.max(40, el.offsetHeight || 43);
+    const rightRect = { left: vw - 24 - hintW, right: vw - 24, top: vh - 20 - hintH, bottom: vh - 20 };
+    const leftRect = { left: 24, right: 24 + hintW, top: vh - 20 - hintH, bottom: vh - 20 };
+
+    const winRect = activeHint.opts.windowRect;
+    const winHitsRight = Boolean(winRect && winRect.width > 0 && rectsOverlap(rightRect, winRect, 8));
+    const winHitsLeft = Boolean(winRect && winRect.width > 0 && rectsOverlap(leftRect, winRect, 8));
+    const ctrlHitsRight = doesRectCoverPageControl(rightRect, shadow.host);
+    const ctrlHitsLeft = doesRectCoverPageControl(leftRect, shadow.host);
+
+    if (!winHitsRight && !ctrlHitsRight) {
+      activeHint.corner = 'right';
+      delete el.dataset.corner;
+      el.dataset.on = 'true';
+    } else if (!winHitsLeft && !ctrlHitsLeft) {
+      activeHint.corner = 'left';
+      el.dataset.corner = 'left';
+      el.dataset.on = 'true';
+    } else {
+      // Neither corner is safe without covering a field/button/window -> keep hidden until scroll/resize frees one.
+      delete el.dataset.on;
+    }
+  };
+
   const showProactiveHint = (count: number, opts: ProactiveHintOptions): void => {
     if (activePlan || activeBanner || count < 1) return;
     hideStatus();
     currentLang = opts.lang;
-    activeHint = { count, opts, corner: 'right' };
+    activeHint = { count, opts, corner: activeHint?.corner ?? 'right' };
     const el = ensureHintEl();
     const label =
       count === 1 ? t(currentLang, 'cat.fillFieldsOne') : t(currentLang, 'cat.fillFields', { count });
@@ -1230,34 +1265,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     el.style.bottom = '';
     el.style.left = '';
     el.style.right = '';
-
-    // Pick bottom-right unless our floating window or a page button sits there.
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const hintW = Math.max(150, el.offsetWidth || 160);
-    const hintH = Math.max(40, el.offsetHeight || 43);
-    const rightRect = { left: vw - 24 - hintW, right: vw - 24, top: vh - 20 - hintH, bottom: vh - 20 };
-    const leftRect = { left: 24, right: 24 + hintW, top: vh - 20 - hintH, bottom: vh - 20 };
-
-    const winRect = opts.windowRect;
-    const winHitsRight = Boolean(winRect && winRect.width > 0 && rectsOverlap(rightRect, winRect, 8));
-    const winHitsLeft = Boolean(winRect && winRect.width > 0 && rectsOverlap(leftRect, winRect, 8));
-    const btnHitsRight = doesRectCoverPageButton(rightRect, shadow.host);
-    const btnHitsLeft = doesRectCoverPageButton(leftRect, shadow.host);
-
-    if (!winHitsRight && !btnHitsRight) {
-      activeHint.corner = 'right';
-      delete el.dataset.corner;
-    } else if (!winHitsLeft && !btnHitsLeft) {
-      activeHint.corner = 'left';
-      el.dataset.corner = 'left';
-    } else {
-      // Neither corner is safe without covering a button/window -> do not show.
-      activeHint = null;
-      delete el.dataset.on;
-      return;
-    }
-    el.dataset.on = 'true';
+    positionProactiveHint();
     attachListeners();
   };
 
@@ -1818,6 +1826,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
       if (activeCat) positionSingleCat();
       if (activeLongNotice) positionLongNotice();
       if (activeBanner) positionBannerProposal();
+      if (activeHint) positionProactiveHint();
     });
   };
 
@@ -2805,7 +2814,7 @@ export function createAutofillOverlay(shadow: ShadowRoot): AutofillOverlayContro
     hideBannerProposal,
     showProactiveHint,
     hideProactiveHint,
-    hasProactiveHint: () => activeHint !== null,
+    hasProactiveHint: () => activeHint !== null && hintEl?.dataset.on === 'true',
     pulseHintDown,
     hasActiveSuggestions: () => activePlan !== null || confirmingWave,
     hasActiveCat: () => activeCat !== null,

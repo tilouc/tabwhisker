@@ -2,7 +2,7 @@
   "name": "tabwhisker",
   "version": "1.0.0",
   "private": true,
-  "description": "never type the same thing twice. a cat remembers your answers and fills your forms. your answers stay in your browser.",
+  "description": "one key for the boring part of websites: a cat fills your forms and rejects cookie banners. your answers stay in your browser.",
   "license": "MIT",
   "type": "module",
   "scripts": {

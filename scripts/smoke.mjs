@@ -677,6 +677,26 @@ sr.getElementById('s-no').onclick=()=>{window.__rejectClicks++;sr.querySelector(
 <div id="narrow-card"><p>we use cookies to measure traffic and improve this site.</p><div class="btns"><button class="yes">accept all</button><button>reject all</button></div></div></body></html>`);
     return;
   }
+  if (url.pathname === '/proactive-5') {
+    const corner = url.searchParams.get('corner') ?? 'none';
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    const styleExtra =
+      corner === 'right'
+        ? 'form{max-width:none;display:block;position:fixed;right:20px;bottom:16px;width:240px;margin:0}label{margin-bottom:8px}'
+        : corner === 'both'
+          ? 'form{max-width:none;display:grid;grid-template-columns:1fr 1fr;gap:8px;position:fixed;left:16px;right:16px;bottom:16px;margin:0}label:last-child{grid-column:1 / -1}'
+          : 'form{display:grid;grid-template-columns:1fr 1fr;gap:16px 20px;max-width:640px}';
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>internship application</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#fff;color:#1b1f24;font:14px system-ui;padding:24px}label{display:block;font-size:13px}input{display:block;width:100%;height:34px;border:1px solid #c6ccd1;border-radius:6px;padding:0 10px;margin-top:4px}${styleExtra}</style></head>
+<body><h1>internship application</h1><form id="p5-form">
+<label>First name<input id="p5-first" type="text"/></label>
+<label>Last name<input id="p5-last" type="text"/></label>
+<label>Email<input id="p5-email" type="email"/></label>
+<label>Phone<input id="p5-phone" type="tel"/></label>
+<label>City<input id="p5-city" type="text"/></label>
+</form></body></html>`);
+    return;
+  }
   if (url.pathname === '/cmp-perf-24k') {
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     const rows = [];
@@ -4029,6 +4049,164 @@ try {
     const hintOn = await np.evaluate(() => window.__twShadows[0]?.querySelector('[data-cat-hint]')?.dataset.on === 'true');
     check(`${label}: no fill hint`, !hintOn, String(hintOn));
     await np.close();
+  }
+
+  // 9b) Proactive hint updates on Tab, on hand typing (zero extra memory reads), hides < 3, never covers fields, alt+c still works
+  {
+    // A) Fill 5 fields one by one with Tab
+    const pTab = await makeOneKeyPage('/proactive-5', { mem: refMemory, width: 900, height: 620 });
+    await pTab.evaluate(() => {
+      window.__memReads = 0;
+      const origGet = chrome.storage.local.get.bind(chrome.storage.local);
+      chrome.storage.local.get = (keys) => {
+        if (keys === 'memory' || (Array.isArray(keys) && keys.includes('memory'))) {
+          window.__memReads += 1;
+        }
+        return origGet(keys);
+      };
+    });
+    await pause(900);
+    const initial = await pTab.evaluate(() => ({
+      text: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.textContent ?? '',
+      on: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.dataset.on ?? null,
+      memReads: window.__memReads,
+    }));
+    await pTab.click('#p5-first');
+    await pause(220);
+    // Snapshot memReads after single-field cat focused #p5-first once; recounts must add 0 reads.
+    const tabBaseline = await pTab.evaluate(() => window.__memReads);
+    await pTab.keyboard.press('Tab');
+    await pause(450);
+    const after1 = await pTab.evaluate(() => ({
+      text: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.textContent ?? '',
+      on: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.dataset.on ?? null,
+      memReads: window.__memReads,
+    }));
+    await pTab.keyboard.press('Tab');
+    await pause(450);
+    const after2 = await pTab.evaluate(() => ({
+      text: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.textContent ?? '',
+      on: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.dataset.on ?? null,
+      memReads: window.__memReads,
+    }));
+    await pTab.keyboard.press('Tab');
+    await pause(450);
+    const after3 = await pTab.evaluate(() => ({
+      on: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.dataset.on ?? null,
+      memReads: window.__memReads,
+    }));
+    // Clear one field back -> hint must NOT come back; Alt+C must still fill the remaining fields!
+    await pTab.click('#p5-first');
+    await pTab.keyboard.down('Control');
+    await pTab.keyboard.press('a');
+    await pTab.keyboard.up('Control');
+    await pTab.keyboard.press('Backspace');
+    await pause(450);
+    const afterClear = await pTab.evaluate(() => ({
+      on: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.dataset.on ?? null,
+    }));
+    await pressAltC(pTab);
+    await pause(800);
+    const armyAfterHidden = await pTab.evaluate(() => ({
+      cats: window.__twShadows[0]?.querySelectorAll('[data-cat-peek]').length ?? 0,
+    }));
+    check(
+      'proactive hint updates on Tab (5->4->3->hidden), zero extra memory reads, alt+c still works',
+      initial.on === 'true' &&
+        initial.text.includes('fill 5 fields') &&
+        after1.on === 'true' &&
+        after1.text.includes('fill 4 fields') &&
+        after2.on === 'true' &&
+        after2.text.includes('fill 3 fields') &&
+        after3.on === null &&
+        after3.memReads === tabBaseline &&
+        afterClear.on === null &&
+        armyAfterHidden.cats >= 3,
+      JSON.stringify({ initial, tabBaseline, after1, after2, after3, afterClear, armyAfterHidden }),
+    );
+    await pTab.close();
+
+    // B) Fill 5 fields one by one by hand (typing)
+    const pHand = await makeOneKeyPage('/proactive-5', { mem: refMemory, width: 900, height: 620 });
+    await pHand.evaluate(() => {
+      window.__memReads = 0;
+      const origGet = chrome.storage.local.get.bind(chrome.storage.local);
+      chrome.storage.local.get = (keys) => {
+        if (keys === 'memory' || (Array.isArray(keys) && keys.includes('memory'))) {
+          window.__memReads += 1;
+        }
+        return origGet(keys);
+      };
+    });
+    await pause(900);
+    const h0 = await pHand.evaluate(() => ({
+      text: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.textContent ?? '',
+      memReads: window.__memReads,
+    }));
+    await pHand.click('#p5-first');
+    await pause(120);
+    const handBaseline = await pHand.evaluate(() => window.__memReads);
+    await pHand.keyboard.type('X');
+    await pause(420);
+    const h1 = await pHand.evaluate(() => window.__twShadows[0]?.querySelector('[data-cat-hint]')?.textContent ?? '');
+    await pHand.click('#p5-last');
+    await pHand.keyboard.type('Y');
+    await pause(420);
+    const h2 = await pHand.evaluate(() => window.__twShadows[0]?.querySelector('[data-cat-hint]')?.textContent ?? '');
+    await pHand.click('#p5-email');
+    await pHand.keyboard.type('z@example.com');
+    await pause(420);
+    const h3 = await pHand.evaluate(() => ({
+      on: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.dataset.on ?? null,
+      memReads: window.__memReads,
+    }));
+    check(
+      'proactive hint updates on manual typing (5->4->3->hidden) with zero extra memory reads',
+      h0.text.includes('fill 5 fields') &&
+        h1.includes('fill 4 fields') &&
+        h2.includes('fill 3 fields') &&
+        h3.on === null &&
+        h3.memReads === handBaseline,
+      JSON.stringify({ h0, handBaseline, h1, h2, h3 }),
+    );
+    await pHand.close();
+
+    // C) Small window: field in bottom-right corner shifts hint to left; fields in both corners hide hint
+    const pCorner = await makeOneKeyPage('/proactive-5?corner=right', { mem: refMemory, width: 640, height: 420 });
+    await pause(900);
+    const cRight = await pCorner.evaluate(() => {
+      const h = window.__twShadows[0]?.querySelector('[data-cat-hint]');
+      const hr = h?.getBoundingClientRect().toJSON() ?? null;
+      const fields = [...document.querySelectorAll('input')].map((i) => i.getBoundingClientRect().toJSON());
+      const overlaps = (a, b) => a && b && a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+      return {
+        on: h?.dataset.on ?? null,
+        corner: h?.dataset.corner ?? 'right',
+        touchesField: fields.some((f) => overlaps(hr, f)),
+      };
+    });
+    await pCorner.close();
+
+    const pBoth = await makeOneKeyPage('/proactive-5?corner=both', { mem: refMemory, width: 520, height: 320 });
+    await pause(900);
+    const cBoth = await pBoth.evaluate(() => ({
+      on: window.__twShadows[0]?.querySelector('[data-cat-hint]')?.dataset.on ?? null,
+    }));
+    await pressAltC(pBoth);
+    await pause(800);
+    const bothAltC = await pBoth.evaluate(() => ({
+      cats: window.__twShadows[0]?.querySelectorAll('[data-cat-peek]').length ?? 0,
+    }));
+    check(
+      'proactive hint avoids fields in corner (switches to left, hides if both blocked, alt+c still works)',
+      cRight.on === 'true' &&
+        cRight.corner === 'left' &&
+        !cRight.touchesField &&
+        cBoth.on === null &&
+        bothAltC.cats >= 3,
+      JSON.stringify({ cRight, cBoth, bothAltC }),
+    );
+    await pBoth.close();
   }
 
   // 10) Visual side-by-side comparisons against .scratch/ui/ref-*.png at 900x620 (light & dark)
