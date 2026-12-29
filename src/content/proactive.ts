@@ -4,27 +4,17 @@
 
 import type { AutofillMode } from '~/shared/autofill';
 import type { UiLanguage } from '~/shared/i18n';
-import {
-  hasKnownPersonField,
-  isBlockedApplicationTitle,
-  loadMemory,
-  matchFieldFromMemory,
-  topLevelDomain,
-  type FormFieldSummary,
-  type MemoryStore,
-} from '~/shared/memory';
+import { loadMemory, topLevelDomain } from '~/shared/memory';
 import type { CardFieldCheckReply, CatActionCheckReply, RuntimeMessage } from '~/shared/protocol';
 import { evaluatePageSafety } from '~/shared/site-guard';
-import { findCookieBanner, findCookieBannerIncremental, type FoundCookieBanner } from './cookie-banner';
-import type { AutofillOverlayController } from './overlay';
 import {
-  extractSafetyMeta,
-  extractSingleFieldForMemory,
-  hasCardFieldInDocument,
-  isElementVisiblyFillableDom,
-  readFieldSectionHeading,
-} from './snapshot';
-import { isSensitiveField } from '~/shared/autofill';
+  findCookieBanner,
+  findCookieBannerIncremental,
+  type FoundCookieBanner,
+} from './cookie-banner';
+import { isEligibleTextControl, scanLocalPageFields } from './field-count';
+import type { AutofillOverlayController } from './overlay';
+import { isElementVisiblyFillableDom } from './snapshot';
 
 export interface ProactiveWatcher {
   configure(next: {
@@ -45,38 +35,6 @@ const BANNER_RETRY_DELAYS_MS = [500, 1_500, 3_000, 6_000] as const;
 const FORM_WATCH_MS = 30_000;
 const FORM_THROTTLE_MS = 1_000;
 const RECOUNT_THROTTLE_MS = 300;
-
-function isEligibleTextControl(
-  el: Element,
-  hostEl: Element | null,
-): el is HTMLInputElement | HTMLTextAreaElement {
-  if (!(el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) return false;
-  if (el.disabled || el.readOnly) return false;
-  if (hostEl && (el === hostEl || hostEl.contains(el))) return false;
-  if (el instanceof HTMLTextAreaElement) return true;
-  const type = (el.type || '').trim().toLowerCase();
-  return type === '' || type === 'text' || type === 'email' || type === 'tel' || type === 'url';
-}
-
-function countEmptyVisibleTextFields(hostEl: Element | null): (HTMLInputElement | HTMLTextAreaElement)[] {
-  const found: (HTMLInputElement | HTMLTextAreaElement)[] = [];
-  for (const node of document.querySelectorAll('input, textarea')) {
-    if (!isEligibleTextControl(node, hostEl)) continue;
-    if (node.value.trim().length > 0) continue;
-    if (!isElementVisiblyFillableDom(node, hostEl)) continue;
-    found.push(node);
-  }
-  return found;
-}
-
-function hasPasswordInput(container: Element | Document): boolean {
-  for (const node of container.querySelectorAll('input[type="password"]')) {
-    if (node instanceof HTMLInputElement && !node.disabled) {
-      return true;
-    }
-  }
-  return false;
-}
 
 export function createProactiveWatcher(options: {
   getHostEl: () => Element | null;
@@ -339,93 +297,40 @@ export function createProactiveWatcher(options: {
     const overlay = options.getOverlay();
     if (overlay.hasBannerProposal() || overlay.hasActiveSuggestions()) return;
 
-    // Step 1 (cheap, zero memory read, zero page text read): count empty visible text fields.
     const hostEl = options.getHostEl();
-    const emptyFields = countEmptyVisibleTextFields(hostEl);
-    if (emptyFields.length < 3) return;
-
-    // Skip obvious search / login / newsletter pages by title alone.
-    if (isBlockedApplicationTitle(document.title)) return;
-
-    // Group fields by their owning <form> (or closest section / document fallback).
-    const groups = new Map<Element | Document, (HTMLInputElement | HTMLTextAreaElement)[]>();
-    for (const el of emptyFields) {
-      const key =
-        el.form ?? el.closest('form, [role="form"], dialog, [role="dialog"]') ?? document;
-      const list = groups.get(key);
-      if (list) list.push(el);
-      else groups.set(key, [el]);
-    }
-    const candidateGroups = [...groups.entries()].filter(([, list]) => list.length >= 3);
-    if (!candidateGroups.length) return;
-
+    const hostId = hostEl?.id || 'tabwhisker-host';
     formCheckInFlight = true;
     try {
-      // Check card fields in top frame first (zero memory load).
-      const hostId = hostEl?.id || 'tabwhisker-host';
-      if (hasCardFieldInDocument(hostEl, hostId)) return;
+      const res = await scanLocalPageFields({
+        hostEl,
+        hostId,
+        loadMemory,
+        topDomain: topLevelDomain(location.href),
+        minEmptyPerGroup: 3,
+        minMatchedPerGroup: 3,
+        skipBlockedTitles: true,
+        requirePersonField: true,
+        checkAnyCardField: async () => {
+          const cardReply = (await chrome.runtime
+            .sendMessage({ type: 'has-any-card-field' } satisfies RuntimeMessage)
+            .catch(() => null)) as CardFieldCheckReply | null;
+          return Boolean(cardReply?.hasCard);
+        },
+        isAborted: () =>
+          disposed ||
+          !catProactive ||
+          !isAllowed() ||
+          formHintDismissed ||
+          overlay.hasBannerProposal() ||
+          overlay.hasActiveSuggestions(),
+      });
 
-      // Also ask background whether any iframe holds a bank card field (v13 rule).
-      const cardReply = (await chrome.runtime
-        .sendMessage({ type: 'has-any-card-field' } satisfies RuntimeMessage)
-        .catch(() => null)) as CardFieldCheckReply | null;
-      if (cardReply?.hasCard) return;
-
-      if (disposed || !catProactive || !isAllowed() || formHintDismissed) return;
-      if (overlay.hasBannerProposal() || overlay.hasActiveSuggestions()) return;
-
-      // Only now read memory.
-      const memory: MemoryStore = await loadMemory();
-      const domain = topLevelDomain(location.href);
-      const nextKnownGroups: (HTMLInputElement | HTMLTextAreaElement)[][] = [];
-      let bestCount = 0;
-
-      for (const [scope, fields] of candidateGroups) {
-        if (scope instanceof Element && hasPasswordInput(scope)) continue;
-        if (scope === document && hasPasswordInput(document)) continue;
-
-        const summaries: FormFieldSummary[] = [];
-        const matchedEls: (HTMLInputElement | HTMLTextAreaElement)[] = [];
-        let blockedHeading = false;
-
-        for (const el of fields) {
-          const meta = extractSingleFieldForMemory(el, hostId, hostEl);
-          if (!meta || meta.hasCardFieldInForm) {
-            blockedHeading = true;
-            break;
-          }
-          if (isBlockedApplicationTitle(meta.section)) {
-            blockedHeading = true;
-            break;
-          }
-          const liveSection = readFieldSectionHeading(el, hostId);
-          if (isSensitiveField(extractSafetyMeta(el, meta.label, liveSection))) continue;
-          summaries.push(meta);
-
-          const match = matchFieldFromMemory(meta, memory, {
-            topLevelDomain: domain,
-            allowMemory: true,
-            hasSiblingFirstName: meta.hasSiblingFirstName,
-            hasSiblingFirstOrFullNameInSection: meta.hasSiblingFirstOrFullNameInSection,
-            hasSiblingFirstOrFullNameInGroup: meta.hasSiblingFirstOrFullNameInGroup,
-            hasCardFieldInForm: meta.hasCardFieldInForm,
-          });
-          if (match) matchedEls.push(el);
-        }
-
-        if (blockedHeading) continue;
-        if (!hasKnownPersonField(summaries)) continue;
-        if (matchedEls.length >= 3) {
-          nextKnownGroups.push(matchedEls);
-          if (matchedEls.length > bestCount) bestCount = matchedEls.length;
-        }
-      }
-
-      if (bestCount >= 3 && !overlay.hasBannerProposal() && !overlay.hasActiveSuggestions()) {
-        cachedKnownGroups = nextKnownGroups;
+      if (!res || res.status !== 'ok') return;
+      if (res.bestGroupKnown >= 3 && !overlay.hasBannerProposal() && !overlay.hasActiveSuggestions()) {
+        cachedKnownGroups = res.groups;
         lastRecountAt = Date.now();
         startValueWatch();
-        overlay.showProactiveHint(bestCount, {
+        overlay.showProactiveHint(res.bestGroupKnown, {
           lang,
           catActionShortcut,
           windowRect: options.getWindowRect(),

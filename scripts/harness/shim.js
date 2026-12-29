@@ -216,7 +216,10 @@
           await deliverLocal({ type: 'reveal-after-capture' });
         }
       }
+      case 'page-status':
+        return window.__harnessPageStatus ?? undefined;
       case 'snapshot-page':
+      case 'count-page-fields':
       case 'read-page-context':
       case 'set-suggestions':
       case 'update-suggestion-style':

@@ -36,12 +36,10 @@ clearing the chat clears the open chat messages and last fill context, but does 
 
 ## how to see and erase it
 
-open the tabwhisker window and go to `settings`:
-- under `memory`, you can search, edit, or delete each saved answer.
-- you can allow ignored sites again, or click `erase all` to clear saved answers and ignored sites.
-- you can clear `notes for the ai` or remove an api key under `model`.
-- click `withdraw my consent` to turn tabwhisker off right away. it also offers `erase everything`.
-- click `erase everything` to delete all saved answers, ignored sites, notes, api keys, settings, and chats in both local and session storage. the consent card comes back.
+open the tabwhisker window:
+- in the `memory` tab, you can search, edit, or delete each saved answer, allow ignored sites again, or click `erase all` to clear saved answers and ignored sites.
+- the rest is in `settings`: you can clear `notes for the ai` or remove an api key under `ai, if you want it`.
+- under `your data` in `settings`, click `withdraw my consent` to turn tabwhisker off right away (it also offers `erase everything`), or click `erase everything` to delete all saved answers, ignored sites, notes, api keys, settings, and chats in both local and session storage. the consent card comes back.
 
 ## what goes to an ai provider, and only when
 

@@ -91,7 +91,7 @@ describe('runHeadlessAutofill & runAiFillRemaining (service worker environment)'
     vi.restoreAllMocks();
   });
 
-  it('never calls the AI even when a key is set, showing 4 ready · 1 unknown for partial memory matches', async () => {
+  it('never calls the AI even when a key is set, showing 4 ready, 1 unknown. for partial memory matches', async () => {
     const { memory } = splitLegacyProfile(
       'name: lea martin\nemail: lea@ecole.fr\nphone: 06 12 34 56 78\ncity: lille',
       1000,
@@ -147,7 +147,7 @@ describe('runHeadlessAutofill & runAiFillRemaining (service worker environment)'
 
     const status = [...sent].reverse().find((m) => m.type === 'autofill-status');
     expect(status?.type === 'autofill-status' && status.tone).toBe('good');
-    expect(status?.type === 'autofill-status' && status.text).toContain('4 ready · 1 unknown');
+    expect(status?.type === 'autofill-status' && status.text).toContain('4 ready, 1 unknown.');
     expect(status?.type === 'autofill-status' && status.text).not.toContain('· tab');
     expect(status?.type === 'autofill-status' && status.enabled).toBe(false);
   });

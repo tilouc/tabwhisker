@@ -13,7 +13,7 @@ import type { Price } from './pricing';
 import type { TabContext } from './protocol';
 import type { Part, Turn, Usage } from './types';
 
-export type PanelTabId = 'chat' | 'settings';
+export type PanelTabId = 'chat' | 'memory' | 'settings';
 export type SolveMode = 'solve' | 'autofill';
 
 export interface PersistedSolveEntry {
@@ -139,7 +139,9 @@ export function tabSessionStorageKey(tabId: number | null | undefined): string {
 }
 
 function coercePanelTabId(value: unknown): PanelTabId {
-  return value === 'settings' ? 'settings' : 'chat';
+  if (value === 'settings') return 'settings';
+  if (value === 'memory') return 'memory';
+  return 'chat';
 }
 
 function isSolveMode(value: unknown): value is SolveMode {

@@ -17,7 +17,7 @@ import {
   verifyChromeAi,
   type ChromeAiStatus,
 } from '~/llm/chrome-ai';
-import { themePalette } from '~/shared/accent';
+import { windowPalette } from '~/shared/accent';
 import { CONSENT_KEY, hasValidConsent, isConsented } from '~/shared/consent';
 import {
   coerceKeys,
@@ -62,30 +62,23 @@ interface SettingsStore {
 
 const Context = createContext<SettingsStore | null>(null);
 
-/** paints the complete accent-matched dark or light palette onto documentElement. */
+/** paints the exact teal/paper window palette onto documentElement. */
 function applyPaletteCss(theme: ThemeMode, accent: string): void {
-  const palette = themePalette(accent, theme);
+  const palette = windowPalette(accent, theme);
   const root = document.documentElement.style;
-  root.setProperty('--tw-canvas', palette.canvas);
-  root.setProperty('--tw-surface', palette.surface);
-  root.setProperty('--tw-elevated', palette.elevated);
-  root.setProperty('--tw-elevated-hover', palette.elevatedHover);
-  root.setProperty('--tw-border', palette.border);
-  root.setProperty('--tw-border-strong', palette.borderStrong);
-  root.setProperty('--tw-header', palette.header);
-  root.setProperty('--tw-header-subtle', palette.headerSubtle);
-  root.setProperty('--tw-header-border', palette.headerBorder);
-  root.setProperty('--tw-header-ink', palette.headerInk);
-  root.setProperty('--tw-header-muted', palette.headerMuted);
-  root.setProperty('--tw-header-hover', palette.headerHover);
-  root.setProperty('--tw-foreground', palette.foreground);
-  root.setProperty('--tw-muted', palette.muted);
-  root.setProperty('--tw-subtle', palette.subtle);
-  root.setProperty('--tw-accent', palette.accent);
-  root.setProperty('--tw-accent-hover', palette.accentHover);
-  root.setProperty('--tw-accent-soft', palette.accentSoft);
-  root.setProperty('--tw-accent-ink', palette.accentInk);
-  root.setProperty('--tw-popover-shadow', palette.popoverShadow);
+  root.setProperty('--bg', palette.bg);
+  root.setProperty('--well', palette.well);
+  root.setProperty('--raise', palette.raise);
+  root.setProperty('--ink', palette.ink);
+  root.setProperty('--ink2', palette.ink2);
+  root.setProperty('--line', palette.line);
+  root.setProperty('--edge', palette.edge);
+  root.setProperty('--under', palette.under);
+  root.setProperty('--accent', palette.accent);
+  root.setProperty('--accent-under', palette.accentUnder);
+  root.setProperty('--on-accent', palette.onAccent);
+  root.setProperty('--ok', palette.ok);
+  root.setProperty('--bad', palette.bad);
 }
 
 let themeSwapSeq = 0;

@@ -96,9 +96,12 @@ describe('security: markdown link sanitization', () => {
 describe('security: protocol message & settings coercion validation', () => {
   it('validates postMessage payloads strictly against NaN/malformed fields', () => {
     expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'ready' })).toBe(true);
-    expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'gesture-start', mode: 'move' })).toBe(true);
+    expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'gesture-start', mode: 'move', x: 10, y: 20 })).toBe(true);
+    expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'gesture-start', mode: 'move' })).toBe(false);
+    expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'gesture-start', mode: 'move', x: NaN, y: 20 })).toBe(false);
+    expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'gesture-start', mode: 'move', x: 10, y: Infinity })).toBe(false);
     expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'toggle-full-height' })).toBe(true);
-    expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'gesture-start', mode: 'evil' })).toBe(false);
+    expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'gesture-start', mode: 'evil', x: 10, y: 20 })).toBe(false);
     expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'gesture-move', dx: NaN, dy: 5 })).toBe(false);
     expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'set-opacity', opacity: 0.5 })).toBe(false);
     expect(isFrameMessage({ channel: FRAME_CHANNEL, type: 'unknown' })).toBe(false);

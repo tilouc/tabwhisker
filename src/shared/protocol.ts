@@ -200,6 +200,7 @@ export type RuntimeMessage =
   // ui -> service worker
   | { type: 'panel-ready'; mountNonce?: string }
   | { type: 'page-status' }
+  | { type: 'count-page-fields' }
   | { type: 'capture-tab'; includeSnapshot?: boolean; snapshotScope?: AutofillScope }
   | { type: 'close-window' }
   | { type: 'open-chrome-shortcuts' }
@@ -265,6 +266,17 @@ export type CaptureReply =
 export type PageStatusReply =
   | { ok: true; url: string; title: string; decision: PageGuardDecision }
   | { ok: false; error: string };
+export type FieldCountStatus = 'ok' | 'blocked' | 'unavailable';
+export type FieldCountReply =
+  | {
+      ok: true;
+      status: FieldCountStatus;
+      known: number;
+      total: number;
+      blockedReason?: 'card' | 'off' | 'site';
+      hasLargeIframe?: boolean;
+    }
+  | { ok: false; error: string };
 export type SnapshotReply =
   | { ok: true; snapshot: DomSnapshot; recentMemoryFills?: FilledValueRecord[] }
   | { ok: false; error: string };
@@ -318,19 +330,24 @@ export type GestureMode = 'move' | 'resize';
  */
 export type FrameMessage =
   | { channel: typeof FRAME_CHANNEL; type: 'ready' }
-  | { channel: typeof FRAME_CHANNEL; type: 'gesture-start'; mode: GestureMode }
+  | { channel: typeof FRAME_CHANNEL; type: 'gesture-start'; mode: GestureMode; x: number; y: number }
   | { channel: typeof FRAME_CHANNEL; type: 'gesture-move'; dx: number; dy: number }
   | { channel: typeof FRAME_CHANNEL; type: 'gesture-end' }
   | { channel: typeof FRAME_CHANNEL; type: 'toggle-full-height' }
   | { channel: typeof FRAME_CHANNEL; type: 'close' };
 
 /** content script -> ui. */
-export type HostMessage = {
-  channel: typeof FRAME_CHANNEL;
-  type: 'geometry';
-  geometry: Geometry;
-  mountNonce?: string;
-};
+export type HostMessage =
+  | {
+      channel: typeof FRAME_CHANNEL;
+      type: 'geometry';
+      geometry: Geometry;
+      mountNonce?: string;
+    }
+  | {
+      channel: typeof FRAME_CHANNEL;
+      type: 'fields-dirty';
+    };
 
 function isFiniteNum(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
@@ -355,7 +372,11 @@ export function isFrameMessage(value: unknown): value is FrameMessage {
     case 'close':
       return true;
     case 'gesture-start':
-      return msg.mode === 'move' || msg.mode === 'resize';
+      return (
+        (msg.mode === 'move' || msg.mode === 'resize') &&
+        isFiniteNum(msg.x) &&
+        isFiniteNum(msg.y)
+      );
     case 'gesture-move':
       return isFiniteNum(msg.dx) && isFiniteNum(msg.dy);
     default:
@@ -366,6 +387,7 @@ export function isFrameMessage(value: unknown): value is FrameMessage {
 export function isHostMessage(value: unknown): value is HostMessage {
   if (!onChannel(value)) return false;
   const msg = value as Record<string, unknown>;
+  if (msg.type === 'fields-dirty') return true;
   if (msg.type !== 'geometry') return false;
   const g = msg.geometry;
   if (typeof g !== 'object' || g === null) return false;

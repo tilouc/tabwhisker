@@ -76,7 +76,7 @@ privacy policy url:
 2. `screenshot-2.png` ("the same key rejects the cookies."): the big cat after its paw hit the cookie banner, which tips and falls out of the page.
 3. `screenshot-3.png` ("nothing is saved without your yes."): the remember bubble (`remember 1 answer?`) after typing a new answer, with a checkbox, `save selected`, `ignore`, and `don't ask here again`.
 4. `screenshot-4.png` ("it asks before it starts."): the first-open card (`before we start`), before anything runs.
-5. `screenshot-5.png` ("see everything it remembers."): the `memory` section in settings with `search memory...`, `+ add`, `edit` and `delete`.
+5. `screenshot-5.png` ("see everything it remembers."): the `memory` tab with `search memory...`, `add`, `edit` and `delete`.
 
 ## support contact
 

@@ -67,6 +67,7 @@ import {
   type LocalFilledValuesReply,
   type PageContextReply,
   type PageStatusReply,
+  type FieldCountReply,
   type PanelReadyReply,
   type Pending,
   type Quote,
@@ -1711,6 +1712,51 @@ function dispatchRuntimeMessage(
           title: tab.title ?? '',
           decision,
         } satisfies PageStatusReply);
+      })();
+      return true;
+    }
+
+    case 'count-page-fields': {
+      void (async () => {
+        if (!(await isAuthorizedPanelSender(sender))) {
+          sendResponse({ ok: false, error: 'unauthorized sender.' } satisfies FieldCountReply);
+          return;
+        }
+        const tab = await resolveTargetTab(sender);
+        if (!tab?.id) {
+          sendResponse({ ok: true, status: 'unavailable', known: 0, total: 0 } satisfies FieldCountReply);
+          return;
+        }
+        const settings = await loadSettings();
+        if (settings.autofillMode === 'off') {
+          sendResponse({
+            ok: true,
+            status: 'blocked',
+            blockedReason: 'off',
+            known: 0,
+            total: 0,
+          } satisfies FieldCountReply);
+          return;
+        }
+        const decision = evaluatePageSafety({
+          url: tab.url,
+          title: tab.title,
+          blockedDomains: settings.blockedDomains,
+        });
+        if (!decision.allowAutofill || decision.category === 'quizzes' || decision.category === 'emails') {
+          sendResponse({
+            ok: true,
+            status: 'blocked',
+            blockedReason: 'site',
+            known: 0,
+            total: 0,
+          } satisfies FieldCountReply);
+          return;
+        }
+        const reply = (await tell(tab.id, { type: 'count-page-fields' })) as FieldCountReply | null;
+        sendResponse(
+          reply ?? ({ ok: true, status: 'unavailable', known: 0, total: 0 } satisfies FieldCountReply),
+        );
       })();
       return true;
     }

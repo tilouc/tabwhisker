@@ -813,8 +813,9 @@ describe('ui i18n catalog (9 humanized languages)', () => {
     expect(t('fr', 'bar.apply', { count: 4 })).toBe('remplir 4');
     expect(t('ja', 'bar.apply', { count: 2 })).toBe('2件を入力');
     expect(t('ko', 'tab.settings')).toBe('설정');
-    expect(t('zh', 'tab.chat')).toBe('聊天');
-    expect(t('en', 'tab.chat')).toBe('chat');
+    expect(t('zh', 'tab.ask')).toBe('提问');
+    expect(t('en', 'tab.ask')).toBe('ask');
+    expect(t('en', 'tab.memory')).toBe('memory');
     expect(t('unknown-locale', 'chat.run')).toBe('ask');
     expect(isUiLanguage('xx')).toBe(false);
     const key: I18nKey = 'settings.uiLanguage';

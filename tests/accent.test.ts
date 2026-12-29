@@ -13,6 +13,7 @@ import {
   rgbToHex,
   themePalette,
   STATUS_TOKENS,
+  windowPalette,
   withAlpha,
 } from '~/shared/accent';
 
@@ -173,6 +174,49 @@ describe('themePalette', () => {
       for (const kind of ['infoInk', 'warningInk', 'destructiveInk', 'successInk'] as const) {
         expect(contrast(status[kind], palette.surface), `${mode} ${kind} surface`).toBeGreaterThanOrEqual(4.5);
         expect(contrast(status[kind], palette.elevated), `${mode} ${kind} elevated`).toBeGreaterThanOrEqual(4.5);
+      }
+    }
+  });
+});
+
+describe('windowPalette', () => {
+  it('matches the exact teal and white paper reference tokens for default magenta', () => {
+    const dark = windowPalette(DEFAULT_ACCENT, 'dark');
+    expect(dark.bg).toBe('#024552');
+    expect(dark.well).toBe('#01363f');
+    expect(dark.raise).toBe('#0a5563');
+    expect(dark.ink).toBe('#ffffff');
+    expect(dark.ink2).toBe('#b9d3d7');
+    expect(dark.accent).toBe('#d42675');
+    expect(dark.accentUnder).toBe('#8f1149');
+    expect(dark.onAccent).toBe('#ffffff');
+    expect(dark.ok).toBe('#8fe0b4');
+    expect(dark.bad).toBe('#ffb4ab');
+
+    const light = windowPalette(DEFAULT_ACCENT, 'light');
+    expect(light.bg).toBe('#ffffff');
+    expect(light.well).toBe('#f1f5f5');
+    expect(light.raise).toBe('#ffffff');
+    expect(light.ink).toBe('#0f2a30');
+    expect(light.ink2).toBe('#51666b');
+    expect(light.line).toBe('#dbe4e5');
+    expect(light.edge).toBe('#c3cfd1');
+    expect(light.under).toBe('#c3cfd1');
+    expect(light.ok).toBe('#17694a');
+    expect(light.bad).toBe('#a8322a');
+  });
+
+  it('clears 4.5:1 contrast across both themes and every preset accent', () => {
+    for (const preset of ACCENT_PRESETS) {
+      for (const mode of ['dark', 'light'] as const) {
+        const p = windowPalette(preset.hex, mode);
+        expect(contrast(p.ink, p.bg), `${preset.name}/${mode} ink-bg`).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(p.ink2, p.bg), `${preset.name}/${mode} ink2-bg`).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(p.ink2, p.well), `${preset.name}/${mode} ink2-well`).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(p.ink2, p.raise), `${preset.name}/${mode} ink2-raise`).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(p.ok, p.bg), `${preset.name}/${mode} ok-bg`).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(p.bad, p.bg), `${preset.name}/${mode} bad-bg`).toBeGreaterThanOrEqual(4.5);
+        expect(contrast(p.onAccent, p.accent), `${preset.name}/${mode} onAccent-accent`).toBeGreaterThanOrEqual(4.5);
       }
     }
   });

@@ -1,7 +1,6 @@
-// the unified chat tab: combines direct page tools (solve, full-page &
-// viewport autofill, screenshot, circle-to-select, @tab picker, file uploads,
-// summarize page, polish draft, csv, and translate) — powered by chrome's free
-// built-in gemini nano by default or any configured byok provider.
+// the ask tab: talks about this page using the shared local field count,
+// hosts the fixed composer ledge with the cat perched on top, and renders
+// replies, errors, fill summaries, attachments, and the + menu.
 
 import {
   useCallback,
@@ -14,14 +13,8 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import { AutofillBar } from '~/app/components/autofill-bar';
-import {
-  AnswerSkeleton,
-  Button,
-  Note,
-  Spinner,
-  ThinkingDisclosure,
-  UsageLine,
-} from '~/app/components/bits';
+import { ThinkingDisclosure, UsageLine } from '~/app/components/bits';
+import { CatMark } from '~/app/components/cat-mark';
 import {
   IconBulb,
   IconCamera,
@@ -30,10 +23,8 @@ import {
   IconCopy,
   IconCrop,
   IconPlus,
-  IconSend,
   IconTrash,
   IconUpload,
-  IconWand,
 } from '~/app/components/icons';
 import Markdown, { preloadMarkdown } from '~/app/components/lazy-markdown';
 import { ShotStrip } from '~/app/components/shots';
@@ -45,6 +36,7 @@ import {
   toPersistedShots,
 } from '~/app/tabs/shared';
 import { useAutofill } from '~/app/state/autofill';
+import { useMemory } from '~/app/state/memory';
 import { useRun } from '~/app/state/run';
 import { useSettings } from '~/app/state/settings';
 import { useShots, type Shot } from '~/app/state/shots';
@@ -73,10 +65,11 @@ import {
   type DomSnapshot,
 } from '~/shared/autofill';
 import { extractGuidance, extractGuidanceMarks } from '~/shared/guidance';
-import { t } from '~/shared/i18n';
+import { t, type I18nKey } from '~/shared/i18n';
 import {
   LAST_AUTOFILL_CONTEXT_KEY,
   type ChromeAiProxyReply,
+  type FieldCountStatus,
   type FilledValuesReply,
   type LastAutofillContext,
   type RuntimeMessage,
@@ -86,6 +79,7 @@ import {
 } from '~/shared/protocol';
 import {
   buildMemoryPlan,
+  countMemoryAnswers,
   emptyTabFilledValues,
   loadMemory,
   redactSnapshotForAi,
@@ -96,7 +90,7 @@ import {
 } from '~/shared/memory';
 import { aiNotesText } from '~/shared/settings';
 import { formatShortcutDisplay } from '~/shared/shortcuts';
-import { detectAbusiveUserPrompt, evaluatePageSafety } from '~/shared/site-guard';
+import { detectAbusiveUserPrompt, evaluatePageSafety, type BlockedCategory, type PageGuardDecision } from '~/shared/site-guard';
 import {
   emptySolveSession,
   patchTabSession,
@@ -114,6 +108,27 @@ export interface ChatSeed {
   autoSubmit?: boolean;
   nonce: number;
 }
+
+export interface PageFieldCountState {
+  status: 'loading' | FieldCountStatus;
+  known: number;
+  total: number;
+  blockedReason?: 'card' | 'off' | 'site';
+  hasLargeIframe?: boolean;
+}
+
+const BLOCKED_MSG_KEY: Record<BlockedCategory, I18nKey> = {
+  banking: 'blockedMsg.banking',
+  crypto: 'blockedMsg.crypto',
+  payments: 'blockedMsg.payments',
+  auth: 'blockedMsg.auth',
+  'password-manager': 'blockedMsg.password-manager',
+  'government-health': 'blockedMsg.government-health',
+  'cloud-admin': 'blockedMsg.cloud-admin',
+  captcha: 'blockedMsg.captcha',
+  prohibited: 'blockedMsg.prohibited',
+  'user-blocked': 'blockedMsg.user-blocked',
+};
 
 interface SolveEntry {
   id: number;
@@ -151,27 +166,47 @@ export function ChatTab({
   tabId = null,
   seed,
   initialState,
+  fieldCount,
+  justFilledAll = false,
+  pageGuard,
+  chromeAiNotice,
+  onTriggerCatAction,
+  onDownloadChromeAi,
   onThinkingChange,
+  onOpenMemory,
   onOpenSettings,
   register,
-  headerCard,
 }: {
   active?: boolean;
   tabId?: number | null;
   seed?: ChatSeed;
   initialState?: SolveSessionState;
+  fieldCount: PageFieldCountState;
+  justFilledAll?: boolean;
+  pageGuard: PageGuardDecision | null;
+  chromeAiNotice?: boolean;
+  onTriggerCatAction: () => void;
+  onDownloadChromeAi?: () => void;
   onThinkingChange?: (thinking: boolean) => void;
+  onOpenMemory?: () => void;
   onOpenSettings?: () => void;
   register?(handle: SolveHandle | null): void;
-  headerCard?: React.ReactNode;
 }): JSX.Element {
-  const { settings, keys, chromeAiStatus, update } = useSettings();
+  const { settings, keys, chromeAiStatus, chromeAiChecking, update } = useSettings();
+  const mem = useMemory();
   const lang = settings.uiLanguage;
 
   const [draft, setDraft] = useState(() => initialState?.note ?? '');
   const [chatError, setChatError] = useState<string | null>(null);
+  const [catTap, setCatTap] = useState(false);
 
-  // Integrated Solve / Autofill / Screenshot / Circle state
+  // empty-memory basics form state
+  const [firstName, setFirstName] = useState('');
+  const [lastName, setLastName] = useState('');
+  const [email, setEmail] = useState('');
+  const [phone, setPhone] = useState('');
+  const [city, setCity] = useState('');
+
   const shots = useShots(lang, initialState?.shots);
   const run = useRun();
   const autofill = useAutofill(settings);
@@ -204,9 +239,7 @@ export function ChatTab({
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const toolsAnchorRef = useRef<HTMLDivElement>(null);
-  const initialSolveIdsRef = useRef<Set<number>>(
-    new Set((initialState?.entries ?? []).map((entry) => entry.id)),
-  );
+  const tapTimerRef = useRef<number | null>(null);
   const lastSeedNonceRef = useRef(0);
   const entriesRef = useRef<SolveEntry[]>(entries);
   entriesRef.current = entries;
@@ -235,7 +268,25 @@ export function ChatTab({
     proxyControllersRef.current.clear();
   }, []);
 
-  useEffect(() => () => abortActiveProxies(), [abortActiveProxies]);
+  useEffect(
+    () => () => {
+      abortActiveProxies();
+      if (tapTimerRef.current !== null) window.clearTimeout(tapTimerRef.current);
+    },
+    [abortActiveProxies],
+  );
+
+  const triggerPawTap = useCallback(() => {
+    setCatTap(false);
+    if (tapTimerRef.current !== null) window.clearTimeout(tapTimerRef.current);
+    requestAnimationFrame(() => {
+      setCatTap(true);
+      tapTimerRef.current = window.setTimeout(() => {
+        setCatTap(false);
+        tapTimerRef.current = null;
+      }, 240);
+    });
+  }, []);
 
   const model = modelFor(settings.models, settings.provider);
   const isSolveRunning = run.status === 'running';
@@ -283,6 +334,7 @@ export function ChatTab({
       window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [toolsOpen]);
+
   const effectiveUsage = run.usage;
   const effectiveModel = run.model ?? model;
   const effectivePrice = run.price;
@@ -387,6 +439,7 @@ export function ChatTab({
     },
     [ingestFiles],
   );
+
   const {
     presentPlan,
     previewPlan,
@@ -450,12 +503,10 @@ export function ChatTab({
     setEntries(next);
   }, []);
 
-  // Preload Markdown renderer when active.
   useEffect(() => {
     if (active) preloadMarkdown();
   }, [active]);
 
-  // Persist Solve/Autofill portion of this tab across reloads & same-tab navigations.
   const latestSessionRef = useRef<() => SolveSessionState>(() => emptySolveSession());
   latestSessionRef.current = () => ({
     entries: entriesRef.current,
@@ -622,16 +673,14 @@ export function ChatTab({
     return () => {
       cancelled = true;
     };
-  }, [active, isSolveRunning, appendEntries]);
+  }, [active, isSolveRunning, appendEntries, lang]);
 
-  // Auto-scroll timeline as replies arrive.
   useEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
     el.scrollTop = el.scrollHeight;
   }, [entries.length, run.text, isSolveRunning]);
 
-  // Spatial guidance marks helper
   const pushMarksIfChanged = useCallback(
     (rawText: string, allowSpatial: boolean) => {
       if (!allowSpatial) return;
@@ -651,9 +700,6 @@ export function ChatTab({
     },
     [settings.accent],
   );
-
-  // -------------------------------------------------------------------------
-  // Integrated Solve / Autofill / Debug / Extract / Refine / Circle actions
 
   const toggleCircleSelect = useCallback(async () => {
     if (circling) {
@@ -697,7 +743,11 @@ export function ChatTab({
       blockedDomains: settings.blockedDomains,
     });
     if (!safety.allowAutofill) {
-      showAutofillMessage(safety.reason ?? t(lang, 'header.protectedFallback'), 'bad', 0);
+      showAutofillMessage(
+        t(lang, safety.blockedCategory ? BLOCKED_MSG_KEY[safety.blockedCategory] : 'header.protectedFallback'),
+        'bad',
+        0,
+      );
       return;
     }
 
@@ -767,7 +817,6 @@ export function ChatTab({
         fetchTabFilledValues(),
       ]);
 
-      // Never take an automatic screenshot. An image goes to the AI only if the user took or added it.
       const activeShots: Shot[] = shots.shots;
       let activeSnapshot: DomSnapshot | null = wantSnapshot ? latestSnapshot() : null;
       if (wantSnapshot && (!activeSnapshot || (isFullPage && activeSnapshot.scope !== 'page'))) {
@@ -785,7 +834,11 @@ export function ChatTab({
           blockedDomains: settings.blockedDomains,
         });
         if (isAutofill ? !safety.allowAutofill : !safety.allowCapture) {
-          showAutofillMessage(safety.reason ?? t(lang, 'header.protectedFallback'), 'bad', 0);
+          showAutofillMessage(
+            t(lang, safety.blockedCategory ? BLOCKED_MSG_KEY[safety.blockedCategory] : 'header.protectedFallback'),
+            'bad',
+            0,
+          );
           return;
         }
       }
@@ -876,6 +929,7 @@ export function ChatTab({
         return;
       }
 
+      triggerPawTap();
       appendEntries({ role: 'user', text: visibleUserText, modelText: typedNote || visibleUserText });
       setDraft('');
       setAttachedTabs([]);
@@ -992,6 +1046,7 @@ export function ChatTab({
       clearShots,
       chromeAiStatus,
       onOpenSettings,
+      triggerPawTap,
       lang,
     ],
   );
@@ -1034,10 +1089,11 @@ export function ChatTab({
       }
 
       if (settings.provider === 'chrome-ai' && chromeAiStatus === 'unavailable') {
-        onOpenSettings?.();
+        setChatError(t(lang, 'header.chromeAiUnavailable'));
         return;
       }
 
+      triggerPawTap();
       const [freshMemory, filledValues] = await Promise.all([
         loadMemory(),
         fetchTabFilledValues(),
@@ -1160,7 +1216,8 @@ export function ChatTab({
       presentPlan,
       clearLive,
       chromeAiStatus,
-      onOpenSettings,
+      fetchTabFilledValues,
+      triggerPawTap,
       lang,
     ],
   );
@@ -1174,14 +1231,10 @@ export function ChatTab({
     void runSolveTask('autofill');
   }, [autofill.plan, autofill.busy, applyAutofill, runSolveTask]);
 
-  // -------------------------------------------------------------------------
-  // Unified chat submit
-
   const handleComposerSubmit = useCallback(() => {
     void sendSolveFollowUp();
   }, [sendSolveFollowUp]);
 
-  // Launch or seed questions passed into chat (e.g. context-menu quote or shortcut).
   useEffect(() => {
     if (!seed || seed.nonce === 0 || seed.nonce === lastSeedNonceRef.current) return;
     if (!seed.prompt.trim()) return;
@@ -1213,7 +1266,6 @@ export function ChatTab({
     clearShots();
     resetAutofill();
     entriesRef.current = [];
-    initialSolveIdsRef.current = new Set();
     hydratedContextAt.current = 0;
     setEntries([]);
     setAttachedTabs([]);
@@ -1229,7 +1281,6 @@ export function ChatTab({
     chrome.storage?.session?.remove?.(LAST_AUTOFILL_CONTEXT_KEY)?.catch?.(() => {});
   }, [abortActiveProxies, tabId, resetRun, clearShots, resetAutofill]);
 
-  // Cmd/Ctrl+Enter applies active autofill suggestions quickly.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
@@ -1243,7 +1294,6 @@ export function ChatTab({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [autofill.plan, autofill.busy, isSolveRunning, applyAutofill]);
 
-  // Register keyboard / manifest command handle (`capture`, `circle`, `cat-action`).
   useEffect(() => {
     if (!register) return;
     register({
@@ -1258,13 +1308,7 @@ export function ChatTab({
       },
     });
     return () => register(null);
-  }, [
-    register,
-    captureShot,
-    settings.autofillMode,
-    toggleCircleSelect,
-    handleAutofillAction,
-  ]);
+  }, [register, captureShot, settings.autofillMode, toggleCircleSelect, handleAutofillAction]);
 
   const onComposerKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -1295,455 +1339,553 @@ export function ChatTab({
     return null;
   })();
 
+  const memoryCount = countMemoryAnswers(mem.memory);
+  const canSaveBasics = [firstName, lastName, email, phone, city].some((v) => v.trim().length >= 2);
+  const isBlockedPage = Boolean(pageGuard && !pageGuard.allowed);
+  const blockedMessage = t(
+    lang,
+    pageGuard?.blockedCategory ? BLOCKED_MSG_KEY[pageGuard.blockedCategory] : 'header.protectedFallback',
+  );
+  const catActionLabel = formatShortcutDisplay(settings.shortcuts.catAction);
+
+  const renderEmptyAsk = (): JSX.Element => {
+    if (isBlockedPage) {
+      return (
+        <div className="here" data-site-blocked-banner>
+          <h2>{blockedMessage}</h2>
+        </div>
+      );
+    }
+
+    if (mem.hydrated && memoryCount === 0) {
+      return (
+        <div className="here" data-memory-welcome>
+          <h2>{t(lang, 'ask.emptyMemoryTitle')}</h2>
+          <form
+            className="basics-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (!canSaveBasics) return;
+              void mem.saveBasics({ firstName, lastName, email, phone, city });
+            }}
+          >
+            <input
+              type="text"
+              data-basics-first-name
+              className="field"
+              value={firstName}
+              onChange={(e) => setFirstName(e.target.value)}
+              placeholder={t(lang, 'memory.fieldFirstName')}
+              aria-label={t(lang, 'memory.fieldFirstName')}
+            />
+            <input
+              type="text"
+              data-basics-last-name
+              className="field"
+              value={lastName}
+              onChange={(e) => setLastName(e.target.value)}
+              placeholder={t(lang, 'memory.fieldLastName')}
+              aria-label={t(lang, 'memory.fieldLastName')}
+            />
+            <input
+              type="email"
+              data-basics-email
+              className="field span-2"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder={t(lang, 'memory.fieldEmail')}
+              aria-label={t(lang, 'memory.fieldEmail')}
+            />
+            <input
+              type="tel"
+              data-basics-phone
+              className="field"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder={t(lang, 'memory.fieldPhone')}
+              aria-label={t(lang, 'memory.fieldPhone')}
+            />
+            <input
+              type="text"
+              data-basics-city
+              className="field"
+              value={city}
+              onChange={(e) => setCity(e.target.value)}
+              placeholder={t(lang, 'memory.fieldCity')}
+              aria-label={t(lang, 'memory.fieldCity')}
+            />
+            <div className="basics-actions span-2">
+              <button
+                type="submit"
+                className="key main big"
+                data-action="save-basics"
+                disabled={!canSaveBasics}
+              >
+                {t(lang, 'memory.saveBasics')}
+              </button>
+              {!aiReady && readiness.status !== 'checking' && onOpenSettings ? (
+                <button
+                  type="button"
+                  className="say"
+                  data-action="add-key"
+                  onClick={onOpenSettings}
+                >
+                  {t(lang, 'memory.addKeyOptional')}
+                </button>
+              ) : null}
+            </div>
+          </form>
+        </div>
+      );
+    }
+
+    if (fieldCount.status === 'blocked' && fieldCount.blockedReason === 'card') {
+      return (
+        <div className="here" data-field-state="card">
+          <p className="soft">{t(lang, 'memory.cardBlocked')}</p>
+        </div>
+      );
+    }
+
+    if (fieldCount.status === 'ok' && fieldCount.known > 0) {
+      if (autofill.plan) {
+        return <></>;
+      }
+      const allKnown = fieldCount.known >= fieldCount.total;
+      const title = allKnown
+        ? fieldCount.known === 1
+          ? t(lang, 'ask.knowAllOne')
+          : fieldCount.known === 2
+            ? t(lang, 'ask.knowBoth')
+            : t(lang, 'ask.knowAll', { count: fieldCount.known })
+        : fieldCount.known === 1
+          ? t(lang, 'ask.knowSomeOne', { total: fieldCount.total })
+          : t(lang, 'ask.knowSome', { count: fieldCount.known, total: fieldCount.total });
+      const buttonLabel =
+        fieldCount.known === 1
+          ? t(lang, 'cat.fillFieldsOne')
+          : t(lang, 'cat.fillFields', { count: fieldCount.known });
+
+      return (
+        <div className="here" data-field-state="known">
+          <h2>{title}</h2>
+          <button
+            type="button"
+            className="key main big"
+            data-action="fill-known"
+            onClick={onTriggerCatAction}
+          >
+            <span>{buttonLabel}</span>
+            {catActionLabel !== 'not set' ? <small>{catActionLabel}</small> : null}
+          </button>
+          <p className="soft">{t(lang, 'ask.knowHint')}</p>
+        </div>
+      );
+    }
+
+    if (fieldCount.status === 'ok' && fieldCount.known === 0) {
+      if (justFilledAll) {
+        return (
+          <div className="here" data-field-state="done">
+            <h2>{t(lang, 'ask.allDone')}</h2>
+          </div>
+        );
+      }
+      if (fieldCount.hasLargeIframe) {
+        return (
+          <div className="here" data-field-state="unknown">
+            <p className="soft">{t(lang, 'ask.fallbackBody')}</p>
+          </div>
+        );
+      }
+      return (
+        <div className="here" data-field-state="none">
+          <h2>{t(lang, 'ask.nothingTitle')}</h2>
+          <p className="soft">{t(lang, 'ask.nothingBody')}</p>
+        </div>
+      );
+    }
+
+    return (
+      <div className="here" data-field-state="unknown">
+        <p className="soft">{t(lang, 'ask.fallbackBody')}</p>
+      </div>
+    );
+  };
+
   return (
     <div
       data-chat-tab
+      className={`view-ask${draggingFiles ? ' dragging-files' : ''}`}
+      style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}
       onDragOver={handlePanelDragOver}
       onDragLeave={handlePanelDragLeave}
       onDrop={handlePanelDrop}
-      className={`flex min-h-0 min-w-0 flex-1 flex-col bg-surface ${
-        draggingFiles ? 'ring-2 ring-inset ring-accent' : ''
-      }`}
     >
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden">
-      {headerCard}
-      {/* Main conversation + solve answers timeline */}
-      <div
-        ref={bodyRef}
-        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden px-3 py-3"
-      >
-        <div className="tw-col flex flex-1 flex-col gap-3">
-        {!hasAnyContent ? (
-          <div className="tw-empty-state flex h-full min-h-[168px] flex-col items-center justify-center gap-4 px-2 pb-10 pt-4 text-center">
-            <div
-              className="tw-empty-mark flex h-14 w-14 items-center justify-center rounded-lg border border-border bg-white p-1.5"
-              aria-hidden="true"
-            >
-              <img src="icons/logo-mark.png" alt="" className="h-full w-full object-contain" />
+      <div className="body" ref={bodyRef}>
+        <div className="col">
+          {chromeAiNotice && onDownloadChromeAi ? (
+            <div className="status-line soft" data-chrome-ai-note="download" style={{ marginBottom: '12px' }}>
+              <span className="status-text">{t(lang, 'header.chromeAiDownload')}</span>
+              <button
+                type="button"
+                className="key sm"
+                data-action="download-chrome-ai"
+                disabled={chromeAiChecking}
+                onClick={onDownloadChromeAi}
+              >
+                {t(lang, 'header.chromeAiDownloadAction')}
+              </button>
             </div>
-            <div className="flex flex-col items-center gap-1">
-              <p className="tw-display m-0 text-lg font-semibold text-foreground">
-                {t(lang, 'chat.emptyTitle')}
-              </p>
-              <p className="tw-empty-body m-0 max-w-[300px] text-xs leading-snug text-muted">
-                {t(lang, 'chat.emptyBody')}
-              </p>
-            </div>
-          </div>
-        ) : (
-          <>
-            {hasClearable && !isSolveRunning ? (
-              <div className="flex shrink-0 items-center justify-end">
-                <Button
-                  tone="quiet"
-                  size="sm"
-                  data-chat-clear
-                  aria-label={t(lang, 'chat.clear')}
-                  title={t(lang, 'chat.clear')}
-                  className="w-7 !px-0"
-                  onClick={handleClearAll}
-                >
-                  <IconTrash size={14} />
-                </Button>
-              </div>
-            ) : null}
+          ) : null}
 
-            {/* Conversation / Solve / Autofill entries */}
-            {entries.map((entry) => {
-              const enterClass = !initialSolveIdsRef.current.has(entry.id) ? ' tw-msg-enter' : '';
-              if (entry.role === 'user') {
+          {!hasAnyContent ? (
+            renderEmptyAsk()
+          ) : (
+            <>
+              {isBlockedPage ? (
+                <p className="status-line bad" data-site-blocked-banner role="alert">
+                  <span className="status-text">{blockedMessage}</span>
+                </p>
+              ) : null}
+
+              {entries.map((entry) => {
+                if (entry.role === 'user') {
+                  return (
+                    <div key={`se-${entry.id}`} className="me">
+                      {entry.text}
+                    </div>
+                  );
+                }
+                const isLastSolve = !isSolveRunning && entry.id === lastSolveAssistantId;
+                const isCopied = copiedId === entry.id;
                 return (
-                  <div
-                    key={`se-${entry.id}`}
-                    className={`self-end max-w-[85%] rounded-md bg-elevated px-3 py-2 text-sm leading-[1.55] text-foreground${enterClass}`}
-                  >
-                    {entry.text}
+                  <div key={`se-${entry.id}`} className="cat-says">
+                    {entry.reasoning ? (
+                      <ThinkingDisclosure reasoning={entry.reasoning} uiLanguage={lang} />
+                    ) : null}
+                    {entry.text ? <Markdown uiLanguage={lang}>{entry.text}</Markdown> : null}
+                    {entry.autofillSummary && !entry.text.includes(entry.autofillSummary) ? (
+                      <p className="soft" style={{ fontSize: '12.5px', marginTop: '6px' }}>
+                        {t(lang, 'chat.autofillLine', { summary: entry.autofillSummary })}
+                      </p>
+                    ) : null}
+                    {entry.text ? (
+                      <div className="cat-actions">
+                        <button
+                          type="button"
+                          data-action={isLastSolve ? 'copy-answer' : undefined}
+                          aria-label={t(lang, isCopied ? 'md.copiedAria' : 'solve.copy')}
+                          title={t(lang, isCopied ? 'solve.copied' : 'solve.copy')}
+                          onClick={() => copySolveEntry(entry.id, entry.text)}
+                          className={`say${isCopied ? ' ok visible' : isLastSolve ? ' visible' : ' quiet-hover'}`}
+                        >
+                          {isCopied ? <IconCheck size={14} /> : <IconCopy size={14} />}
+                          <span>{t(lang, isCopied ? 'solve.copied' : 'solve.copy')}</span>
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 );
-              }
-              const isLastSolve = !isSolveRunning && entry.id === lastSolveAssistantId;
-              const isCopied = copiedId === entry.id;
-              return (
-                <div
-                  key={`se-${entry.id}`}
-                  className={`group flex flex-col gap-1.5${enterClass}`}
-                >
-                  {entry.reasoning ? (
-                    <ThinkingDisclosure reasoning={entry.reasoning} uiLanguage={lang} />
+              })}
+
+              {isSolveRunning || liveSolveText ? (
+                <div className="cat-says">
+                  {run.reasoning ? (
+                    <ThinkingDisclosure
+                      reasoning={run.reasoning}
+                      streaming={isSolveRunning && !run.text}
+                      uiLanguage={lang}
+                    />
                   ) : null}
-                  {entry.text ? <Markdown uiLanguage={lang}>{entry.text}</Markdown> : null}
-                  {entry.autofillSummary && !entry.text.includes(entry.autofillSummary) ? (
-                    <p className="m-0 truncate font-mono text-2xs text-subtle">
-                      {t(lang, 'chat.autofillLine', { summary: entry.autofillSummary })}
-                    </p>
-                  ) : null}
-                  {entry.text ? (
-                    <div className="flex items-center justify-start">
+                  {run.text ? <Markdown uiLanguage={lang}>{run.text}</Markdown> : null}
+                  {isSolveRunning ? (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      data-chat-status="running"
+                      className="status-line soft"
+                      style={{ marginTop: run.text ? '8px' : 0 }}
+                    >
+                      <span className="status-text">
+                        {!run.text
+                          ? mode === 'autofill'
+                            ? t(lang, 'solve.skeletonAutofillPage')
+                            : t(lang, 'solve.skeletonSolve')
+                          : t(lang, 'chat.running')}
+                      </span>
                       <button
                         type="button"
-                        data-action={isLastSolve ? 'copy-answer' : undefined}
-                        aria-label={t(lang, isCopied ? 'md.copiedAria' : 'solve.copy')}
-                        title={t(lang, isCopied ? 'solve.copied' : 'solve.copy')}
-                        onClick={() => copySolveEntry(entry.id, entry.text)}
-                        className={`inline-flex h-6 cursor-pointer items-center gap-1 rounded-sm border-0 bg-transparent px-1.5 text-2xs text-muted transition-[color,background-color,opacity] duration-[120ms] hover:bg-elevated hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
-                          isLastSolve || isCopied
-                            ? 'opacity-100'
-                            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
-                        } ${isCopied ? 'text-success-foreground' : ''}`}
+                        className="key sm"
+                        data-chat-stop
+                        onClick={handleStopAll}
                       >
-                        {isCopied ? (
-                          <IconCheck size={14} className="h-3 w-3 shrink-0" />
-                        ) : (
-                          <IconCopy size={14} className="h-3 w-3 shrink-0" />
-                        )}
-                        <span>{t(lang, isCopied ? 'solve.copied' : 'solve.copy')}</span>
+                        {t(lang, 'chat.stop')}
                       </button>
                     </div>
                   ) : null}
                 </div>
-              );
-            })}
+              ) : null}
+            </>
+          )}
 
-            {isSolveRunning || liveSolveText ? (
-              <div className="flex flex-col gap-1.5">
-                {run.reasoning ? (
-                  <ThinkingDisclosure
-                    reasoning={run.reasoning}
-                    streaming={isSolveRunning && !run.text}
-                    uiLanguage={lang}
-                  />
-                ) : null}
-                {run.text ? (
-                  <Markdown uiLanguage={lang} streaming={isSolveRunning}>
-                    {run.text}
-                  </Markdown>
-                ) : null}
-                {isSolveRunning && !run.text ? (
-                  <AnswerSkeleton
-                    label={
-                      mode === 'autofill'
-                        ? t(lang, 'solve.skeletonAutofillPage')
-                        : t(lang, 'solve.skeletonSolve')
-                    }
-                  />
-                ) : null}
-              </div>
-            ) : null}
+          {chatError ? (
+            <div className="status-line bad" role="alert" data-tone="bad">
+              <span className="status-text">{chatError}</span>
+              {chatError === t(lang, 'header.chromeAiUnavailable') && onOpenSettings ? (
+                <button type="button" className="say" onClick={onOpenSettings}>
+                  {t(lang, 'tab.settings')}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
-            {isSolveRunning ? (
-              <div
-                role="status"
-                aria-live="polite"
-                data-chat-status="running"
-                className="flex items-center gap-2 pt-1 font-mono text-2xs tabular-nums text-muted"
-              >
-                <Spinner />
-                <span>{t(lang, 'chat.running')}</span>
-                <Button
-                  tone="quiet"
-                  size="sm"
-                  data-chat-stop
-                  className="ml-auto text-destructive-foreground hover:bg-destructive-soft"
-                  onClick={handleStopAll}
-                >
-                  {t(lang, 'chat.stop')}
-                </Button>
-              </div>
-            ) : null}
-          </>
-        )}
-        </div>
-      </div>
+          {shots.error ? (
+            <div className="status-line bad" role="alert" data-tone="bad">
+              <span className="status-text">{shots.error}</span>
+            </div>
+          ) : null}
 
-      {/* Notices, AutofillBar, Attached Tabs, and Queued Screenshots */}
-      {chatError || shots.error || run.error ? (
-        <div className="flex shrink-0 flex-col gap-1.5 px-3 pb-1.5">
-          <div className="tw-col flex flex-col gap-1.5">
-            {chatError ? <Note tone="bad">{chatError}</Note> : null}
-            {shots.error ? <Note tone="bad">{shots.error}</Note> : null}
-            {run.error ? <Note tone="bad">{run.error}</Note> : null}
-          </div>
-        </div>
-      ) : null}
+          {run.error ? (
+            <div className="status-line bad" role="alert" data-tone="bad">
+              <span className="status-text">{run.error}</span>
+              {onOpenSettings ? (
+                <button type="button" className="say" onClick={onOpenSettings}>
+                  {t(lang, 'tab.settings')}
+                </button>
+              ) : null}
+            </div>
+          ) : null}
 
-      {autofill.plan || autofill.status || autofill.canUndo ? (
-        <div className="shrink-0 px-3 pb-1.5">
-          <div className="tw-col">
+          {autofill.plan || autofill.status || autofill.canUndo ? (
             <AutofillBar
               autofill={autofill}
               acceptShortcut={settings.shortcuts.acceptSuggestion}
               uiLanguage={lang}
               aiReady={aiReady}
               onFillRestWithAi={() => void runSolveTask('autofill-ai')}
-              onOpenMemory={onOpenSettings}
+              onOpenMemory={onOpenMemory}
               onAddKey={onOpenSettings}
             />
-          </div>
+          ) : null}
         </div>
-      ) : null}
+      </div>
 
-      {attachedTabs.length > 0 ? (
-        <div className="shrink-0 px-3 pb-1.5">
-          <div className="tw-col">
+      <footer className="ledge">
+        <div className="in">
+          {attachedTabs.length > 0 ? (
             <AttachedTabStrip
               tabs={attachedTabs}
               uiLanguage={lang}
               onRemove={(id) => setAttachedTabs((curr) => curr.filter((tab) => tab.tabId !== id))}
             />
-          </div>
-        </div>
-      ) : null}
+          ) : null}
 
-      {uploadedFiles.length > 0 ? (
-        <div data-uploaded-files className="shrink-0 px-3 pb-1.5">
-          <div className="tw-col flex flex-wrap gap-1">
-            {uploadedFiles.map((file) => (
-              <span
-                key={file.id}
-                className="inline-flex max-w-full items-center gap-1 rounded-sm border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-2xs text-foreground"
-              >
-                <span className="truncate max-w-[180px]">{file.name}</span>
-                <button
-                  type="button"
-                  aria-label={t(lang, 'solve.removeFileAria', { name: file.name })}
-                  onClick={() =>
-                    setUploadedFiles((curr) => curr.filter((item) => item.id !== file.id))
-                  }
-                  className="inline-flex cursor-pointer items-center border-0 bg-transparent px-0.5 text-subtle hover:text-foreground"
-                >
-                  <IconClose size={14} className="h-3 w-3" />
-                </button>
-              </span>
-            ))}
-          </div>
-        </div>
-      ) : null}
+          {uploadedFiles.length > 0 ? (
+            <div data-uploaded-files className="attachments">
+              {uploadedFiles.map((file) => (
+                <span key={file.id} className="chip">
+                  <span className="chip-label">{file.name}</span>
+                  <button
+                    type="button"
+                    className="chip-x"
+                    aria-label={t(lang, 'solve.removeFileAria', { name: file.name })}
+                    onClick={() =>
+                      setUploadedFiles((curr) => curr.filter((item) => item.id !== file.id))
+                    }
+                  >
+                    <IconClose size={14} />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
 
-      {shots.shots.length > 0 ? (
-        <div className="shrink-0 px-3 pb-1.5">
-          <div className="tw-col">
+          {shots.shots.length > 0 ? (
             <ShotStrip
               shots={shots.shots}
               onRemove={shots.remove}
               uiLanguage={lang}
               label={t(lang, hasSolveThread ? 'solve.shotsFollowUp' : 'solve.shotsDefault')}
             />
+          ) : null}
+
+          <div style={{ position: 'relative' }}>
+            <CatMark accent={settings.accent} tap={catTap} wait={isModelThinking} />
+
+            <div className={`box${toolsOpen ? ' menu-open' : ''}`}>
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                accept="image/*,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.c,.cpp,.h,.hpp,.go,.rs,.sql,.yaml,.yml,.log,.sh"
+                style={{ display: 'none' }}
+                onChange={handleUploadFiles}
+              />
+
+              <textarea
+                ref={inputRef}
+                data-chat-input
+                rows={2}
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={onComposerKeyDown}
+                onPaste={handleComposerPaste}
+                placeholder={t(lang, hasAnyContent ? 'chat.placeholderSteer' : 'chat.placeholder')}
+                aria-label={t(lang, hasAnyContent ? 'chat.placeholderSteer' : 'chat.placeholder')}
+              />
+
+              <div className="tools">
+                <button
+                  type="button"
+                  className="ico"
+                  data-action="chat-capture"
+                  aria-label={t(lang, 'solve.screenshot')}
+                  disabled={isSolveRunning || shots.busy}
+                  onClick={() =>
+                    void captureShot({ includeSnapshot: settings.autofillMode !== 'off' })
+                  }
+                  title={t(lang, 'solve.screenshotTitle', {
+                    key: formatShortcutDisplay(settings.shortcuts.capture),
+                  })}
+                >
+                  <IconCamera size={17} />
+                </button>
+
+                <button
+                  type="button"
+                  className="ico"
+                  data-action="chat-circle"
+                  aria-label={t(lang, circling ? 'solve.cancelCircle' : 'solve.circle')}
+                  aria-pressed={circling}
+                  disabled={isSolveRunning || shots.busy}
+                  onClick={() => void toggleCircleSelect()}
+                  title={t(lang, 'solve.circleTitle', {
+                    key: formatShortcutDisplay(settings.shortcuts.circleSelect),
+                  })}
+                >
+                  {circling ? <IconClose size={17} /> : <IconCrop size={17} />}
+                </button>
+
+                <div ref={toolsAnchorRef} className="tools-anchor">
+                  <button
+                    type="button"
+                    className="ico"
+                    data-action="chat-tools"
+                    aria-expanded={toolsOpen}
+                    aria-haspopup="menu"
+                    aria-label={t(lang, 'solve.tools')}
+                    onClick={() => setToolsOpen((open) => !open)}
+                    title={t(lang, 'solve.tools')}
+                    style={toolBadgeCount > 0 ? { width: 'auto', padding: '0 8px', display: 'inline-flex', alignItems: 'center', gap: '4px' } : undefined}
+                  >
+                    {toolsOpen ? <IconClose size={17} /> : <IconPlus size={17} />}
+                    {toolBadgeCount > 0 ? (
+                      <span className="tools-count">{toolBadgeCount}</span>
+                    ) : null}
+                  </button>
+
+                  <div
+                    ref={(node) => {
+                      if (node) node.inert = !toolsOpen;
+                    }}
+                    role="menu"
+                    data-chat-tools-tray
+                    data-open={toolsOpen ? 'true' : 'false'}
+                    aria-hidden={!toolsOpen}
+                    aria-label={t(lang, 'solve.tools')}
+                    className="menu"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-action="chat-upload"
+                      aria-label={t(lang, 'solve.upload')}
+                      title={t(lang, 'solve.uploadTitle')}
+                      disabled={isSolveRunning || shots.busy}
+                      onClick={() => {
+                        fileInputRef.current?.click();
+                        setToolsOpen(false);
+                      }}
+                      className="menu-row"
+                    >
+                      <IconUpload size={16} />
+                      <span className="menu-row-label">{t(lang, 'solve.upload')}</span>
+                    </button>
+
+                    <TabPickerMenuItem
+                      attached={attachedTabs}
+                      onAttach={(tab) => setAttachedTabs((curr) => [...curr, tab])}
+                      onClosePopover={() => setToolsOpen(false)}
+                      disabled={isSolveRunning}
+                      uiLanguage={lang}
+                    />
+
+                    {canAdjustEffort ? (
+                      <button
+                        type="button"
+                        role="menuitemcheckbox"
+                        aria-checked={deepThinking}
+                        data-action="chat-deep-thinking"
+                        aria-label={t(lang, 'solve.deepThinking')}
+                        title={t(lang, 'solve.deepThinkingTitle')}
+                        disabled={isSolveRunning}
+                        onClick={() =>
+                          void update({ effort: deepThinking ? 'low' : lastHighEffortRef.current })
+                        }
+                        className="menu-row"
+                      >
+                        <IconBulb size={16} />
+                        <span className="menu-row-label">{t(lang, 'solve.deepThinking')}</span>
+                        {deepThinking ? <IconCheck size={14} /> : null}
+                      </button>
+                    ) : null}
+
+                    {hasClearable && !isSolveRunning ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        data-chat-clear
+                        aria-label={t(lang, 'chat.clear')}
+                        title={t(lang, 'chat.clear')}
+                        onClick={() => {
+                          setToolsOpen(false);
+                          handleClearAll();
+                        }}
+                        className="menu-row"
+                      >
+                        <IconTrash size={16} />
+                        <span className="menu-row-label">{t(lang, 'chat.clear')}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  className="key"
+                  data-chat-send
+                  disabled={
+                    isSolveRunning ||
+                    (!draft.trim() && !shots.shots.length && !attachedTabs.length && !uploadedFiles.length)
+                  }
+                  onClick={handleComposerSubmit}
+                >
+                  {t(lang, 'chat.run')}
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
-      ) : null}
-      </div>
 
-      {/* Unified bottom composer box */}
-      <div className="tw-composer relative shrink-0 bg-surface px-3 pb-3 pt-2">
-        <div className="tw-col">
-        <input
-          ref={fileInputRef}
-          type="file"
-          multiple
-          accept="image/*,.txt,.md,.markdown,.csv,.tsv,.json,.xml,.html,.htm,.css,.js,.jsx,.ts,.tsx,.py,.java,.c,.cpp,.h,.hpp,.go,.rs,.sql,.yaml,.yml,.log,.sh"
-          className="hidden"
-          onChange={handleUploadFiles}
-        />
-
-        <div className="relative rounded-md border border-border bg-surface p-2.5 transition-[border-color,box-shadow] duration-150 focus-within:border-border-strong focus-within:ring-2 focus-within:ring-accent/30">
-          <textarea
-            ref={inputRef}
-            data-chat-input
-            rows={2}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={onComposerKeyDown}
-            onPaste={handleComposerPaste}
-            placeholder={t(lang, hasAnyContent ? 'chat.placeholderSteer' : 'chat.placeholder')}
-            className="tw-composer-input max-h-28 min-h-[40px] w-full resize-none border-0 bg-transparent p-0 text-sm leading-[1.55] text-foreground outline-none placeholder:text-subtle"
-          />
-          {!aiReady && readiness.status !== 'checking' ? (
-            <p className="m-0 pt-1 text-2xs text-subtle" data-chat-no-ai-hint>
+          {!aiReady && readiness.status !== 'checking' && hasAnyContent ? (
+            <p className="box-hint" data-chat-no-ai-hint>
               {t(lang, 'memory.chatHintNoAi')}
             </p>
           ) : null}
 
-          <div className="tw-composer-tools mt-2 flex items-center gap-1">
-            <button
-              type="button"
-              data-action="chat-capture"
-              aria-label={t(lang, 'solve.screenshot')}
-              disabled={isSolveRunning || shots.busy}
-              onClick={() =>
-                void captureShot({ includeSnapshot: settings.autofillMode !== 'off' })
-              }
-              title={t(lang, 'solve.screenshotTitle', {
-                key: formatShortcutDisplay(settings.shortcuts.capture),
-              })}
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted transition-[color,background-color,transform] duration-100 ease-out hover:bg-elevated hover:text-foreground active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-45"
-            >
-              {shots.busy ? <Spinner /> : <IconCamera size={14} />}
-            </button>
-
-            <button
-              type="button"
-              data-action="chat-circle"
-              aria-label={t(lang, circling ? 'solve.cancelCircle' : 'solve.circle')}
-              aria-pressed={circling}
-              disabled={isSolveRunning || shots.busy}
-              onClick={() => void toggleCircleSelect()}
-              title={t(lang, 'solve.circleTitle', {
-                key: formatShortcutDisplay(settings.shortcuts.circleSelect),
-              })}
-              className={`inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border-0 transition-[color,background-color,transform] duration-100 ease-out active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-45 ${
-                circling
-                  ? 'bg-elevated text-accent'
-                  : 'bg-transparent text-muted hover:bg-elevated hover:text-foreground'
-              }`}
-            >
-              {circling ? <IconClose size={14} /> : <IconCrop size={14} />}
-            </button>
-
-            <button
-              type="button"
-              data-action="chat-autofill"
-              aria-label={t(lang, 'solve.autofill')}
-              disabled={isSolveRunning || shots.busy || autofill.busy}
-              onClick={() => {
-                setToolsOpen(false);
-                handleAutofillAction();
-              }}
-              title={t(lang, 'solve.scopePageTitle', {
-                key: formatShortcutDisplay(settings.shortcuts.catAction),
-              })}
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-muted transition-[color,background-color,transform] duration-100 ease-out hover:bg-elevated hover:text-foreground active:scale-[0.97] motion-reduce:active:scale-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface disabled:pointer-events-none disabled:opacity-45"
-            >
-              {autofill.busy || (isSolveRunning && mode === 'autofill') ? (
-                <Spinner />
-              ) : (
-                <IconWand size={14} />
-              )}
-            </button>
-
-            <div ref={toolsAnchorRef}>
-              <Button
-                tone={toolsOpen ? 'plain' : 'quiet'}
-                size="sm"
-                data-action="chat-tools"
-                aria-expanded={toolsOpen}
-                aria-haspopup="menu"
-                aria-label={t(lang, 'solve.tools')}
-                onClick={() => setToolsOpen((open) => !open)}
-                title={t(lang, 'solve.tools')}
-                className="min-w-7 px-1.5"
-              >
-                {toolsOpen ? <IconClose size={14} /> : <IconPlus size={14} />}
-                {toolBadgeCount > 0 ? (
-                  <span className="rounded-sm border border-border bg-elevated px-1 font-mono text-2xs tabular-nums leading-tight text-foreground">
-                    {toolBadgeCount}
-                  </span>
-                ) : null}
-              </Button>
-
-              <div
-                ref={(node) => {
-                  if (node) node.inert = !toolsOpen;
-                }}
-                role="menu"
-                data-chat-tools-tray
-                data-open={toolsOpen ? 'true' : 'false'}
-                aria-hidden={!toolsOpen}
-                aria-label={t(lang, 'solve.tools')}
-                className="tw-popover absolute bottom-full left-0 z-30 mb-1.5 flex w-60 max-w-full flex-col gap-0.5 rounded-lg border border-border-strong bg-elevated p-1.5"
-              >
-                <button
-                  type="button"
-                  role="menuitem"
-                  data-action="chat-upload"
-                  aria-label={t(lang, 'solve.upload')}
-                  title={t(lang, 'solve.uploadTitle')}
-                  disabled={isSolveRunning || shots.busy}
-                  onClick={() => {
-                    fileInputRef.current?.click();
-                    setToolsOpen(false);
-                  }}
-                  className="flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm border-0 bg-transparent px-2 text-left text-xs text-foreground transition-colors duration-[120ms] hover:bg-elevated-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-45"
-                >
-                  <span className="inline-flex shrink-0 text-muted">
-                    <IconUpload size={14} />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate">{t(lang, 'solve.upload')}</span>
-                </button>
-
-                <TabPickerMenuItem
-                  attached={attachedTabs}
-                  onAttach={(tab) => setAttachedTabs((curr) => [...curr, tab])}
-                  onClosePopover={() => setToolsOpen(false)}
-                  disabled={isSolveRunning}
-                  uiLanguage={lang}
-                />
-
-                {canAdjustEffort ? (
-                  <button
-                    type="button"
-                    role="menuitemcheckbox"
-                    aria-checked={deepThinking}
-                    data-action="chat-deep-thinking"
-                    aria-label={t(lang, 'solve.deepThinking')}
-                    title={t(lang, 'solve.deepThinkingTitle')}
-                    disabled={isSolveRunning}
-                    onClick={() =>
-                      void update({ effort: deepThinking ? 'low' : lastHighEffortRef.current })
-                    }
-                    className={`flex h-7 w-full cursor-pointer items-center gap-2 rounded-sm border-0 px-2 text-left text-xs transition-colors duration-[120ms] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-45 ${
-                      deepThinking
-                        ? 'bg-elevated-hover font-medium text-foreground'
-                        : 'bg-transparent text-foreground hover:bg-elevated-hover'
-                    }`}
-                  >
-                    <span className="inline-flex shrink-0 text-muted">
-                      <IconBulb size={14} />
-                    </span>
-                    <span className="min-w-0 flex-1 truncate">{t(lang, 'solve.deepThinking')}</span>
-                    {deepThinking ? <IconCheck size={14} className="shrink-0 text-accent" /> : null}
-                  </button>
-                ) : null}
-              </div>
-            </div>
-
-            <div className="ml-auto flex items-center gap-1">
-              <Button
-                tone="accent"
-                size="md"
-                data-chat-send
-                aria-label={t(lang, 'chat.run')}
-                title={t(lang, 'chat.run')}
-                className="w-8 !px-0"
-                disabled={
-                  isSolveRunning ||
-                  (!draft.trim() && !shots.shots.length && !attachedTabs.length && !uploadedFiles.length)
-                }
-                onClick={handleComposerSubmit}
-              >
-                <span className="relative flex h-4 w-4 items-center justify-center">
-                  <span
-                    className={`absolute inset-0 flex items-center justify-center transition-opacity duration-[120ms] motion-reduce:transition-none ${
-                      isSolveRunning ? 'opacity-0' : 'opacity-100'
-                    }`}
-                  >
-                    <IconSend size={14} />
-                  </span>
-                  <span
-                    className={`absolute inset-0 flex items-center justify-center transition-opacity duration-[120ms] motion-reduce:transition-none ${
-                      isSolveRunning ? 'opacity-100' : 'opacity-0'
-                    }`}
-                  >
-                    <Spinner />
-                  </span>
-                </span>
-              </Button>
-            </div>
-          </div>
+          <UsageLine usage={effectiveUsage} price={effectivePrice} model={effectiveModel} />
         </div>
-
-        <UsageLine usage={effectiveUsage} price={effectivePrice} model={effectiveModel} uiLanguage={lang} />
-        </div>
-      </div>
+      </footer>
     </div>
   );
 }

@@ -128,7 +128,7 @@ export function useAutofill(settings: Settings): AutofillController {
         const summary = summarizeAutofillResult(message.result);
         setStatus(
           message.remainingPlan
-            ? `${summary} · ${message.remainingPlan.actions.length} left (tab)`
+            ? `${summary}, ${message.remainingPlan.actions.length} left (tab)`
             : summary,
         );
         const hasValidationErr = Boolean(message.result.verification?.validationErrors?.length);

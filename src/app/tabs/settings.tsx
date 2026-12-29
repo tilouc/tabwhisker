@@ -1,8 +1,7 @@
-// single-column settings: provider select + connected dot, inline key verify,
-// sliding segmented controls, shortcuts table, and general appearance.
+// single-column settings matching fenetre.html:
+// the cat, ai (if you want it), look, shortcuts, your data.
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Button, INPUT_CLASSES, Note, Spinner } from '~/app/components/bits';
 import { useSettings } from '~/app/state/settings';
 import {
   CUSTOM_ENDPOINT_PRESETS,
@@ -17,10 +16,11 @@ import {
   providerReadiness,
 } from '~/llm/models';
 import { t } from '~/shared/i18n';
+import { MAX_PROFILE_CHARS } from '~/shared/settings';
 import { PROVIDERS, type ProviderId } from '~/shared/types';
-import { AutofillSettingsSection } from './settings/autofill-section';
-import { GeneralSettingsSection } from './settings/general-section';
-import { SettingsRow, SettingsSection } from './settings/layout';
+import { CatSettingsSection } from './settings/cat-section';
+import { DataSettingsSection } from './settings/data-section';
+import { LookSettingsSection } from './settings/look-section';
 import { ShortcutsSettingsSection } from './settings/shortcuts-section';
 
 export function SettingsTab(): JSX.Element {
@@ -32,6 +32,7 @@ export function SettingsTab(): JSX.Element {
     chromeAiProgress,
     startChromeAiCheck,
     update,
+    setTheme,
     setKey,
   } = useSettings();
   const lang = settings.uiLanguage;
@@ -49,6 +50,7 @@ export function SettingsTab(): JSX.Element {
   const modelInputId = useId();
   const customUrlInputId = useId();
   const keyInputId = useId();
+  const aiNotesId = useId();
 
   useEffect(() => {
     verifyAbort.current?.abort();
@@ -111,7 +113,7 @@ export function SettingsTab(): JSX.Element {
         } else if (outcome.status === 'available') {
           setResult({
             ok: true,
-            message: 'chrome built-in ai (gemini nano) is ready on this device.',
+            message: t(lang, 'settings.chromeAiReady'),
           });
         } else {
           setResult({
@@ -176,31 +178,31 @@ export function SettingsTab(): JSX.Element {
   }, [lang, provider, trimmedDraft, setKey]);
 
   return (
-    <div
-      data-settings
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden overscroll-contain bg-surface p-3"
-    >
-      <div className="tw-col flex flex-col gap-5">
-      <SettingsSection id="ai" title={t(lang, 'settings.nav.ai')}>
-        <SettingsRow
-          label={t(lang, 'settings.provider')}
-          htmlFor={providerSelectId}
-          control={
-            <div className="flex items-center gap-2">
-              {connected ? (
-                <span
-                  data-connected-dot
-                  className="inline-flex items-center gap-1"
-                  title={t(lang, 'settings.keySavedSr')}
-                >
-                  <span className="h-2 w-2 rounded-full bg-success" aria-hidden="true" />
-                  <span className="sr-only">{t(lang, 'settings.keySavedSr')}</span>
-                </span>
-              ) : null}
+    <div className="body" data-settings>
+      <div className="col">
+        <CatSettingsSection settings={settings} lang={lang} update={update} />
+
+        <section className="set" data-settings-section="ai">
+          <h3>{t(lang, 'settings.secAi')}</h3>
+
+          <div className="opt wrap">
+            <div>
+              <label htmlFor={providerSelectId} className="opt-title">
+                {t(lang, 'settings.provider')}
+              </label>
+              <span className="opt-hint">
+                {isChromeAi
+                  ? t(lang, 'settings.providerChromeHint')
+                  : isCustom
+                    ? t(lang, 'settings.endpointRemoteHint')
+                    : t(lang, 'settings.apiKeyHint')}
+              </span>
+            </div>
+            <div className="opt-select-wrap">
               <select
                 id={providerSelectId}
                 data-provider-select
-                className={`${INPUT_CLASSES} w-auto max-w-[200px]`}
+                className="pick"
                 value={provider}
                 onChange={(event) => pickProvider(event.target.value as ProviderId)}
               >
@@ -210,248 +212,305 @@ export function SettingsTab(): JSX.Element {
                   </option>
                 ))}
               </select>
+              {connected ? (
+                <span
+                  data-connected-dot
+                  className="opt-dot"
+                  title={t(lang, 'settings.keySavedSr')}
+                >
+                  <span className="sr-only">{t(lang, 'settings.keySavedSr')}</span>
+                </span>
+              ) : null}
             </div>
-          }
-        />
+          </div>
 
-        {isCustom ? (
-          <SettingsRow
-            label={t(lang, 'settings.endpointLabel')}
-            htmlFor={customUrlInputId}
-            description={
-              !customUrlValid
-                ? t(lang, 'settings.endpointHttpsHint')
-                : isLocalBaseUrl(draftCustomUrl)
-                  ? t(lang, 'settings.endpointLocalHint')
-                  : t(lang, 'settings.endpointRemoteHint')
-            }
-          >
-            <input
-              id={customUrlInputId}
-              data-custom-base-url
-              className={`${INPUT_CLASSES} font-mono`}
-              value={draftCustomUrl}
-              onChange={(event) => {
-                const raw = event.target.value;
-                setResult(null);
-                setDraftCustomUrl(raw);
-                const normalized = normalizeBaseUrl(raw);
-                if (normalized) update({ customBaseUrl: normalized });
-              }}
-              placeholder="http://localhost:11434/v1"
-              spellCheck={false}
-              autoComplete="off"
-            />
-            <div className="flex flex-wrap gap-1">
-              {CUSTOM_ENDPOINT_PRESETS.map((preset) => {
-                const activePreset =
-                  normalizeBaseUrl(draftCustomUrl) === normalizeBaseUrl(preset.baseUrl);
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    data-custom-preset={preset.id}
-                    aria-pressed={activePreset}
-                    className={`cursor-pointer rounded-sm border px-2 py-0.5 text-2xs transition-colors duration-[120ms] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
-                      activePreset
-                        ? 'border-border-strong bg-canvas font-medium text-foreground'
-                        : 'border-border bg-surface text-muted hover:border-border-strong hover:text-foreground'
-                    }`}
-                    onClick={() => {
-                      setResult(null);
-                      setDraftCustomUrl(preset.baseUrl);
-                      update({
-                        customBaseUrl: preset.baseUrl,
-                        models: { ...settings.models, custom: preset.defaultModel },
-                      });
-                    }}
-                  >
-                    {preset.label}
-                  </button>
-                );
-              })}
-            </div>
-          </SettingsRow>
-        ) : null}
-
-        <SettingsRow
-          label={t(lang, 'settings.model')}
-          htmlFor={modelInputId}
-          description={
-            isChromeAi
-              ? t(lang, 'settings.modelChromeHint')
-              : isCustom
-                ? t(lang, 'settings.modelCustomHint')
-                : t(lang, 'settings.modelPricedHint')
-          }
-          control={
-            <div className="w-[180px] max-w-full">
-              <input
-                id={modelInputId}
-                data-model-input
-                className={`${INPUT_CLASSES} font-mono`}
-                list={`models-${provider}`}
-                value={settings.models[provider]}
-                onChange={(event) => setModel(event.target.value)}
-                spellCheck={false}
-                autoComplete="off"
-              />
-              <datalist id={`models-${provider}`}>
-                {MODEL_SUGGESTIONS[provider].map((id) => (
-                  <option key={id} value={id} />
-                ))}
-              </datalist>
-            </div>
-          }
-        />
-
-        {!isChromeAi ? (
-          <SettingsRow
-            label={
-              keyOptional
-                ? t(lang, 'settings.apiKeyOptional', { provider: PROVIDER_LABELS[provider] })
-                : t(lang, 'settings.apiKey', { provider: PROVIDER_LABELS[provider] })
-            }
-            htmlFor={keyInputId}
-            description={keyOptional ? t(lang, 'settings.apiKeyLocalHint') : t(lang, 'settings.apiKeyHint')}
-          >
-            <div className="flex flex-wrap items-center gap-1.5">
-              <input
-                id={keyInputId}
-                data-api-key-input
-                className={`${INPUT_CLASSES} min-w-[120px] flex-1 font-mono`}
-                type={revealed ? 'text' : 'password'}
-                value={draftKey}
-                onChange={(event) => {
-                  setResult(null);
-                  setDraftKey(event.target.value);
-                }}
-                placeholder={
-                  savedKey
-                    ? maskKey(savedKey)
-                    : keyOptional
-                      ? t(lang, 'settings.optionalLocalhost')
-                      : t(lang, 'settings.pasteKey')
-                }
-                spellCheck={false}
-                autoComplete="off"
-              />
-              <Button
-                tone="quiet"
-                size="sm"
-                onClick={() => setRevealed((current) => !current)}
-                aria-pressed={revealed}
-              >
-                {t(lang, revealed ? 'settings.hide' : 'settings.show')}
-              </Button>
-              <Button
-                tone="accent"
-                size="md"
+          {isChromeAi ? (
+            <>
+              <button
+                type="button"
+                className="key"
                 data-verify-key
                 onClick={verifyAndSave}
-                disabled={checking || !customUrlValid || (!keyOptional && !trimmedDraft)}
+                disabled={effectiveChecking}
               >
-                {checking ? <Spinner /> : null}
-                <span>
-                  {keyOptional && !trimmedDraft
-                    ? t(lang, 'settings.verifyEndpoint')
-                    : dirty
-                      ? t(lang, 'settings.verifySave')
-                      : t(lang, 'settings.verifyKey')}
-                </span>
-              </Button>
-            </div>
+                {effectiveChecking ? t(lang, 'chat.running') : t(lang, 'settings.checkAvailability')}
+              </button>
 
-            {keyLooksWrong ? (
-              <Note tone="bad">
-                {t(lang, 'settings.keyLooksWrong', { provider: PROVIDER_LABELS[provider] })}
-              </Note>
-            ) : null}
-
-            <div className="flex flex-wrap items-center gap-2">
-              {dirty && trimmedDraft ? (
-                <Button tone="quiet" size="sm" onClick={saveWithoutVerify} disabled={checking}>
-                  {t(lang, 'settings.saveAnyway')}
-                </Button>
+              {chromeAiChecking && chromeAiProgress !== null ? (
+                <div style={{ marginTop: '12px' }} data-chrome-ai-progress>
+                  <div className="progress-track">
+                    <div
+                      className="progress-fill"
+                      style={{
+                        transform: `scaleX(${Math.max(0.02, Math.min(1, chromeAiProgress / 100))})`,
+                      }}
+                    />
+                  </div>
+                  <p className="soft tabular" style={{ fontSize: '12.5px', marginTop: '4px' }}>
+                    {t(lang, 'settings.chromeAiDownloading', { pct: chromeAiProgress })}
+                  </p>
+                </div>
               ) : null}
 
-              {savedKey && !dirty ? (
-                <Button
-                  tone="quiet"
-                  size="sm"
-                  onClick={() => {
-                    setKey(provider, '');
-                    setDraftKey('');
-                    setResult({ ok: true, message: t(lang, 'settings.keyRemoved') });
-                  }}
+              {result ? (
+                <p
+                  className={`status-line ${result.ok ? 'ok' : 'soft'}`}
+                  role={result.ok ? 'status' : 'alert'}
+                  style={{ marginTop: '8px' }}
                 >
-                  {t(lang, 'settings.remove')}
-                </Button>
+                  {result.message}
+                </p>
               ) : null}
 
-              <a
-                className="ml-auto text-xs text-accent underline-offset-2 transition-colors duration-150 hover:text-accent-hover hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-                href={KEY_CONSOLES[provider]}
-                target="_blank"
-                rel="noreferrer"
-              >
-                {t(lang, 'settings.getKey')}
-              </a>
-            </div>
+              <div className="opt wrap" style={{ marginTop: '14px' }}>
+                <div>
+                  <label htmlFor={modelInputId} className="opt-title">
+                    {t(lang, 'settings.model')}
+                  </label>
+                  <span className="opt-hint">{t(lang, 'settings.modelChromeHint')}</span>
+                </div>
+                <input
+                  id={modelInputId}
+                  data-model-input
+                  className="field mono"
+                  list={`models-${provider}`}
+                  value={settings.models[provider]}
+                  onChange={(event) => setModel(event.target.value)}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <datalist id={`models-${provider}`}>
+                  {MODEL_SUGGESTIONS[provider].map((id) => (
+                    <option key={id} value={id} />
+                  ))}
+                </datalist>
+              </div>
 
-            {result ? <Note tone={result.ok ? 'good' : 'bad'}>{result.message}</Note> : null}
-          </SettingsRow>
-        ) : (
-          <SettingsRow
-            control={
-              <div className="flex w-full flex-wrap items-center gap-2">
-                <Button
-                  tone="accent"
-                  size="md"
-                  data-verify-key
-                  onClick={verifyAndSave}
-                  disabled={effectiveChecking}
-                >
-                  {effectiveChecking ? <Spinner /> : null}
-                  <span>{t(lang, 'settings.checkAvailability')}</span>
-                </Button>
-                <a
-                  className="ml-auto text-xs text-accent underline-offset-2 transition-colors duration-150 hover:text-accent-hover hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
-                  href={KEY_CONSOLES[provider]}
-                  target="_blank"
-                  rel="noreferrer"
-                >
+              <div className="set-actions">
+                <a href={KEY_CONSOLES[provider]} target="_blank" rel="noreferrer">
                   {t(lang, 'settings.chromeAiGuide')}
                 </a>
               </div>
-            }
-          >
-            {chromeAiChecking && chromeAiProgress !== null ? (
-              <div className="flex flex-col gap-1" data-chrome-ai-progress>
-                <div className="h-1 w-full overflow-hidden rounded-sm bg-elevated">
-                  <div
-                    className="h-full w-full origin-left bg-accent transition-transform duration-150 motion-reduce:transition-none"
-                    style={{
-                      transform: `scaleX(${Math.max(0.02, Math.min(1, chromeAiProgress / 100))})`,
+            </>
+          ) : (
+            <>
+              {isCustom ? (
+                <div className="opt wrap">
+                  <div>
+                    <label htmlFor={customUrlInputId} className="opt-title">
+                      {t(lang, 'settings.endpointLabel')}
+                    </label>
+                    <span className="opt-hint">
+                      {!customUrlValid
+                        ? t(lang, 'settings.endpointHttpsHint')
+                        : isLocalBaseUrl(draftCustomUrl)
+                          ? t(lang, 'settings.endpointLocalHint')
+                          : t(lang, 'settings.endpointRemoteHint')}
+                    </span>
+                  </div>
+                  <input
+                    id={customUrlInputId}
+                    data-custom-base-url
+                    className="field mono"
+                    value={draftCustomUrl}
+                    onChange={(event) => {
+                      const raw = event.target.value;
+                      setResult(null);
+                      setDraftCustomUrl(raw);
+                      const normalized = normalizeBaseUrl(raw);
+                      if (normalized) update({ customBaseUrl: normalized });
                     }}
+                    placeholder="http://localhost:11434/v1"
+                    spellCheck={false}
+                    autoComplete="off"
                   />
+                  <div className="preset-row">
+                    {CUSTOM_ENDPOINT_PRESETS.map((preset) => {
+                      const activePreset =
+                        normalizeBaseUrl(draftCustomUrl) === normalizeBaseUrl(preset.baseUrl);
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className="preset-btn"
+                          data-custom-preset={preset.id}
+                          aria-pressed={activePreset}
+                          onClick={() => {
+                            setResult(null);
+                            setDraftCustomUrl(preset.baseUrl);
+                            update({
+                              customBaseUrl: preset.baseUrl,
+                              models: { ...settings.models, custom: preset.defaultModel },
+                            });
+                          }}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-                <span className="font-mono text-2xs tabular-nums text-muted">
-                  {t(lang, 'settings.chromeAiDownloading', { pct: chromeAiProgress })}
-                </span>
+              ) : null}
+
+              <div className="opt wrap">
+                <div>
+                  <label htmlFor={modelInputId} className="opt-title">
+                    {t(lang, 'settings.model')}
+                  </label>
+                  <span className="opt-hint">
+                    {isCustom
+                      ? t(lang, 'settings.modelCustomHint')
+                      : t(lang, 'settings.modelPricedHint')}
+                  </span>
+                </div>
+                <input
+                  id={modelInputId}
+                  data-model-input
+                  className="field mono"
+                  list={`models-${provider}`}
+                  value={settings.models[provider]}
+                  onChange={(event) => setModel(event.target.value)}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <datalist id={`models-${provider}`}>
+                  {MODEL_SUGGESTIONS[provider].map((id) => (
+                    <option key={id} value={id} />
+                  ))}
+                </datalist>
               </div>
-            ) : null}
-            {result ? <Note tone={result.ok ? 'good' : 'info'}>{result.message}</Note> : null}
-          </SettingsRow>
-        )}
 
-      </SettingsSection>
+              <div className="opt wrap">
+                <div>
+                  <label htmlFor={keyInputId} className="opt-title">
+                    {keyOptional
+                      ? t(lang, 'settings.apiKeyOptional', { provider: PROVIDER_LABELS[provider] })
+                      : t(lang, 'settings.apiKey', { provider: PROVIDER_LABELS[provider] })}
+                  </label>
+                  <span className="opt-hint">
+                    {keyOptional ? t(lang, 'settings.apiKeyLocalHint') : t(lang, 'settings.apiKeyHint')}
+                  </span>
+                </div>
+                <div className="opt-control-row">
+                  <input
+                    id={keyInputId}
+                    data-api-key-input
+                    className="field mono"
+                    type={revealed ? 'text' : 'password'}
+                    value={draftKey}
+                    onChange={(event) => {
+                      setResult(null);
+                      setDraftKey(event.target.value);
+                    }}
+                    placeholder={
+                      savedKey
+                        ? maskKey(savedKey)
+                        : keyOptional
+                          ? t(lang, 'settings.optionalLocalhost')
+                          : t(lang, 'settings.pasteKey')
+                    }
+                    spellCheck={false}
+                    autoComplete="off"
+                  />
+                  <button
+                    type="button"
+                    className="say"
+                    onClick={() => setRevealed((current) => !current)}
+                    aria-pressed={revealed}
+                  >
+                    {t(lang, revealed ? 'settings.hide' : 'settings.show')}
+                  </button>
+                </div>
 
-      <AutofillSettingsSection settings={settings} lang={lang} update={update} />
+                {keyLooksWrong ? (
+                  <p className="status-line bad" role="alert">
+                    {t(lang, 'settings.keyLooksWrong', { provider: PROVIDER_LABELS[provider] })}
+                  </p>
+                ) : null}
 
-      <ShortcutsSettingsSection settings={settings} lang={lang} update={update} />
+                <div className="set-actions" style={{ width: '100%' }}>
+                  <button
+                    type="button"
+                    className="key"
+                    data-verify-key
+                    onClick={verifyAndSave}
+                    disabled={checking || !customUrlValid || (!keyOptional && !trimmedDraft)}
+                  >
+                    {checking
+                      ? t(lang, 'chat.running')
+                      : keyOptional && !trimmedDraft
+                        ? t(lang, 'settings.verifyEndpoint')
+                        : dirty
+                          ? t(lang, 'settings.verifySave')
+                          : t(lang, 'settings.verifyKey')}
+                  </button>
 
-      <GeneralSettingsSection settings={settings} lang={lang} update={update} />
+                  {dirty && trimmedDraft ? (
+                    <button
+                      type="button"
+                      className="say"
+                      onClick={saveWithoutVerify}
+                      disabled={checking}
+                    >
+                      {t(lang, 'settings.saveAnyway')}
+                    </button>
+                  ) : null}
+
+                  {savedKey && !dirty ? (
+                    <button
+                      type="button"
+                      className="say bad"
+                      onClick={() => {
+                        setKey(provider, '');
+                        setDraftKey('');
+                        setResult({ ok: true, message: t(lang, 'settings.keyRemoved') });
+                      }}
+                    >
+                      {t(lang, 'settings.remove')}
+                    </button>
+                  ) : null}
+
+                  <a className="push" href={KEY_CONSOLES[provider]} target="_blank" rel="noreferrer">
+                    {t(lang, 'settings.getKey')}
+                  </a>
+                </div>
+
+                {result ? (
+                  <p
+                    className={`status-line ${result.ok ? 'ok' : 'bad'}`}
+                    role={result.ok ? 'status' : 'alert'}
+                  >
+                    {result.message}
+                  </p>
+                ) : null}
+              </div>
+            </>
+          )}
+
+          <div className="opt wrap" style={{ marginTop: '10px' }}>
+            <div>
+              <label htmlFor={aiNotesId} className="opt-title">
+                {t(lang, 'memory.aiNotesTitle')}
+              </label>
+              <span className="opt-hint">{t(lang, 'memory.aiNotesHint')}</span>
+            </div>
+            <textarea
+              id={aiNotesId}
+              data-ai-notes
+              className="field area mono"
+              rows={3}
+              maxLength={MAX_PROFILE_CHARS}
+              value={settings.aiNotes}
+              onChange={(event) => update({ aiNotes: event.target.value })}
+            />
+          </div>
+        </section>
+
+        <LookSettingsSection settings={settings} lang={lang} update={update} setTheme={setTheme} />
+
+        <ShortcutsSettingsSection settings={settings} lang={lang} update={update} />
+
+        <DataSettingsSection settings={settings} lang={lang} update={update} />
       </div>
     </div>
   );

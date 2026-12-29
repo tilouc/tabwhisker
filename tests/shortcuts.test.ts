@@ -146,8 +146,9 @@ describe('shortcutFromKeyEvent & matchesShortcut', () => {
 });
 
 describe('formatShortcutDisplay', () => {
-  it('formats bindings in tabwhisker lowercase style', () => {
-    expect(formatShortcutDisplay('Alt+C')).toBe('alt+c');
+  it('formats bindings in tabwhisker spaced lowercase style', () => {
+    expect(formatShortcutDisplay('Alt+C')).toBe('alt + c');
+    expect(formatShortcutDisplay('Alt+Shift+W')).toBe('alt + shift + w');
     expect(formatShortcutDisplay('Escape')).toBe('esc');
     expect(formatShortcutDisplay('')).toBe('not set');
     expect(formatKeyLabel('Alt+C')).toBe('alt + c');

@@ -227,14 +227,14 @@ export function matchesShortcut(event: KeyEventLike, binding: string): boolean {
   return pressed === normalized;
 }
 
-/** lowercase UI display string matching tabwhisker's visual style. */
+/** lowercase UI display string with spaces around `+`, matching the page hint (`alt + c`). */
 export function formatShortcutDisplay(binding: string): string {
   const normalized = normalizeShortcut(binding);
   if (!normalized) return 'not set';
   return normalized
     .split('+')
     .map((part) => (part === 'Escape' ? 'esc' : part.toLowerCase()))
-    .join('+');
+    .join(' + ');
 }
 
 /** spaced lowercase key label matching the reference card (`alt + c`, `alt + k`, `tab`). */

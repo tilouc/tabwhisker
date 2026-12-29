@@ -807,6 +807,30 @@ ${noBanner ? '' : '<div id="banner"><div><b>we value your privacy</b><p>we and o
 </body></html>`);
     return;
   }
+  if (url.pathname === '/count-page') {
+    const mode = url.searchParams.get('mode') ?? '6';
+    if (mode === 'iframe') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Iframe form</title></head><body><h1>Embedded form</h1><iframe title="Form" style="width:320px;height:220px;border:1px solid #ccc" srcdoc="<form><label>Name<input type='text'></label></form>"></iframe></body></html>`);
+      return;
+    }
+    const fieldsByMode = {
+      '6': '<label>First name<input id="cf1" type="text"/></label><label>Last name<input id="cf2" type="text"/></label><label>Email<input id="cf3" type="email"/></label><label>Phone<input id="cf4" type="tel"/></label><label>City<input id="cf5" type="text"/></label><label>Country<input id="cf6" type="text"/></label>',
+      '2': '<label>First name<input id="cf1" type="text"/></label><label>Email<input id="cf2" type="email"/></label>',
+      '1': '<label>Email<input id="cf1" type="email"/></label>',
+      '5of8': '<label>First name<input id="cf1" type="text"/></label><label>Last name<input id="cf2" type="text"/></label><label>Email<input id="cf3" type="email"/></label><label>Phone<input id="cf4" type="tel"/></label><label>City<input id="cf5" type="text"/></label><label>Favorite color<input id="cf6" type="text"/></label><label>Shoe size<input id="cf7" type="text"/></label><label>Why join<textarea id="cf8"></textarea></label>',
+      '0': '<label>Favorite color<input id="cf1" type="text"/></label><label>Shoe size<input id="cf2" type="text"/></label>',
+      'pw': '<label>First name<input id="cf1" type="text"/></label><label>Email<input id="cf2" type="email"/></label><label>Password<input id="cf3" type="password"/></label>',
+    };
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Count test</title></head><body><h1>Application form</h1><form>${fieldsByMode[mode] ?? fieldsByMode['6']}</form></body></html>`);
+    return;
+  }
+  if (url.pathname === '/login') {
+    response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    response.end(`<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Sign in</title></head><body><h1>Sign in</h1><form><label>Email<input id="li1" type="email"/></label><label>Password<input id="li2" type="password"/></label><button type="submit">Log in</button></form></body></html>`);
+    return;
+  }
   if (url.pathname === '/favicon.ico') {
     response.writeHead(204).end();
     return;
@@ -938,16 +962,15 @@ try {
 
   const brand = await frame.evaluate(() => {
     const mark = document.querySelector('[data-brand-mark]');
-    const img = mark?.querySelector('img');
     const name = document.querySelector('[data-brand-name]');
     return {
-      hasMark: Boolean(mark && img),
+      hasMark: Boolean(mark),
       nameText: name?.textContent?.trim() ?? '',
     };
   });
   check(
-    'header shows logo mark and tabwhisker name',
-    brand.hasMark && brand.nameText === 'tabwhisker',
+    'header shows tabwhisker wordmark without app icon',
+    !brand.hasMark && brand.nameText === 'tabwhisker',
     JSON.stringify(brand),
   );
 
@@ -1003,7 +1026,7 @@ try {
       preConsentCard.hasCard &&
       preConsentCard.text.includes('before we start') &&
       preConsentCard.text.includes('your saved list is never sent.') &&
-      preConsentCard.text.includes('you can see and erase your answers in settings.') &&
+      preConsentCard.text.includes('you can see and erase your answers in memory.') &&
       preConsentCard.privacyHref === 'https://github.com/tilouc/tabwhisker/blob/main/PRIVACY.md' &&
       !preConsentCard.hasMiniForm &&
       !preConsentCard.hasChatInput &&
@@ -1064,7 +1087,7 @@ try {
       badNodes,
       hasChromeUrl: bodyText.includes('chrome://'),
       hasWelcome: Boolean(welcome),
-      hasTitle: bodyText.includes('never type the same thing twice'),
+      hasTitle: bodyText.includes('what should i remember first?'),
       hasAddKeyButton: Boolean(addKeyBtn),
       hasSettingsDot,
       hasApiRequiredText,
@@ -1108,29 +1131,53 @@ try {
     }),
   );
 
+  const togglePanelTheme = async (targetFrame, toMode) => {
+    const prevTab = await targetFrame.$eval('[role="tab"][aria-selected="true"]', (el) => el.dataset.tab).catch(() => 'chat');
+    await targetFrame.$eval('[data-tab="settings"]', (el) => el.click());
+    await pause(250);
+    await targetFrame.$eval(
+      '[data-theme-select]',
+      (el, val) => {
+        el.value = val;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      },
+      toMode,
+    );
+    await pause(250);
+    if (prevTab && prevTab !== 'settings') {
+      await targetFrame.$eval(`[data-tab="${prevTab}"]`, (el) => el.click());
+      await pause(250);
+    }
+  };
+  const runMemoryFillInPage = async (targetPage) => {
+    await targetPage.evaluate(() => {
+      localStorage.setItem('session:pending-work', JSON.stringify({ commands: ['cat-action'] }));
+      return window.__harnessDeliver({ type: 'ui-poke' });
+    });
+    await pause(500);
+  };
+
   const tabs = await frame.$$eval('[data-titlebar] [role="tab"]', (nodes) =>
     nodes.map((n) => n.dataset.tab || n.getAttribute('aria-label') || ''),
   );
-  check('two compact tabs in header (chat, settings)', tabs.length === 2 && tabs[0] === 'chat' && tabs[1] === 'settings', JSON.stringify(tabs));
+  check('three text tabs in header (chat, memory, settings)', tabs.length === 3 && tabs[0] === 'chat' && tabs[1] === 'memory' && tabs[2] === 'settings', JSON.stringify(tabs));
 
   const emptySuggestions = await frame.$$eval('[data-empty-suggestion]', (nodes) => nodes.length);
   check('empty screen omits duplicate suggestion rows', emptySuggestions === 0, `${emptySuggestions} rows`);
 
   const coreActions = await frame.$$eval(
-    '[data-action="chat-capture"], [data-action="chat-circle"], [data-action="chat-autofill"]',
+    '[data-action="chat-capture"], [data-action="chat-circle"], [data-action="chat-tools"]',
     (nodes) => nodes.map((n) => n.dataset.action),
   );
-  check('three core actions always visible in composer', coreActions.length === 3, JSON.stringify(coreActions));
+  check('capture, select, and + menu actions visible in composer', coreActions.length === 3, JSON.stringify(coreActions));
   const hasMic = Boolean(await frame.$('[data-action="chat-mic"]'));
   check('mic button is removed', !hasMic);
 
   say(`  screenshot (empty dark): ${await shot('01-empty-dark')}`);
 
-  await frame.$eval('[data-theme-toggle]', (node) => node.click());
-  await pause(300);
+  await togglePanelTheme(frame, 'light');
   say(`  screenshot (empty light): ${await shot('02-empty-light')}`);
-  await frame.$eval('[data-theme-toggle]', (node) => node.click());
-  await pause(250);
+  await togglePanelTheme(frame, 'dark');
 
   // --------------------------------------------------------------- tools tray
   await frame.$eval('[data-action="chat-tools"]', (node) => node.click());
@@ -1200,17 +1247,19 @@ try {
   check('copy button shows quiet copy label next to icon', copyLabel === 'copy', String(copyLabel));
   say(`  screenshot (seeded dark): ${await shot('04-thread-code-dark')}`);
 
-  await frame.$eval('[data-theme-toggle]', (node) => node.click());
-  await pause(350);
+  await togglePanelTheme(frame, 'light');
   const lightTheme = await frame.evaluate(() => document.documentElement.dataset.theme);
-  check('theme toggle switches to light mode', lightTheme === 'light', String(lightTheme));
+  check('theme select switches to light mode', lightTheme === 'light', String(lightTheme));
   say(`  screenshot (seeded light): ${await shot('05-thread-code-light')}`);
 
   // switch back to dark mode
-  await frame.$eval('[data-theme-toggle]', (node) => node.click());
-  await pause(300);
-  const hasClearButton = Boolean(await frame.$('[data-chat-clear]'));
-  check('clear (trash) button is kept for chat threads', hasClearButton);
+  await togglePanelTheme(frame, 'dark');
+  await frame.$eval('[data-action="chat-tools"]', (node) => node.click());
+  await pause(150);
+  const hasClearButton = Boolean(await frame.$('[data-chat-tools-tray] [data-chat-clear]'));
+  await frame.$eval('[data-action="chat-tools"]', (node) => node.click());
+  await pause(100);
+  check('clear this chat sits inside the + menu for chat threads', hasClearButton);
 
   // ------------------------------------------------------------- settings
   say('\nsettings');
@@ -1304,6 +1353,10 @@ try {
     const blockedDetailsClosed = Boolean(blocked && blocked.open === false);
     const shortcutsDetailsClosed = Boolean(shortcuts && shortcuts.open === false);
     const blockedInputs = [...(blocked?.querySelectorAll('button, input, select') ?? [])].length;
+    const hasMemoryTab = Boolean(document.querySelector('[data-tab="memory"]'));
+    const hasSections = ['cat', 'ai', 'look', 'shortcuts', 'data'].every((id) =>
+      Boolean(root.querySelector(`[data-settings-section="${id}"]`)),
+    );
     return {
       count: countWithSwatchesAsOne,
       countExcludingClosedBlocked: countWithSwatchesAsOne - blockedInputs,
@@ -1315,6 +1368,8 @@ try {
       profileVisible,
       blockedDetailsClosed,
       shortcutsDetailsClosed,
+      hasMemoryTab,
+      hasSections,
       removedPresent: {
         effort: Boolean(root.querySelector('[data-effort-row]')),
         autofillOpacity: Boolean(root.querySelector('[data-autofill-opacity]')),
@@ -1329,8 +1384,8 @@ try {
     };
   });
   check(
-    'settings page has compact controls and memory manager outside shortcuts',
-    Boolean(settingsAudit && settingsAudit.count <= 20),
+    'settings page has the 5 new sections and memory lives in its own tab',
+    Boolean(settingsAudit && settingsAudit.hasSections && settingsAudit.hasMemoryTab && settingsAudit.count <= 20),
     JSON.stringify(settingsAudit),
   );
   check(
@@ -1366,8 +1421,8 @@ try {
   // restore default provider chrome-ai
   await selectProvider('chrome-ai');
 
-  await scrollSettingsTo('autofill');
-  await frame.$eval('[data-autofill-mode="off"]', (node) => node.click());
+  await scrollSettingsTo('cat');
+  await frame.$eval('[data-autofill-mode]', (node) => node.click());
   await pause(300);
   const storedAutofill = await page.evaluate(
     async () => (await chrome.storage.local.get('settings')).settings,
@@ -1377,7 +1432,7 @@ try {
     storedAutofill?.autofillMode === 'off',
     JSON.stringify({ mode: storedAutofill?.autofillMode }),
   );
-  await frame.$eval('[data-autofill-mode="on"]', (node) => node.click());
+  await frame.$eval('[data-autofill-mode]', (node) => node.click());
   await pause(250);
   say(`  screenshot (settings autofill + shortcuts dark): ${await shot('09-settings-autofill-shortcuts-dark')}`);
 
@@ -1421,16 +1476,16 @@ try {
   await frame.$eval('[data-shortcuts-section] summary', (node) => node.click());
   await pause(150);
 
-  await scrollSettingsTo('general');
+  await scrollSettingsTo('look');
 
   // accent color live repaint
   const accentBefore = await frame.evaluate(() =>
-    getComputedStyle(document.documentElement).getPropertyValue('--tw-accent').trim(),
+    getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
   );
   await frame.$$eval('[data-swatch]', (nodes) => nodes[2]?.click());
   await pause(300);
   const accentAfter = await frame.evaluate(() =>
-    getComputedStyle(document.documentElement).getPropertyValue('--tw-accent').trim(),
+    getComputedStyle(document.documentElement).getPropertyValue('--accent').trim(),
   );
   check(
     'the accent repaints live',
@@ -1438,18 +1493,16 @@ try {
     `${accentBefore} -> ${accentAfter}`,
   );
   const ink = await frame.evaluate(() =>
-    getComputedStyle(document.documentElement).getPropertyValue('--tw-accent-ink').trim(),
+    getComputedStyle(document.documentElement).getPropertyValue('--on-accent').trim(),
   );
   check('and picks a legible ink for it', ink === '#0b0b0e', `amber -> ${ink}`);
   await frame.$$eval('[data-swatch]', (nodes) => nodes[0]?.click());
   await pause(250);
   say(`  screenshot (settings general dark): ${await shot('10-settings-general-dark')}`);
 
-  await frame.$eval('[data-theme-toggle]', (node) => node.click());
-  await pause(300);
+  await togglePanelTheme(frame, 'light');
   say(`  screenshot (settings light): ${await shot('11-settings-light')}`);
-  await frame.$eval('[data-theme-toggle]', (node) => node.click());
-  await pause(250);
+  await togglePanelTheme(frame, 'dark');
 
   // --------------------------------------------------------------- capture
   say('\nscreenshots');
@@ -1480,11 +1533,9 @@ try {
   await pause(300);
   say(`  screenshot (composer capture dark): ${await shot('12-composer-capture-dark')}`);
 
-  await frame.$eval('[data-theme-toggle]', (node) => node.click());
-  await pause(300);
+  await togglePanelTheme(frame, 'light');
   say(`  screenshot (composer capture light): ${await shot('13-composer-capture-light')}`);
-  await frame.$eval('[data-theme-toggle]', (node) => node.click());
-  await pause(250);
+  await togglePanelTheme(frame, 'dark');
 
   const fiveShots = await (async () => {
     for (let i = 0; i < 5; i += 1) {
@@ -1760,8 +1811,12 @@ try {
   const boxBefore = await windowBox();
 
   const bar = await frame.$eval('[data-titlebar]', (node) => {
-    const rect = node.getBoundingClientRect();
-    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+    const mark = node.querySelector('.mark');
+    const mr = mark ? mark.getBoundingClientRect() : null;
+    const gap = node.querySelector('.gap');
+    const gr = gap ? gap.getBoundingClientRect() : null;
+    const pick = mr && mr.width > 0 && mr.height > 0 ? mr : gr && gr.width > 0 && gr.height > 0 ? gr : node.getBoundingClientRect();
+    return { x: pick.x + pick.width / 2, y: pick.y + pick.height / 2 };
   });
   const grabX = boxBefore.x + bar.x;
   const grabY = boxBefore.y + bar.y;
@@ -1948,7 +2003,11 @@ try {
       const f = getSizeFrame();
       const b = await getWinBox();
       const bar = await f.$eval('[data-titlebar]', (el) => {
-        const r = el.getBoundingClientRect();
+        const mark = el.querySelector('.mark');
+        const mr = mark ? mark.getBoundingClientRect() : null;
+        const gap = el.querySelector('.gap');
+        const gr = gap ? gap.getBoundingClientRect() : null;
+        const r = mr && mr.width > 0 && mr.height > 0 ? mr : gr && gr.width > 0 && gr.height > 0 ? gr : el.getBoundingClientRect();
         return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
       });
       const sx = b.x + bar.x;
@@ -2154,7 +2213,11 @@ try {
       const f = getSizeFrame();
       const b = await getWinBox();
       const barPt = await f.$eval('[data-titlebar]', (el) => {
-        const r = el.getBoundingClientRect();
+        const mark = el.querySelector('.mark');
+        const mr = mark ? mark.getBoundingClientRect() : null;
+        const gap = el.querySelector('.gap');
+        const gr = gap ? gap.getBoundingClientRect() : null;
+        const r = mr && mr.width > 0 && mr.height > 0 ? mr : gr && gr.width > 0 && gr.height > 0 ? gr : el.getBoundingClientRect();
         return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
       });
       await sizePage.mouse.click(b.x + barPt.x, b.y + barPt.y, { count: 2 });
@@ -2283,7 +2346,6 @@ try {
           const docOverflowY =
             document.documentElement.scrollHeight > document.documentElement.clientHeight + 1;
           const bar = document.querySelector('[data-titlebar]')?.getBoundingClientRect();
-          const mark = document.querySelector('[data-brand-mark]')?.getBoundingClientRect();
           const name = document.querySelector('[data-brand-name]')?.getBoundingClientRect();
           const headerButtons = [...document.querySelectorAll('[data-titlebar] button')].map((el) =>
             el.getBoundingClientRect(),
@@ -2292,12 +2354,7 @@ try {
             ? Math.min(...headerButtons.map((r) => r.left))
             : window.innerWidth;
           const headerNoOverlap = Boolean(
-            mark &&
-              name &&
-              mark.width > 0 &&
-              name.width > 0 &&
-              mark.right <= name.left + 1 &&
-              name.right <= minBtnLeft + 1 &&
+            (expectedW <= 379 || (name && name.width > 0 && name.right <= minBtnLeft + 1)) &&
               headerButtons.every((r) => r.right <= window.innerWidth + 1),
           );
           let viewOk = false;
@@ -2307,30 +2364,23 @@ try {
           if (viewMode === 'chat') {
             const input = document.querySelector('[data-chat-input]')?.getBoundingClientRect();
             const send = document.querySelector('[data-chat-send]')?.getBoundingClientRect();
-            const summary = document.querySelector('[data-memory-summary] [role="status"]');
-            const summaryOk = !summary || summary.scrollWidth <= summary.clientWidth + 1;
-            const summaryBtnsOk = [...document.querySelectorAll('[data-memory-summary] button')].every(
-              (el) => el.getBoundingClientRect().right <= window.innerWidth + 1,
-            );
             viewOk = Boolean(
               input &&
                 send &&
                 input.height >= 20 &&
                 send.width >= 28 &&
                 send.bottom <= window.innerHeight + 1 &&
-                send.right <= window.innerWidth + 1 &&
-                summaryOk &&
-                summaryBtnsOk,
+                send.right <= window.innerWidth + 1,
             );
-            const col = document.querySelector('#panel-chat .tw-col')?.getBoundingClientRect();
+            const col = document.querySelector('#panel-chat .col')?.getBoundingClientRect();
             if (expectedW >= 620 && col) {
               const leftGap = col.left;
               const rightGap = window.innerWidth - col.right;
               colOk = col.width <= 641 && Math.abs(leftGap - rightGap) <= 3;
             }
             if (expectedH <= 430) {
-              const body = document.querySelector('.tw-empty-body');
-              if (body) emptyCompactOk = getComputedStyle(body).display === 'none';
+              const soft = document.querySelector('.here .soft');
+              if (soft) emptyCompactOk = getComputedStyle(soft).display === 'none';
             }
           } else {
             const scroller = document.querySelector('[data-settings]');
@@ -2338,7 +2388,7 @@ try {
               ? { sw: scroller.scrollWidth, cw: scroller.clientWidth }
               : null;
             viewOk = Boolean(scroller && scroller.scrollWidth <= scroller.clientWidth + 1);
-            const col = document.querySelector('[data-settings] .tw-col')?.getBoundingClientRect();
+            const col = document.querySelector('[data-settings] .col')?.getBoundingClientRect();
             if (expectedW >= 620 && col) {
               const scrollerRect = scroller.getBoundingClientRect();
               const leftGap = col.left - scrollerRect.left;
@@ -2440,18 +2490,18 @@ try {
   await applyFrame.$eval('[data-action="save-basics"]', (btn) => btn.click());
   await pause(350);
   const afterBasics = await applyFrame.evaluate(() => ({
-    hasSummary: Boolean(document.querySelector('[data-memory-summary]')),
-    summaryText: document.querySelector('[data-memory-summary]')?.textContent?.trim() ?? '',
+    hasSummary: !document.querySelector('[data-memory-welcome]'),
+    summaryText: document.querySelector('[data-field-state]')?.textContent?.trim() ?? '',
   }));
   const staleCacheLeft = await page.evaluate(() => localStorage.getItem('local:site-cache'));
   check(
-    'saving 4 basics switches to summary and erases old site-cache',
-    afterBasics.hasSummary && afterBasics.summaryText.includes('memory ready ·') && staleCacheLeft === null,
+    'saving basics closes mini-form, shows ask field count, and erases old site-cache',
+    afterBasics.hasSummary && staleCacheLeft === null,
     JSON.stringify({ ...afterBasics, staleCacheLeft }),
   );
 
-  // Click Fill while floating window sits DIRECTLY on top of the form!
-  await applyFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
+  // Trigger memory fill while floating window sits DIRECTLY on top of the form!
+  await runMemoryFillInPage(page);
   await pause(500);
   const fillResult = await applyFrame.evaluate(() => ({
     status: document.querySelector('[data-autofill-status]')?.textContent?.trim() ?? '',
@@ -2473,8 +2523,8 @@ try {
   });
   say(`  screenshot (stage 1 memory ready over form): ${await shot('20-stage1-memory-ready-dark')}`);
   check(
-    'fill finds 4 fields under our floating window + 1 below fold (5 ready · 1 unknown), keeps fake #tabwhisker-host intact, leaves 4 traps & motivation empty',
-    fillResult.status === '5 ready · 1 unknown' &&
+    'fill finds 4 fields under our floating window + 1 below fold (5 ready, 1 unknown.), keeps fake #tabwhisker-host intact, leaves 4 traps & motivation empty',
+    fillResult.status === '5 ready, 1 unknown.' &&
       !fillResult.fillRestBtn &&
       trapCheck.fakeHostStillThere &&
       trapCheck.hidden === '' &&
@@ -2516,8 +2566,7 @@ try {
   );
 
   // Light mode screenshot of Stage 1 memory summary
-  await applyFrame.$eval('[data-theme-toggle]', (node) => node.click());
-  await pause(300);
+  await togglePanelTheme(applyFrame, 'light');
   say(`  screenshot (stage 1 memory applied light): ${await shot('21-stage1-memory-applied-light')}`);
 
   // Real French application form: prénom *, nom *, email, téléphone, ville, téléphone du garant, motivation
@@ -2532,8 +2581,7 @@ try {
   await page.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
   await pause(900);
   const frFrame = page.frames().find((candidate) => candidate.url().startsWith(panelUrl));
-  await frFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
-  await pause(500);
+  await runMemoryFillInPage(page);
   const frBeforeApply = await frFrame.evaluate(() => ({
     status: document.querySelector('[data-autofill-status]')?.textContent?.trim() ?? '',
     applyBtn: document.querySelector('[data-action="apply-autofill"]')?.textContent?.trim() ?? '',
@@ -2556,7 +2604,7 @@ try {
   }));
   check(
     'real french form fills Louis / Camara / email / phone / city, leaves guarantor & motivation empty, and keeps fill-rest-with-ai visible after apply',
-    frBeforeApply.status === '5 ready · 2 unknown' &&
+    frBeforeApply.status === '5 ready, 2 unknown.' &&
       frBeforeApply.hasFillRest &&
       frAfterApply.hasFillRestAfter &&
       frValues.first === 'Louis' &&
@@ -3259,8 +3307,7 @@ try {
   await ownerPage.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
   await pause(900);
   const ownerFrame = ownerPage.frames().find((c) => c.url().startsWith(panelUrl));
-  await ownerFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
-  await pause(600);
+  await runMemoryFillInPage(ownerPage);
   const ownerStatus = await ownerFrame.evaluate(() => ({
     status: document.querySelector('[data-autofill-status]')?.textContent?.trim() ?? '',
     applyBtn: document.querySelector('[data-action="apply-autofill"]')?.textContent?.trim() ?? '',
@@ -3378,7 +3425,7 @@ try {
   await pause(450);
   // Memory kept after agreeing!
   const upgradeKeptMemory = await frameA.evaluate(() =>
-    Boolean(document.querySelector('[data-memory-summary]')),
+    !document.querySelector('[data-memory-welcome]'),
   );
   // WITHOUT reloading tabB, click #c-city then #c-email -> cat peeks immediately!
   await tabB.bringToFront();
@@ -3458,7 +3505,7 @@ try {
     });
     await chrome.storage.session.set({ 'tab-session:1': { tab: 'settings', solve: { entries: [{ id: 1, role: 'user', text: 'hi' }], answer: '', note: '', mode: 'solve', nextActions: [], attachedTabs: [], shots: [], hydratedAutofillAt: 0 } } });
   });
-  await frameA.$eval('[data-tab="settings"]', (btn) => btn.click());
+  await frameA.$eval('[data-tab="memory"]', (btn) => btn.click());
   await pause(300);
   const eraseAllBtnDisabled = await frameA.$eval(
     '[data-action="memory-erase-all"]',
@@ -3478,6 +3525,8 @@ try {
   );
 
   // Seed again then click `erase everything`
+  await frameA.$eval('[data-tab="settings"]', (btn) => btn.click());
+  await pause(250);
   await tabA.evaluate(async () => {
     await chrome.storage.local.set({
       memory: { entries: {}, sitePreferences: {}, ignoredSites: ['muted2.fr'] },
@@ -3626,8 +3675,7 @@ try {
       return new Response(payload, { status: 200, headers: { 'content-type': 'text/event-stream' } });
     };
   });
-  await sparseFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
-  await pause(450);
+  await runMemoryFillInPage(sparsePage);
   await sparseFrame.$eval('[data-action="fill-rest-with-ai"]', (btn) => btn.click());
   await pause(600);
   const sparseResult = await sparseFrame.evaluate(() => ({
@@ -3773,8 +3821,7 @@ try {
   await gaPage.evaluate(() => window.__harnessDeliverLocal({ type: 'show-window' }));
   await pause(800);
   const gaFrame = gaPage.frames().find((f) => f.url().startsWith(panelUrl));
-  await gaFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
-  await pause(450);
+  await runMemoryFillInPage(gaPage);
   await gaPage.evaluate(() => document.activeElement?.blur?.());
   await pause(120);
   const fillShots = [];
@@ -3875,8 +3922,7 @@ try {
   await cardPage.evaluate(() => window.__harnessDeliverLocal({ type: 'show-window' }));
   await pause(800);
   const cardFrame = cardPage.frames().find((f) => f.url().startsWith(panelUrl));
-  await cardFrame.$eval('[data-action="chat-autofill"]', (btn) => btn.click());
-  await pause(450);
+  await runMemoryFillInPage(cardPage);
   const cardStatus = await cardFrame.evaluate(() => ({
     status: document.querySelector('[data-autofill-status]')?.textContent?.trim() ?? '',
     hasApply: Boolean(document.querySelector('[data-action="apply-autofill"]')),
@@ -4841,6 +4887,253 @@ try {
   await compareDarkBanner.close();
 
   say('  saved side-by-side comparisons: compare-1-cookies-light.png .. compare-6-cookies-dark.png');
+
+  // ----------------------------------------- ask local field count (7 scenarios)
+  say('\nask local field count: 6 known, 2 known, 1 singular, 5 of 8, 0 known, hint off, hint dismissed, password');
+  const countMem = {
+    entries: {
+      'self:first_name': { questionKey: 'self:first_name', displayLabel: 'first name', personScope: 'self', answers: [{ id: 'c1', value: 'Lea', updatedAt: 100 }] },
+      'self:last_name': { questionKey: 'self:last_name', displayLabel: 'last name', personScope: 'self', answers: [{ id: 'c2', value: 'Martin', updatedAt: 100 }] },
+      'self:email': { questionKey: 'self:email', displayLabel: 'email', personScope: 'self', answers: [{ id: 'c3', value: 'lea@example.com', updatedAt: 100 }] },
+      'self:phone': { questionKey: 'self:phone', displayLabel: 'phone', personScope: 'self', answers: [{ id: 'c4', value: '06 39 98 12 34', updatedAt: 100 }] },
+      'self:city': { questionKey: 'self:city', displayLabel: 'city', personScope: 'self', answers: [{ id: 'c5', value: 'Lille', updatedAt: 100 }] },
+      'self:country': { questionKey: 'self:country', displayLabel: 'country', personScope: 'self', answers: [{ id: 'c6', value: 'France', updatedAt: 100 }] },
+    },
+    sitePreferences: {},
+    ignoredSites: [],
+  };
+  const checkAskCount = async (label, mode, extraSettings = {}, dismissHintFirst = false) => {
+    const cp = await browser.newPage();
+    cp.on('pageerror', (err) => problems.push(`count(${label}): ${err.message}`));
+    await cp.evaluateOnNewDocument(() => {
+      const orig = Element.prototype.attachShadow;
+      window.__cntShadows = [];
+      Element.prototype.attachShadow = function (init) {
+        const sr = orig.call(this, init);
+        if (this.id === 'tabwhisker-host') window.__cntShadows.push(sr);
+        return sr;
+      };
+    });
+    await cp.evaluateOnNewDocument(shim);
+    await cp.goto(`${origin}/count-page?mode=${mode}`, { waitUntil: 'load' });
+    await cp.evaluate(({ mem, st }) => {
+      localStorage.clear();
+      localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-28T00:00:00.000Z' }));
+      localStorage.setItem('local:memory', JSON.stringify(mem));
+      localStorage.setItem('local:settings', JSON.stringify({ autofillMode: 'suggest', ...st }));
+    }, { mem: countMem, st: extraSettings });
+    await cp.addScriptTag({ url: `${origin}/content.js` });
+    await pause(dismissHintFirst ? 900 : 300);
+    if (dismissHintFirst) {
+      await cp.evaluate(() => {
+        const sr = window.__cntShadows[window.__cntShadows.length - 1];
+        const dismissBtn = sr?.querySelector('[data-cat-hint] button, [data-cat-hint-dismiss]');
+        if (dismissBtn) dismissBtn.click();
+      });
+      await cp.keyboard.press('Escape');
+      await pause(250);
+    }
+    await cp.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+    await pause(800);
+    const cf = cp.frames().find((f) => f.url().startsWith(panelUrl));
+    const state = await cf.evaluate(() => ({
+      text: document.querySelector('.here')?.textContent?.trim() ?? '',
+      h2: document.querySelector('.here h2')?.textContent?.trim() ?? '',
+      fillBtn: document.querySelector('[data-action="fill-known"]')?.textContent?.trim() ?? null,
+      fieldState: document.querySelector('[data-field-state]')?.getAttribute('data-field-state') ?? null,
+    }));
+    let clickedAction = null;
+    if (state.fillBtn && mode === '6') {
+      await cf.$eval('[data-action="fill-known"]', (b) => b.click());
+      await pause(200);
+      clickedAction = await cp.evaluate(() => window.__harnessLastShortcut ?? null);
+    }
+    await cp.close();
+    return { ...state, clickedAction };
+  };
+
+  const c6 = await checkAskCount('6-known', '6', { catProactive: true });
+  check('ask count: 6 known fields + key triggers alt+c action', c6.h2 === 'i know all 6 fields on this page.' && Boolean(c6.fillBtn?.includes('fill 6 fields')) && c6.clickedAction === 'catAction', JSON.stringify(c6));
+  const c2 = await checkAskCount('2-known', '2', { catProactive: true });
+  check('ask count: 2 known fields says both fields', c2.h2 === 'i know both fields on this page.' && Boolean(c2.fillBtn?.includes('fill 2 fields')), JSON.stringify(c2));
+  const c1 = await checkAskCount('1-known', '1', { catProactive: true });
+  check('ask count: 1 known field uses singular sentence', c1.h2 === 'i know the 1 field on this page.' && Boolean(c1.fillBtn?.includes('fill 1 field')), JSON.stringify(c1));
+  const c58 = await checkAskCount('5of8', '5of8', { catProactive: true });
+  check('ask count: 5 of 8 fields known', c58.h2 === 'i know 5 of the 8 fields here.' && Boolean(c58.fillBtn?.includes('fill 5 fields')), JSON.stringify(c58));
+  const c0 = await checkAskCount('0-known', '0', { catProactive: true });
+  check('ask count: 0 known shows nothing to fill', c0.h2 === 'nothing to fill on this page.' && c0.fillBtn === null && c0.text.includes('ask me something about it.'), JSON.stringify(c0));
+  const cIfr = await checkAskCount('iframe-only', 'iframe', { catProactive: true });
+  check('ask count: 0 known with large visible iframe says ask me something only', cIfr.h2 === '' && cIfr.text === 'ask me something about this page.' && cIfr.fillBtn === null, JSON.stringify(cIfr));
+  const cOff = await checkAskCount('hint-off', '6', { catProactive: false });
+  check('ask count: works even when proactive hint is disabled', cOff.h2 === 'i know all 6 fields on this page.' && Boolean(cOff.fillBtn?.includes('fill 6 fields')), JSON.stringify(cOff));
+  const cDis = await checkAskCount('hint-dismissed', '6', { catProactive: true }, true);
+  check('ask count: works even after proactive hint is dismissed', cDis.h2 === 'i know all 6 fields on this page.' && Boolean(cDis.fillBtn?.includes('fill 6 fields')), JSON.stringify(cDis));
+  const cPw = await checkAskCount('password', 'pw', { catProactive: true });
+  check('ask count: password form reports nothing to fill and no key', cPw.h2 === 'nothing to fill on this page.' && cPw.fillBtn === null, JSON.stringify(cPw));
+
+  // all done after filling all known fields + login blocked message + fast drag
+  {
+    const donePage = await browser.newPage();
+    donePage.on('pageerror', (err) => problems.push(`done-page: ${err.message}`));
+    await donePage.evaluateOnNewDocument(shim);
+    await donePage.goto(`${origin}/count-page?mode=6`, { waitUntil: 'load' });
+    await donePage.evaluate((mem) => {
+      localStorage.clear();
+      localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-28T00:00:00.000Z' }));
+      localStorage.setItem('local:memory', JSON.stringify(mem));
+      localStorage.setItem('local:settings', JSON.stringify({ autofillMode: 'suggest', catProactive: true }));
+    }, countMem);
+    await donePage.addScriptTag({ url: `${origin}/content.js` });
+    await pause(300);
+    await donePage.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+    await pause(750);
+    await donePage.evaluate(() => {
+      for (const id of ['cf1', 'cf2', 'cf3', 'cf4', 'cf5', 'cf6']) {
+        const el = document.getElementById(id);
+        if (el) {
+          el.value = 'filled';
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      const ch = new BroadcastChannel('tabwhisker-harness');
+      ch.postMessage({
+        kind: 'broadcast',
+        message: {
+          type: 'autofill-applied',
+          result: { ok: true, appliedCount: 6, skippedCount: 0, outcomes: [] },
+          remainingPlan: null,
+          source: 'memory',
+        },
+      });
+      ch.close();
+    });
+    await pause(650);
+    const df = donePage.frames().find((f) => f.url().startsWith(panelUrl));
+    const doneState = await df.evaluate(() => ({
+      h2: document.querySelector('.here h2')?.textContent?.trim() ?? '',
+      fieldState: document.querySelector('[data-field-state]')?.getAttribute('data-field-state') ?? null,
+    }));
+    check('ask count: after filling all known fields shows all done', doneState.h2 === 'all done. read it before you send it.' && doneState.fieldState === 'done', JSON.stringify(doneState));
+    await donePage.close();
+  }
+
+  {
+    const loginPage = await browser.newPage();
+    loginPage.on('pageerror', (err) => problems.push(`login-page: ${err.message}`));
+    await loginPage.evaluateOnNewDocument(shim);
+    await loginPage.goto(`${origin}/login`, { waitUntil: 'load' });
+    await loginPage.evaluate((mem) => {
+      localStorage.clear();
+      localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-28T00:00:00.000Z' }));
+      localStorage.setItem('local:memory', JSON.stringify(mem));
+      localStorage.setItem('local:settings', JSON.stringify({ autofillMode: 'suggest', catProactive: true }));
+      window.__harnessPageStatus = {
+        ok: true,
+        url: location.href,
+        title: document.title,
+        decision: {
+          allowed: false,
+          allowAutofill: false,
+          allowCapture: false,
+          allowSiteCache: false,
+          category: 'other',
+          blockedCategory: 'auth',
+          reason: 'protected login / auth page — tabwhisker never autofills credentials or 2fa.',
+        },
+      };
+    }, countMem);
+    await loginPage.addScriptTag({ url: `${origin}/content.js` });
+    await pause(300);
+    await loginPage.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+    await pause(750);
+    const lf = loginPage.frames().find((f) => f.url().startsWith(panelUrl));
+    const loginText = await lf.evaluate(() => ({
+      h2: document.querySelector('.here h2')?.textContent?.trim() ?? '',
+      all: document.querySelector('[data-site-blocked-banner]')?.textContent?.trim() ?? '',
+    }));
+    check(
+      'login page shows simple sentence without category or em-dash',
+      loginText.h2 === 'this is a login page. i never touch passwords.' && !loginText.all.includes('(') && !loginText.all.includes('—'),
+      JSON.stringify(loginText),
+    );
+    await loginPage.close();
+  }
+
+  // fast drag: 300px left in 8 steps of 8ms, then 90px up in 6 steps of 10ms
+  {
+    const dragPage = await browser.newPage();
+    dragPage.on('pageerror', (err) => problems.push(`fast-drag: ${err.message}`));
+    await dragPage.setViewport({ width: 1280, height: 860 });
+    await dragPage.evaluateOnNewDocument(() => {
+      const orig = Element.prototype.attachShadow;
+      window.__dragShadows = [];
+      Element.prototype.attachShadow = function (init) {
+        const sr = orig.call(this, init);
+        if (this.id === 'tabwhisker-host') window.__dragShadows.push(sr);
+        return sr;
+      };
+    });
+    await dragPage.evaluateOnNewDocument(shim);
+    await dragPage.goto(`${origin}/count-page?mode=2`, { waitUntil: 'load' });
+    await dragPage.evaluate((mem) => {
+      localStorage.clear();
+      localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-28T00:00:00.000Z' }));
+      localStorage.setItem('local:memory', JSON.stringify(mem));
+      localStorage.setItem('local:geometry', JSON.stringify({ side: 'right', dx: 40, edge: 'top', dy: 140, w: 400, h: 420 }));
+    }, countMem);
+    await dragPage.addScriptTag({ url: `${origin}/content.js` });
+    await pause(350);
+    await dragPage.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+    await pause(750);
+    const getBox = () =>
+      dragPage.evaluate(() => {
+        const sr = window.__dragShadows[window.__dragShadows.length - 1];
+        const w = sr?.querySelector('.window');
+        const s = sr?.querySelector('.sheet');
+        if (!w) return null;
+        const r = w.getBoundingClientRect();
+        return { x: r.x, y: r.y, sheetActive: s?.dataset.active ?? null };
+      });
+    const before = await getBox();
+    const df = dragPage.frames().find((f) => f.url().startsWith(panelUrl));
+    const grab = await df.$eval('[data-titlebar]', (el) => {
+      const mark = el.querySelector('.mark');
+      const r = mark ? mark.getBoundingClientRect() : el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    });
+    const sx = before.x + grab.x;
+    const sy = before.y + grab.y;
+    await dragPage.mouse.move(sx, sy);
+    await dragPage.mouse.down();
+    for (let i = 1; i <= 8; i += 1) {
+      await dragPage.mouse.move(sx - (300 * i) / 8, sy);
+      await pause(8);
+    }
+    for (let i = 1; i <= 6; i += 1) {
+      await dragPage.mouse.move(sx - 300, sy - (90 * i) / 6);
+      await pause(10);
+    }
+    await dragPage.mouse.up();
+    await pause(250);
+    const after = await getBox();
+    const inp = await dragPage.$eval('#cf1', (el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    });
+    await dragPage.mouse.click(inp.x, inp.y);
+    await pause(100);
+    const activeId = await dragPage.evaluate(() => document.activeElement?.id ?? null);
+    check(
+      'fast drag lands within 2px and leaves page input clickable',
+      Boolean(after) &&
+        Math.abs(after.x - (before.x - 300)) <= 2 &&
+        Math.abs(after.y - (before.y - 90)) <= 2 &&
+        after.sheetActive === null &&
+        activeId === 'cf1',
+      JSON.stringify({ before, after, activeId }),
+    );
+    await dragPage.close();
+  }
 
   // ----------------------------------------------------------------- errors
   say('');

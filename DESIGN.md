@@ -4,112 +4,79 @@
 
 - **One-line product truth:** never type the same thing twice. a cat remembers your answers and fills your forms. your answers stay in your browser.
 - **Surface mode:** operate (precision productivity tool).
-- **Personality:** quiet, precise, quick, a little playful (the cat), never loud.
-- **Signature detail:** on a web form field with a matching saved answer, a black cat peeks over the top edge of the input, grips it with both paws, and taps its right paw when you press `tab`. inside the floating window, the `16px` cat mark in the title bar performs a gentle `2px` downward peek (`1.6s`, ease-in-out) while waiting for an optional ai model's first token.
-- **Anti-references:**
-  - purple/violet gradients
-  - glowing borders
-  - glassmorphism (`backdrop-filter` chrome)
-  - dot grids
-  - emoji icons
-  - bouncing or pulsing UI
-  - everything-rounded-xl cards
-  - three-equal-cards layouts
-  - hover-scale on everything
+- **Personality:** calm, tactile, quick, a little playful (the cat), never loud.
+- **Signature detail:** on a web form field with a matching saved answer, a black cat peeks over the top edge of the input, grips it with both paws, and taps its right paw when you press `tab`. inside the floating window, the exact same cat sits on the composer box (and on the first-open divider), taps its right paw once when you send a question, and peeks `2px` downward while waiting for an optional ai model's first token. it is the only decoration in the window: no app icon, no illustration, no emoji.
+- **Forbidden:** gradients, glass, glow, colored shadows, pills everywhere, grey cards with colored left borders, uppercase labels, icons in rounded squares, hover scaling, fades on everything.
 
 ---
 
-## 2. Color tokens
+## 2. Color tokens (`.scratch/ui/fenetre.html` exact reference)
 
-### Neutral surfaces (accent-free)
+### Floating window palette (`windowPalette` in `src/shared/accent.ts`)
 
 | Token | Dark (default) | Light | Role |
 |---|---|---|---|
-| `--tw-canvas` | `#0a0a0b` | `#fafafa` | Deeper wells, segmented tracks, page backdrop |
-| `--tw-surface` | `#111113` | `#ffffff` | Main window body, title bar, composer box |
-| `--tw-elevated` | `#18181b` | `#f4f4f5` | User bubbles, cards, code blocks, active thumbs, hover ghost controls |
-| `--tw-elevated-hover` | `#1f1f23` | `#ececef` | Hovered elevated buttons & settings rows |
-| `--tw-border` | `#ffffff14` | `#0000000f` | 1px hairline separation across chrome, cards, inputs |
-| `--tw-border-strong` | `#ffffff24` | `#0000001f` | Focus borders, kbd chips, active segmented borders |
-| `--tw-foreground` | `#ededef` | `#18181b` | Primary prose, headings, labels |
-| `--tw-muted` | `#a1a1aa` | `#52525b` | Secondary labels, inactive nav/actions |
-| `--tw-subtle` | `#8b8b94` | `#6b6b73` | Helper hints, monospace usage meta, timestamps |
+| `--bg` | `#024552` | `#ffffff` | Window surface (store-picture teal, never black or grey) |
+| `--well` | `#01363f` | `#f1f5f5` | Composer box, inputs, selects, user bubbles, code blocks, switch track |
+| `--raise` | `#0a5563` | `#ffffff` | Keys, `kbd` chips, `+` popover menu |
+| `--ink` | `#ffffff` | `#0f2a30` | Primary text, headings, focus outline, links |
+| `--ink2` | `#b9d3d7` | `#51666b` | Secondary text, labels, inactive tabs, helper sentences |
+| `--line` | `#ffffff26` | `#dbe4e5` | `1px` dividers between list rows and settings sections |
+| `--edge` | `#ffffff33` | `#c3cfd1` | `1px` key/field/composer/menu borders |
+| `--under` | `#012a32` | `#c3cfd1` | `4px` bottom tactile edge on raised keys |
+| `--ok` | `#8fe0b4` | `#17694a` | Success text (no box) |
+| `--bad` | `#ffb4ab` | `#a8322a` | Error / destructive text (no box) |
 
 ### Accent restraint
 
-- Default accent: `#d42675` (user-customizable via `ACCENT_PRESETS`). Ink (`#ffffff` or `#0b0b0e`) chosen by `readableInk()` to clear `>= 4.5:1`.
-- Appears in **at most 4 places on screen at once**:
-  1. Primary action button fill (`send`, `save basics`, `check & save`, `fill N`, `i agree, start`)
-  2. Keyboard focus ring (`2px` accent ring, `2px` offset in `--tw-surface`)
-  3. Active indicator (selected tab border/dot, field focus outline, cat sparks)
-  4. Inline hyperlinks
-- **No** accent-tinted panel backgrounds, **no** colored window borders, **no** colored window shadows.
-- Title bar uses `--tw-surface` with a bottom `1px` `--tw-border` hairline. Teal (`#024552`) stays strictly inside `icons/logo-mark.png`.
-
-### Desaturated semantic status tokens (`>= 4.5:1` ink on surface & elevated)
-
-| Status | Dark (`stroke` / `ink` / `soft`) | Light (`stroke` / `ink` / `soft`) |
-|---|---|---|
-| `info` | `#6897d4` / `#a8c7ee` / `rgba(104, 151, 212, 0.12)` | `#2d5fa1` / `#234d86` / `rgba(45, 95, 161, 0.09)` |
-| `warning` | `#c99846` / `#e5c589` / `rgba(201, 152, 70, 0.12)` | `#9a6919` / `#7c5210` / `rgba(154, 105, 19, 0.09)` |
-| `destructive` | `#cf625b` / `#efb3ae` / `rgba(207, 98, 91, 0.12)` | `#b4433c` / `#8f2e28` / `rgba(180, 67, 60, 0.09)` |
-| `success` | `#55a676` / `#a8dab9` / `rgba(85, 166, 118, 0.12)` | `#2c7a4d` / `#1f5e39` / `rgba(44, 122, 77, 0.09)` |
+- Default accent: `#d42675` (`--accent-under: #8f1149`, `--on-accent: #ffffff`).
+- Six user presets (`ACCENT_PRESETS`): `--accent-under` and `--on-accent` are computed for each preset so text stays `>= 4.5:1` in both themes.
+- On screen, the accent marks only: the single primary key (`fill N fields`, `save basics`, `i agree, start`, `save`), the `3px` active tab underline, and switches that are turned on (plus the cat sparks).
+- Inline links inherit `--ink` with `text-underline-offset: 3px` for guaranteed readability across every preset.
+- `themePalette()` stays untouched strictly for on-page layers (`overlay`, `remember-bubble`, `guidance-layer`, `circle-select`).
 
 ---
 
 ## 3. Typography
 
-- **UI & body:** `Host Grotesk Variable`, `ui-sans-serif`, `system-ui`, `sans-serif`.
-- **Display:** `Bricolage Grotesque Variable`, `ui-sans-serif`, `sans-serif` — reserved **only** for the `tabwhisker` wordmark, consent title, and empty-state title.
-- **Monospace:** `Spline Sans Mono Variable`, `ui-monospace`, `'SF Mono'`, `monospace` — code blocks, shortcuts, usage telemetry, counters.
-- **Type scale:**
-  - `--text-2xs`: `11px` (`1.35` line-height) — usage meta, timestamps, kbd chips, section hints
-  - `--text-xs`: `12px` (`1.45` line-height) — form labels (`font-medium`), buttons, settings rows, composer tools
-  - `--text-sm`: `13px` (`1.55` line-height) — thread messages (user & assistant body copy), wordmark (`font-medium`)
-  - `--text-md`: `15px` (`1.4` line-height) — markdown h1, consent card title
-  - `--text-lg`: `18px` (`1.3` line-height) — empty-state title
-- **Numerals:** `font-variant-numeric: tabular-nums` on dynamic counters (token counts, progress percentages).
+- **Titles & wordmark:** `Bricolage Grotesque Variable` (700) for `tabwhisker` (`17px`), `h2` (`27px`, `23px` at `<=379px`, `32px` at `>=620px`), `h3` (`19px`).
+- **UI, body & answers:** `Host Grotesk Variable` (450/550/600). Body and answers `14.5px / 1.55`, composer & inputs `15px`, keys & tabs `14px`, memory values `16px`. Nothing below `12.5px`.
+- **Code only:** `Spline Sans Mono Variable` for inline code and fenced code blocks (`13px`). Keyboard chips (`kbd`) use `Host Grotesk` `600 12.5px`.
+- **Numerals:** `font-variant-numeric: tabular-nums` on changing counts and usage readouts.
 
 ---
 
 ## 4. Spacing, radii & elevation
 
-- **Spacing grid:** strictly `4px` increments (`4`, `8`, `12`, `16`, `20`, `24`).
-  - Window padding: `12px`
-  - Thread message gap: `12px`
-  - Composer internal padding: `10px` (anchored inside `12px` window gutter)
-- **Radii:**
-  - `--radius-sm`: `6px` — kbd chips, small `28px` icon buttons, compact tags
-  - `--radius-md`: `10px` — composer container, user message bubbles, code blocks, settings groups, `32px` buttons
-  - `--radius-lg`: `14px` — outer floating window, popovers
-- **Elevation:**
-  - Flat surfaces separated by `1px` hairline borders (`--tw-border`).
-  - Floating window shadow:
-    - Dark: `0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px -8px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.2)`
-    - Light: `0 0 0 1px rgba(0, 0, 0, 0.06), 0 12px 32px -8px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.06)`
-  - Popover shadow:
-    - Dark: `0 8px 24px -6px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.24)`
-    - Light: `0 8px 24px -6px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06)`
+- **Lines, not boxes:** no card inside a card. Lists and settings sections are separated by `1px solid var(--line)`.
+- **Nested radii:** window `16px`, composer box `14px`, big keys / `+` menu `12px`, keys / inputs / selects / code blocks `10px`, icons / chips `8px`, `kbd` / tabs `7px`.
+- **Window shadow (in `src/content/inject.ts`):**
+  - Dark: `0 0 0 1px #00141a40, 0 22px 50px -12px #00141a80, 0 4px 12px #00141a2e`
+  - Light: `0 0 0 1px #00141a1f, 0 22px 50px -14px #00141a47, 0 4px 12px #00141a14`
+- **Responsive breakpoints (inside the iframe):**
+  - `<= 379px`: hides `tabwhisker` wordmark, tightens header & body padding (`14px`), `h2` `23px`.
+  - `>= 620px`: `640px` centered column, `26px` top padding, `h2` `32px`.
+  - `max-height: 430px`: compacts `.here` spacing and composer min-height (`24px`), hides `.here .soft`.
 
 ---
 
 ## 5. Component specs
 
-- **Window chrome (`40px` tall):** draggable surface header (`border-b border-header-border`). Left: `20px` cat mark + `tabwhisker` wordmark, showing small neutral status chips (blocked site or clear marks) only when active. Right: before consent, only the close button (`28px`); after consent, `chat` / `settings` sliding icon switch (`28px` height), theme toggle (`28px`), and close (`28px`).
-- **First-open consent card (`before we start`):** replaces the mini-form, tabs, and chat until the user clicks `i agree, start`. Shows 4 short paragraphs, a link to `PRIVACY.md`, primary `i agree, start` button, and quiet `not now` button. Until accepted, a `!` badge (`#d42675`) sits on the toolbar icon.
-- **Buttons:** 3 variants only (`primary` accent fill, `secondary` elevated + border, `ghost` transparent/muted -> elevated on hover). Heights `28px` (`sm`) and `32px` (`md`); icon buttons square at `28×28` or `32×32`. Focus ring: `2px` accent, `2px` offset in `--tw-surface`.
-- **Memory welcome card / summary:** shown above the chat empty state after consent. Empty memory renders a 5-field basics mini-form (`first name`, `last name`, `email`, `phone`, `city`, `save basics`, optional `add a key`). Saved memory collapses to a single compact summary note (`memory ready · N answers`) with `edit memory`.
-- **Composer:** single bordered container (`radius-md`, `10px` padding, focus-within `border-strong` + `ring-2 ring-accent/30`, zero inset shadow). Top: auto-sizing textarea (`13px`). Bottom row: left has `capture`, `select`, `fill` (`28×28` ghost icon buttons with shortcut tooltips) + `+` popover menu (`add file`, `@tab`, and `think longer` on supported models); right has `send` (`32×32` primary).
-- **Thread & markdown:** user turns right-aligned in `elevated` (`radius-md`, `max-w-[85%]`). Assistant replies sit directly on `--tw-surface` without an outer box or border; `13px/1.55` typography. Reasoning renders as a one-line ghost `<details>` above the answer with a rotating chevron. Ghost copy icon button shows on hover/focus per reply and stays visible on the latest reply. Code blocks use `elevated` surface, hairline border, `radius-md`, and a `28px` header bar with language tag + ghost copy button.
-- **Autofill bar:** rendered below the timeline when a plan, status, or undo is active. Shows `fill N`, `dismiss`, `tab to fill` kbd chip, up to 4 field chips, optional `fill the rest with ai` button when unknown fields remain and an ai provider is ready, and `undo`.
-- **Empty state:** centered slightly above midline (`pb-10`). `56px` cat mark on a white chip, display title, and short muted description (no suggestion rows).
-- **Settings:** single scrollable column grouped with lowercase `12px` medium muted section headers and `divide-y` grouped rows:
-  - `model`: provider select + connected dot, optional custom endpoint URL, model input, masked API key row (`show` + `check & save`) or `check gemini nano`.
-  - `memory`: search, `+ add`, editable answer rows with scope/domain tags, `erase all` (enabled when answers or ignored sites exist), ignored sites list, `notes for the ai`, `on` / `off` autofill toggle, and `the cat shows up by itself` toggle.
-  - `keyboard shortcuts`: collapsible list of all 8 editable shortcuts (`cat action` `alt+c`, `edit suggestion` `alt+k`, etc.) + `reset defaults` + `chrome shortcuts`.
-  - `general`: interface language (9 languages), reply language, theme color swatches, collapsible `blocked sites`, `withdraw my consent` (which also offers `erase everything`), and `erase everything` button.
-- **Kbd chips:** `11px` mono, `6px` radius, `elevated` background, `1px` border, zero 3D shadow.
-- **On-page layers (`overlay`, `remember-bubble`, `guidance-layer`, `circle-select`):** rendered inside the closed shadow root following `.scratch/ui/maquette.html` exactly (see section 6): `78×42` cats over text fields, `#8b8f97` grey text in the field's own font, clear border + chip without numbers for selects/radios/checkboxes, `Host` key line (`tab` confirm · `alt + c` confirm all · `alt + k` edit), bottom corner `.hint` card, and `172×78` banner cat.
+- **Title bar (`48px` tall):** draggable header (`cursor: grab`, double-click toggles full height). Left: `tabwhisker` wordmark. Right: 3 text tabs (`ask`, `memory`, `settings`) with sliding `3px` `--accent` underline (hidden before consent), optional `clear marks` quiet text action when marks exist, and close (`x`, `32×32`). Tabs and close never start a drag.
+- **Keys (`.key`) & quiet actions (`.say`):** every button is a tactile key (`1px` border, `4px` bottom edge, drops `3px` on press in `70ms`). Quiet actions are text only, underlined on hover. Focus ring is always `2px solid var(--ink)` with `2px` offset.
+- **First open (`before we start`):** exact consent copy on `--bg` (no box), underlined privacy link, bottom divider with the cat sitting on top, `.key.main.big` `i agree, start`, quiet `.say` `not now`.
+- **Ask tab (`ask`):** fixed bottom `.ledge` with the cat perched on top of `.box` (`capture`, `select`, `+` menu, and `.key` `ask`). Empty state picks strictly from:
+  1. Blocked page: one sentence saying why, no key.
+  2. Empty memory: `what should i remember first?`, 5 simple fields, `.key.main.big` `save basics`.
+  3. Bank card detected: `memory.cardBlocked`, no key.
+  4. Local shared field count (`scanLocalPageFields`) `known > 0`: `i know all N fields on this page.` (or singular / partial `i know N of the M fields here.`) + `.key.main.big` `fill N fields` triggering the exact same action as `alt + c`.
+  5. Count succeeded with `known === 0`: `nothing to fill on this page.` + `ask me something about it.`
+  6. Count unavailable: `ask me something about this page.` (never falsely claims nothing to fill).
+- **`+` menu (`.menu`):** raised sheet (`--raise`, `1px solid var(--edge)`, radius `12px`, `36px` rows) opening from its key (`120ms`): `add file`, `@tab`, and `think longer` on supported models.
+- **Replies & inline feedback:** user bubble right-aligned in `--well` (`14px 14px 4px 14px`); assistant replies directly on `--bg` (no box). Errors and fill summaries are one sentence directly on `--bg` (no colored cards) with inline keys (`undo`, `fill the rest with ai`, `stop`). Code blocks use `--well` with a `34px` header; tables use thin bottom lines with `copy` and `csv`.
+- **Memory tab (`memory`):** `h2` `{count} answers, only in this browser.` (`tabular-nums`), search + `add`, inline add/edit form separated by a line, line-separated rows (2-line clamp, `overflow-wrap: anywhere`, quiet `edit` / `delete` with inline confirmation), `ignored sites` and `erase all` at the bottom.
+- **Settings tab (`settings`):** single scrollable column with `1px solid var(--line)` section dividers: `the cat` (switches `.sw` + `kbd`), `ai, if you want it` (provider, optional endpoint/key/verify, `notes for the ai`), `look` (6 color dots, dark/light select, interface & reply languages), `shortcuts` (collapsible 8 editable shortcuts), `your data` (`withdraw my consent`, `erase everything`, collapsible `blocked sites`, privacy footer).
+- **On-page layers (`overlay`, `remember-bubble`, `guidance-layer`, `circle-select`):** unchanged (see section 6).
 
 ---
 
@@ -153,20 +120,21 @@ Source: `src/content/cat-svg.ts`, `src/content/overlay.ts`, `src/content/remembe
 
 ## 7. Motion tokens
 
-- **Only looping animation in the product:** `.tw-cat-peek` — `1.6s ease-in-out infinite` `translateY(0 -> 2px -> 0)` on the `16px` header cat mark while awaiting an optional ai model's first token.
-- **Streaming text:** `.tw-stream-chunk` fades new tail chunks `opacity: 0.4 -> 1` over `120ms ease-out` (no cursor).
-- **Segmented indicator:** `transform: translateX(...)` over `180ms cubic-bezier(0.22, 1, 0.36, 1)`.
-- **Window open/close:** `180ms` / `120ms` (`translateY(6px) scale(0.98) <-> 1`), instant when `[data-concealed='true']`.
-- **Popovers & new messages:** `140ms/100ms` popover, `160ms` new-message entrance after hydration.
-- **Row hover:** `120ms` background-color transition only; no hover scaling anywhere.
-- **Theme switch:** `180ms` View Transitions API root crossfade.
-- **Reduced motion:** `@media (prefers-reduced-motion: reduce)` disables all transforms and looping animations.
+Only these motions exist in the floating window:
+- **Key press (`.key:active`):** drops `3px`, `border-bottom-width` `4px -> 1px` in `70ms ease-out`.
+- **Tab underline (`.tab-ink`):** slides `transform` / `width` in `160ms cubic-bezier(0.22, 1, 0.36, 1)` (snaps on initial load).
+- **Switch (`.sw`):** track & thumb move in `140ms cubic-bezier(0.22, 1, 0.36, 1)`.
+- **`+` menu (`.menu`):** opens from its key (`transform-origin: bottom left`) in `120ms cubic-bezier(0.22, 1, 0.36, 1)` (`100ms` exit).
+- **Paw tap (`.puss.tap`):** right paw taps once (`160ms ease-in-out`) when a question is sent.
+- **Thinking peek (`.puss.wait`):** cat body moves `2px` downward (`1.6s ease-in-out infinite`) while awaiting the ai model's first token.
+- Nothing moves on load or scroll. `prefers-reduced-motion: reduce` disables every animation and transition.
 
 ---
 
 ## 8. Voice & microcopy rules
 
 - All chrome copy is lowercase (except third-party model names and proper key formats).
-- Short concrete verbs (`capture`, `select`, `fill`, `ask`, `stop`); zero exclamation marks, zero emoji, zero em-dashes, no marketing filler.
-- Say what will happen (`fill the rest with ai`, `i agree, start`, `withdraw my consent`, `erase everything`) and pair every error with cause and next step (`i can't read this page. take a capture if you want the ai to see it.`).
+- Short concrete verbs (`ask`, `capture`, `select`, `fill`, `stop`, `add`, `edit`, `delete`); zero exclamation marks, zero emoji, zero em-dashes, no marketing filler.
+- Say what will happen (`fill 6 fields`, `i agree, start`, `withdraw my consent`, `erase everything`) and pair every error with cause and next step (`i can't read this page. take a capture if you want the ai to see it.`).
+- Singular and plural forms are translated cleanly across all 9 languages (including `1` known field).
 - Product name is always `tabwhisker`. Public description everywhere (`public/manifest.json`, `package.json`, `store/listing.md`): `never type the same thing twice. a cat remembers your answers and fills your forms. your answers stay in your browser.`

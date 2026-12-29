@@ -120,6 +120,70 @@ export const ACCENT_PRESETS = [
   { name: 'sky', hex: '#38a8ef' },
 ] as const;
 
+export interface WindowPalette {
+  bg: string;
+  well: string;
+  raise: string;
+  ink: string;
+  ink2: string;
+  line: string;
+  edge: string;
+  under: string;
+  accent: string;
+  accentUnder: string;
+  onAccent: string;
+  ok: string;
+  bad: string;
+  windowShadow: string;
+}
+
+/** exact floating-window palette from `.scratch/ui/fenetre.html` (teal dark, paper light). */
+export function windowPalette(
+  hex: string,
+  theme: 'dark' | 'light',
+  fallback = DEFAULT_ACCENT,
+): WindowPalette {
+  const accent = normalizeHex(hex) ?? normalizeHex(fallback) ?? DEFAULT_ACCENT;
+  const accentUnder = accent === DEFAULT_ACCENT ? '#8f1149' : mix(accent, '#000000', 0.34);
+  const onAccent = accent === DEFAULT_ACCENT ? '#ffffff' : readableInk(accent);
+
+  if (theme === 'dark') {
+    return {
+      bg: '#024552',
+      well: '#01363f',
+      raise: '#0a5563',
+      ink: '#ffffff',
+      ink2: '#b9d3d7',
+      line: '#ffffff26',
+      edge: '#ffffff33',
+      under: '#012a32',
+      accent,
+      accentUnder,
+      onAccent,
+      ok: '#8fe0b4',
+      bad: '#ffb4ab',
+      windowShadow: '0 0 0 1px #00141a40, 0 22px 50px -12px #00141a80, 0 4px 12px #00141a2e',
+    };
+  }
+
+  return {
+    bg: '#ffffff',
+    well: '#f1f5f5',
+    raise: '#ffffff',
+    ink: '#0f2a30',
+    ink2: '#51666b',
+    line: '#dbe4e5',
+    edge: '#c3cfd1',
+    under: '#c3cfd1',
+    accent,
+    accentUnder,
+    onAccent,
+    ok: '#17694a',
+    bad: '#a8322a',
+    windowShadow: '0 0 0 1px #00141a1f, 0 22px 50px -14px #00141a47, 0 4px 12px #00141a14',
+  };
+}
+
 export const HLJS_TOKENS = {
   dark: {
     keyword: '#f472b6',

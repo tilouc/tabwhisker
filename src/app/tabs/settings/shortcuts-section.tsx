@@ -1,5 +1,6 @@
+// settings section 4: all 8 editable keyboard shortcuts.
+
 import { useCallback, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
-import { Button, Note } from '~/app/components/bits';
 import { IconChevronRight, IconClose } from '~/app/components/icons';
 import { t, type I18nKey, type UiLanguage } from '~/shared/i18n';
 import type { RuntimeMessage } from '~/shared/protocol';
@@ -80,30 +81,24 @@ export function ShortcutsSettingsSection({
   }, []);
 
   return (
-    <details
-      data-shortcuts-section
-      data-settings-section="shortcuts"
-      className="group overflow-hidden rounded-md border border-border bg-elevated"
-    >
-      <summary className="flex cursor-pointer list-none items-center gap-1.5 px-3 py-2.5 select-none text-xs font-medium text-foreground transition-colors duration-[120ms] hover:bg-elevated-hover focus-visible:outline-none">
-        <span className="inline-flex text-subtle transition-transform duration-150 group-open:rotate-90 motion-reduce:transition-none">
-          <IconChevronRight size={14} />
-        </span>
-        <span>{t(lang, 'settings.commands')}</span>
-        <span className="ml-auto font-mono text-2xs tabular-nums text-subtle">
-          {SHORTCUT_META.length}
-        </span>
-      </summary>
+    <section className="set" data-settings-section="shortcuts">
+      <details className="fold" data-shortcuts-section>
+        <summary>
+          <span className="fold-chev">
+            <IconChevronRight size={14} />
+          </span>
+          <h3>{t(lang, 'settings.secShortcuts')}</h3>
+          <span className="fold-count">{SHORTCUT_META.length}</span>
+        </summary>
 
-      <div className="flex flex-col gap-2 border-t border-border px-3 py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="m-0 min-w-0 flex-1 text-2xs leading-snug text-subtle">
+        <div className="fold-body">
+          <p className="soft" style={{ fontSize: '13.5px' }}>
             {t(lang, 'settings.commandsHint')}
           </p>
-          <div className="flex max-w-full flex-wrap items-center gap-1">
-            <Button
-              tone="quiet"
-              size="sm"
+          <div className="set-actions" style={{ marginTop: 0 }}>
+            <button
+              type="button"
+              className="say"
               data-action="reset-shortcuts"
               onClick={() => {
                 setRecordingId(null);
@@ -112,82 +107,74 @@ export function ShortcutsSettingsSection({
               }}
             >
               {t(lang, 'settings.reset')}
-            </Button>
-            <Button
-              tone="quiet"
-              size="sm"
+            </button>
+            <button
+              type="button"
+              className="say"
               data-action="chrome-shortcuts"
               onClick={openChromeShortcuts}
               title={t(lang, 'settings.openChromeShortcutsTitle')}
             >
               {t(lang, 'settings.chromeShortcuts')}
-            </Button>
+            </button>
           </div>
-        </div>
 
-        <div className="divide-y divide-border overflow-hidden rounded-md border border-border bg-surface">
-          {SHORTCUT_META.map((meta) => {
-            const isRecording = recordingId === meta.id;
-            const currentValue = settings.shortcuts[meta.id];
-            const shortcutLabel = t(lang, `shortcut.${meta.id}.label` as I18nKey);
-            const shortcutHint = t(lang, `shortcut.${meta.id}.hint` as I18nKey);
-            return (
-              <div
-                key={meta.id}
-                title={shortcutHint}
-                className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 transition-colors duration-[120ms] hover:bg-elevated-hover"
-              >
-                <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">
-                  {shortcutLabel}
-                </span>
-                <div className="flex max-w-full flex-wrap items-center gap-1">
-                  <button
-                    type="button"
-                    data-shortcut={meta.id}
-                    aria-pressed={isRecording}
-                    onClick={() => {
-                      setShortcutNotice(null);
-                      setRecordingId(isRecording ? null : meta.id);
-                    }}
-                    onBlur={() => {
-                      if (isRecording) setRecordingId(null);
-                    }}
-                    onKeyDown={(event) => handleShortcutKeyDown(meta, event)}
-                    className={`min-w-[84px] cursor-pointer rounded-sm border px-2 py-0.5 text-center font-mono text-2xs transition-colors duration-[120ms] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface ${
-                      isRecording
-                        ? 'border-accent bg-elevated font-medium text-foreground'
-                        : currentValue
-                          ? 'border-border-strong bg-elevated text-foreground hover:border-muted'
-                          : 'border-border bg-elevated text-subtle hover:border-border-strong'
-                    }`}
-                  >
-                    {isRecording
-                      ? t(lang, 'settings.pressKeys')
-                      : formatShortcutDisplay(currentValue)}
-                  </button>
-                  {currentValue ? (
+          <div>
+            {SHORTCUT_META.map((meta) => {
+              const isRecording = recordingId === meta.id;
+              const currentValue = settings.shortcuts[meta.id];
+              const shortcutLabel = t(lang, `shortcut.${meta.id}.label` as I18nKey);
+              const shortcutHint = t(lang, `shortcut.${meta.id}.hint` as I18nKey);
+              return (
+                <div key={meta.id} title={shortcutHint} className="sc-row">
+                  <span className="sc-label">{shortcutLabel}</span>
+                  <div className="sc-controls">
                     <button
                       type="button"
-                      aria-label={t(lang, 'settings.clearShortcutAria', { label: shortcutLabel })}
-                      title={t(lang, 'settings.clearShortcut')}
+                      data-shortcut={meta.id}
+                      aria-pressed={isRecording}
+                      className="kbd-btn"
                       onClick={() => {
-                        setRecordingId(null);
                         setShortcutNotice(null);
-                        update({ shortcuts: { ...settings.shortcuts, [meta.id]: '' } });
+                        setRecordingId(isRecording ? null : meta.id);
                       }}
-                      className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-sm border-0 bg-transparent text-subtle hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                      onBlur={() => {
+                        if (isRecording) setRecordingId(null);
+                      }}
+                      onKeyDown={(event) => handleShortcutKeyDown(meta, event)}
                     >
-                      <IconClose size={14} className="h-3.5 w-3.5" />
+                      {isRecording
+                        ? t(lang, 'settings.pressKeys')
+                        : formatShortcutDisplay(currentValue)}
                     </button>
-                  ) : null}
+                    {currentValue ? (
+                      <button
+                        type="button"
+                        className="ico"
+                        aria-label={t(lang, 'settings.clearShortcutAria', { label: shortcutLabel })}
+                        title={t(lang, 'settings.clearShortcut')}
+                        onClick={() => {
+                          setRecordingId(null);
+                          setShortcutNotice(null);
+                          update({ shortcuts: { ...settings.shortcuts, [meta.id]: '' } });
+                        }}
+                      >
+                        <IconClose size={14} />
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
 
-        {shortcutNotice ? <Note tone="info">{shortcutNotice}</Note> : null}
-      </div>
-    </details>
+          {shortcutNotice ? (
+            <p className="status-line soft" role="status">
+              {shortcutNotice}
+            </p>
+          ) : null}
+        </div>
+      </details>
+    </section>
   );
 }

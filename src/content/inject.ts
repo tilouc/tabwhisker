@@ -6,7 +6,7 @@
 // first time the user actually opens the floating window, keeping idle memory
 // and startup cost near zero.
 
-import { DEFAULT_ACCENT, themePalette } from '~/shared/accent';
+import { DEFAULT_ACCENT, windowPalette } from '~/shared/accent';
 import { CONSENT_KEY, hasValidConsent } from '~/shared/consent';
 import {
   coerceSettings,
@@ -26,6 +26,7 @@ import {
   type CardFieldCheckReply,
   type CatActionCheckReply,
   type ContentReadyReply,
+  type FieldCountReply,
   type GestureMode,
   type HostMessage,
   type PageContextReply,
@@ -37,10 +38,13 @@ import {
 import { isSensitiveField } from '~/shared/autofill';
 import {
   detectPersonScope,
+  loadMemory,
   questionKeyForLabel,
   slotCategoryForKey,
+  topLevelDomain,
   type FilledValueRecord,
 } from '~/shared/memory';
+import { evaluatePageSafety } from '~/shared/site-guard';
 import {
   DEFAULT_SHORTCUTS,
   matchesShortcut,
@@ -49,6 +53,7 @@ import {
 import { executeAutofillActions, undoAutofill } from './autofill-exec';
 import { attachLazyCatController } from './cat-controller';
 import { createCircleSelect } from './circle-select';
+import { scanLocalPageFields } from './field-count';
 import { createGuidanceLayer } from './guidance-layer';
 import { createAutofillOverlay, type AutofillOverlayController } from './overlay';
 import { createProactiveWatcher } from './proactive';
@@ -724,11 +729,11 @@ function setupTopFrame(): void {
       box-sizing: border-box;
       position: fixed;
       z-index: 2147483646;
-      border-radius: 14px;
-      border: 1px solid var(--tw-win-border, #ffffff14);
+      border-radius: 16px;
+      border: 0;
       overflow: hidden;
-      box-shadow: var(--tw-win-shadow, 0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 32px -8px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.2));
-      background: var(--tw-win-bg, #111113);
+      box-shadow: var(--tw-win-shadow, 0 0 0 1px #00141a40, 0 22px 50px -12px #00141a80, 0 4px 12px #00141a2e);
+      background: var(--tw-win-bg, #024552);
       display: none;
       opacity: 0;
       transform: translateY(6px) scale(0.98);
@@ -963,10 +968,9 @@ function setupTopFrame(): void {
   };
 
   const applyWindowTheme = (theme: ThemeMode, accent: string): void => {
-    const palette = themePalette(accent, theme);
+    const palette = windowPalette(accent, theme);
     frame.dataset.theme = theme;
-    frame.style.setProperty('--tw-win-bg', palette.surface);
-    frame.style.setProperty('--tw-win-border', palette.windowBorder);
+    frame.style.setProperty('--tw-win-bg', palette.bg);
     frame.style.setProperty('--tw-win-shadow', palette.windowShadow);
     autofillOverlay.setTheme(theme, accent);
     rememberBubble.setTheme(theme, accent);
@@ -1143,6 +1147,7 @@ function setupTopFrame(): void {
       consentHydrated = true;
       consented = hasValidConsent(changes[CONSENT_KEY]?.newValue);
       if (!consented) {
+        stopFieldWatch();
         remoteSuggestionsActive = false;
         autofillOverlay.clear();
         autofillOverlay.hideStatus();
@@ -1152,6 +1157,9 @@ function setupTopFrame(): void {
         rememberBubble.hide();
         guidanceLayer.clear();
         circleSelect.cancel(false);
+      } else if (openState) {
+        startFieldWatch();
+        scheduleFieldsDirty();
       }
       syncProactive();
     }
@@ -1165,6 +1173,7 @@ function setupTopFrame(): void {
       rememberBubble.setLanguage(coerced.uiLanguage);
       circleSelect.setLanguage(coerced.uiLanguage);
       syncProactive();
+      scheduleFieldsDirty();
     }
   });
 
@@ -1173,6 +1182,69 @@ function setupTopFrame(): void {
   let openState = false;
   let openRafId: number | null = null;
   let closeTimer: number | null = null;
+  let fieldsDirtyTimer: number | null = null;
+  let fieldWatchObserver: MutationObserver | null = null;
+  let fieldWatchActive = false;
+
+  const scheduleFieldsDirty = (): void => {
+    if (!openState || !consented || fieldsDirtyTimer !== null) return;
+    fieldsDirtyTimer = window.setTimeout(() => {
+      fieldsDirtyTimer = null;
+      if (openState && consented) {
+        tellFrame({ channel: FRAME_CHANNEL, type: 'fields-dirty' });
+      }
+    }, 300);
+  };
+
+  const onWatchedFieldChange = (event: Event): void => {
+    const target = event.target;
+    if (target instanceof Element && (target === host || host.contains(target))) return;
+    scheduleFieldsDirty();
+  };
+
+  const stopFieldWatch = (): void => {
+    if (fieldsDirtyTimer !== null) {
+      clearTimeout(fieldsDirtyTimer);
+      fieldsDirtyTimer = null;
+    }
+    if (fieldWatchObserver) {
+      fieldWatchObserver.disconnect();
+      fieldWatchObserver = null;
+    }
+    if (fieldWatchActive) {
+      fieldWatchActive = false;
+      document.removeEventListener('input', onWatchedFieldChange, true);
+      document.removeEventListener('change', onWatchedFieldChange, true);
+    }
+  };
+
+  const startFieldWatch = (): void => {
+    if (fieldWatchActive || !consented || !openState) return;
+    fieldWatchActive = true;
+    document.addEventListener('input', onWatchedFieldChange, { capture: true, passive: true });
+    document.addEventListener('change', onWatchedFieldChange, { capture: true, passive: true });
+    const root = document.documentElement ?? document.body;
+    if (root && typeof MutationObserver === 'function') {
+      fieldWatchObserver = new MutationObserver((records) => {
+        for (const rec of records) {
+          for (const node of [...rec.addedNodes, ...rec.removedNodes]) {
+            if (!(node instanceof Element)) continue;
+            if (node === host || host.contains(node)) continue;
+            if (
+              node.tagName === 'INPUT' ||
+              node.tagName === 'TEXTAREA' ||
+              node.tagName === 'FORM' ||
+              node.querySelector?.('input, textarea, form')
+            ) {
+              scheduleFieldsDirty();
+              return;
+            }
+          }
+        }
+      });
+      fieldWatchObserver.observe(root, { childList: true, subtree: true });
+    }
+  };
 
   const setOpen = (open: boolean, report = true): void => {
     if (openRafId !== null) {
@@ -1201,7 +1273,11 @@ function setupTopFrame(): void {
           if (openState) frame.dataset.open = 'true';
         });
       }
+      if (consented) startFieldWatch();
+      scheduleFieldsDirty();
     } else {
+      endGesture();
+      stopFieldWatch();
       frame.dataset.open = 'false';
       delete gripsContainer.dataset.open;
       autofillOverlay.repositionProactiveHint();
@@ -1237,6 +1313,8 @@ function setupTopFrame(): void {
 
   let mode: GestureMode | null = null;
   let base: Geometry = geom.displayed;
+  let startX = 0;
+  let startY = 0;
   let gestureMoved = false;
   let pendingGestureDx = 0;
   let pendingGestureDy = 0;
@@ -1257,9 +1335,11 @@ function setupTopFrame(): void {
     paint();
   };
 
-  const beginGesture = (next: GestureMode): void => {
+  const beginGesture = (next: GestureMode, x: number, y: number): void => {
     mode = next;
     base = geom.displayed;
+    startX = base.x + x;
+    startY = base.y + y;
     gestureMoved = false;
     pendingGestureDx = 0;
     pendingGestureDy = 0;
@@ -1296,6 +1376,23 @@ function setupTopFrame(): void {
     if (gestureMoved) geom.commit();
     tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry: geom.displayed });
   };
+
+  // Fallback tracking directly on the host sheet if a fast drag leaves the
+  // iframe before pointer capture engages, so pointerup can never be lost.
+  sheet.addEventListener('pointermove', (e: PointerEvent) => {
+    if (!mode) return;
+    if ((e.buttons & 1) === 0) {
+      endGesture();
+      return;
+    }
+    moveGesture(e.clientX - startX, e.clientY - startY);
+  });
+  sheet.addEventListener('pointerup', () => {
+    endGesture();
+  });
+  sheet.addEventListener('pointercancel', () => {
+    endGesture();
+  });
 
   window.addEventListener('resize', () => {
     if (isOpen()) {
@@ -1407,7 +1504,7 @@ function setupTopFrame(): void {
         })();
         break;
       case 'gesture-start':
-        beginGesture(message.mode);
+        beginGesture(message.mode, message.x, message.y);
         break;
       case 'gesture-move':
         moveGesture(message.dx, message.dy);
@@ -1421,6 +1518,7 @@ function setupTopFrame(): void {
         tellFrame({ channel: FRAME_CHANNEL, type: 'geometry', geometry: geom.displayed });
         break;
       case 'close':
+        endGesture();
         setOpen(false, false);
         autofillOverlay.clear();
         guidanceLayer.clear();
@@ -1436,6 +1534,7 @@ function setupTopFrame(): void {
 
   const TOP_FRAME_CONSENTED_MESSAGES = new Set<string>([
     'snapshot-page',
+    'count-page-fields',
     'read-page-context',
     'get-local-filled-values',
     'show-remember-bubble',
@@ -1587,6 +1686,68 @@ function setupTopFrame(): void {
           promoteHostToTopLayer();
           const res = await proactiveWatcher.handleCatActionCheck(message.scanBanner === true);
           sendResponse(res);
+        })();
+        return true;
+
+      case 'count-page-fields':
+        void (async () => {
+          if (currentSettings.autofillMode === 'off') {
+            sendResponse({
+              ok: true,
+              status: 'blocked',
+              blockedReason: 'off',
+              known: 0,
+              total: 0,
+            } satisfies FieldCountReply);
+            return;
+          }
+          const safety = evaluatePageSafety({
+            url: location.href,
+            title: document.title,
+            blockedDomains: currentSettings.blockedDomains,
+          });
+          if (!safety.allowAutofill || safety.category === 'quizzes' || safety.category === 'emails') {
+            sendResponse({
+              ok: true,
+              status: 'blocked',
+              blockedReason: 'site',
+              known: 0,
+              total: 0,
+            } satisfies FieldCountReply);
+            return;
+          }
+          try {
+            const res = await scanLocalPageFields({
+              hostEl: host,
+              hostId: HOST_ID,
+              loadMemory,
+              topDomain: topLevelDomain(location.href),
+              minEmptyPerGroup: 1,
+              minMatchedPerGroup: 1,
+              skipBlockedTitles: false,
+              requirePersonField: false,
+              checkAnyCardField: async () => {
+                const cardReply = (await chrome.runtime
+                  .sendMessage({ type: 'has-any-card-field' } satisfies RuntimeMessage)
+                  .catch(() => null)) as CardFieldCheckReply | null;
+                return Boolean(cardReply?.hasCard);
+              },
+            });
+            if (!res) {
+              sendResponse({ ok: true, status: 'unavailable', known: 0, total: 0 } satisfies FieldCountReply);
+              return;
+            }
+            sendResponse({
+              ok: true,
+              status: res.status,
+              ...(res.blockedReason ? { blockedReason: res.blockedReason } : {}),
+              ...(res.hasLargeIframe ? { hasLargeIframe: true } : {}),
+              known: res.known,
+              total: res.total,
+            } satisfies FieldCountReply);
+          } catch {
+            sendResponse({ ok: true, status: 'unavailable', known: 0, total: 0 } satisfies FieldCountReply);
+          }
         })();
         return true;
 
@@ -1747,6 +1908,8 @@ function setupTopFrame(): void {
   // a page that unloads takes the window with it; make sure the last position
   // is not lost in the process.
   window.addEventListener('pagehide', () => {
+    endGesture();
+    stopFieldWatch();
     clearCropRevealTimer();
     proactiveWatcher.dispose();
     catController.dispose();

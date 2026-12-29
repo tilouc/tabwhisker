@@ -40,18 +40,18 @@ images and other tabs are sent only when you take or add them yourself.
 
 ## shortcuts
 
-you can change any shortcut in `settings -> keyboard shortcuts` or at `chrome://extensions/shortcuts`.
+you can change any shortcut in `settings`, then `shortcuts`, or at `chrome://extensions/shortcuts`.
 
 | action | default |
 | --- | --- |
-| cat action (confirm all / reject cookies / show cats) | `alt+c` |
-| edit suggestion | `alt+k` |
-| select an area | `alt+shift+c` |
-| show / hide tabwhisker | `alt+shift+w` |
-| capture this tab | `alt+shift+s` |
+| cat action (confirm all / reject cookies / show cats) | `alt + c` |
+| edit suggestion | `alt + k` |
+| select an area | `alt + shift + c` |
+| show / hide tabwhisker | `alt + shift + w` |
+| capture this tab | `alt + shift + s` |
 | accept suggestion | `tab` |
 | clear suggestions | `esc` |
-| undo fill | `alt+shift+z` |
+| undo fill | `alt + shift + z` |
 
 ## dev
 
