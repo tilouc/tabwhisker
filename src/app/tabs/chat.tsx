@@ -1485,6 +1485,17 @@ export function ChatTab({
 
     if (fieldCount.status === 'ok' && fieldCount.known === 0) {
       if (justFilledAll) {
+        if (fieldCount.total > 0) {
+          return (
+            <div className="here" data-field-state="left">
+              <h2>
+                {fieldCount.total === 1
+                  ? t(lang, 'ask.leftForYouOne')
+                  : t(lang, 'ask.leftForYou', { count: fieldCount.total })}
+              </h2>
+            </div>
+          );
+        }
         return (
           <div className="here" data-field-state="done">
             <h2>{t(lang, 'ask.allDone')}</h2>

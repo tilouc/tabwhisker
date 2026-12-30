@@ -1387,7 +1387,8 @@ function setupTopFrame(): void {
     }
     moveGesture(e.clientX - startX, e.clientY - startY);
   });
-  sheet.addEventListener('pointerup', () => {
+  sheet.addEventListener('pointerup', (e: PointerEvent) => {
+    if (mode) moveGesture(e.clientX - startX, e.clientY - startY);
     endGesture();
   });
   sheet.addEventListener('pointercancel', () => {

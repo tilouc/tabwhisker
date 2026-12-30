@@ -818,6 +818,7 @@ ${noBanner ? '' : '<div id="banner"><div><b>we value your privacy</b><p>we and o
       '6': '<label>First name<input id="cf1" type="text"/></label><label>Last name<input id="cf2" type="text"/></label><label>Email<input id="cf3" type="email"/></label><label>Phone<input id="cf4" type="tel"/></label><label>City<input id="cf5" type="text"/></label><label>Country<input id="cf6" type="text"/></label>',
       '2': '<label>First name<input id="cf1" type="text"/></label><label>Email<input id="cf2" type="email"/></label>',
       '1': '<label>Email<input id="cf1" type="email"/></label>',
+      '5of6': '<label>First name<input id="cf1" type="text"/></label><label>Last name<input id="cf2" type="text"/></label><label>Email<input id="cf3" type="email"/></label><label>Phone<input id="cf4" type="tel"/></label><label>City<input id="cf5" type="text"/></label><label>Favorite color<input id="cf6" type="text"/></label>',
       '5of8': '<label>First name<input id="cf1" type="text"/></label><label>Last name<input id="cf2" type="text"/></label><label>Email<input id="cf3" type="email"/></label><label>Phone<input id="cf4" type="tel"/></label><label>City<input id="cf5" type="text"/></label><label>Favorite color<input id="cf6" type="text"/></label><label>Shoe size<input id="cf7" type="text"/></label><label>Why join<textarea id="cf8"></textarea></label>',
       '0': '<label>Favorite color<input id="cf1" type="text"/></label><label>Shoe size<input id="cf2" type="text"/></label>',
       'pw': '<label>First name<input id="cf1" type="text"/></label><label>Email<input id="cf2" type="email"/></label><label>Password<input id="cf3" type="password"/></label>',
@@ -1026,7 +1027,7 @@ try {
       preConsentCard.hasCard &&
       preConsentCard.text.includes('before we start') &&
       preConsentCard.text.includes('your saved list is never sent.') &&
-      preConsentCard.text.includes('you can see and erase your answers in memory.') &&
+      preConsentCard.text.includes('you can see and erase your answers in the memory tab.') &&
       preConsentCard.privacyHref === 'https://github.com/tilouc/tabwhisker/blob/main/PRIVACY.md' &&
       !preConsentCard.hasMiniForm &&
       !preConsentCard.hasChatInput &&
@@ -5015,6 +5016,71 @@ try {
     }));
     check('ask count: after filling all known fields shows all done', doneState.h2 === 'all done. read it before you send it.' && doneState.fieldState === 'done', JSON.stringify(doneState));
     await donePage.close();
+  }
+
+  // 5 known of 6: after filling 5 says "1 field left for you.", then manual 6th switches to "all done"
+  {
+    const leftPage = await browser.newPage();
+    leftPage.on('pageerror', (err) => problems.push(`left-page: ${err.message}`));
+    await leftPage.evaluateOnNewDocument(shim);
+    await leftPage.goto(`${origin}/count-page?mode=5of6`, { waitUntil: 'load' });
+    await leftPage.evaluate((mem) => {
+      localStorage.clear();
+      localStorage.setItem('local:consent', JSON.stringify({ version: 1, date: '2026-12-28T00:00:00.000Z' }));
+      localStorage.setItem('local:memory', JSON.stringify(mem));
+      localStorage.setItem('local:settings', JSON.stringify({ autofillMode: 'suggest', catProactive: true }));
+    }, countMem);
+    await leftPage.addScriptTag({ url: `${origin}/content.js` });
+    await pause(300);
+    await leftPage.evaluate(() => window.__harnessDeliver({ type: 'show-window' }));
+    await pause(750);
+    await leftPage.evaluate(() => {
+      for (const id of ['cf1', 'cf2', 'cf3', 'cf4', 'cf5']) {
+        const el = document.getElementById(id);
+        if (el) {
+          el.value = 'filled';
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+      }
+      const ch = new BroadcastChannel('tabwhisker-harness');
+      ch.postMessage({
+        kind: 'broadcast',
+        message: {
+          type: 'autofill-applied',
+          result: { ok: true, appliedCount: 5, skippedCount: 0, outcomes: [] },
+          remainingPlan: null,
+          source: 'memory',
+        },
+      });
+      ch.close();
+    });
+    await pause(650);
+    const lf = leftPage.frames().find((f) => f.url().startsWith(panelUrl));
+    const after5 = await lf.evaluate(() => ({
+      h2: document.querySelector('.here h2')?.textContent?.trim() ?? '',
+      fieldState: document.querySelector('[data-field-state]')?.getAttribute('data-field-state') ?? null,
+    }));
+    await leftPage.evaluate(() => {
+      const el = document.getElementById('cf6');
+      if (el) {
+        el.value = 'blue';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+    });
+    await pause(650);
+    const after6 = await lf.evaluate(() => ({
+      h2: document.querySelector('.here h2')?.textContent?.trim() ?? '',
+      fieldState: document.querySelector('[data-field-state]')?.getAttribute('data-field-state') ?? null,
+    }));
+    check(
+      'ask count: 5 of 6 filled says 1 field left for you, then manual 6th switches to all done',
+      after5.h2 === '1 field left for you.' &&
+        after5.fieldState === 'left' &&
+        after6.h2 === 'all done. read it before you send it.' &&
+        after6.fieldState === 'done',
+      JSON.stringify({ after5, after6 }),
+    );
+    await leftPage.close();
   }
 
   {
