@@ -3,12 +3,34 @@ import { buildParams, capabilitiesFor, FALLBACK_BETA, toMessages } from '~/llm/a
 import { buildBody as buildGoogleBody, readChunk as readGoogleChunk, toContents } from '~/llm/google';
 import { buildBody as buildOpenaiBody, readChunk as readOpenaiChunk, toChatMessages } from '~/llm/openai';
 import { createSseParser, describeHttpError } from '~/llm/sse';
-import { AUTOFILL_RESPONSE_SCHEMA } from '~/shared/autofill';
 import { matchesAny, matchKnown } from '~/shared/match';
-import { imagePart, textPart, type Request, type Turn } from '~/shared/types';
+import { textPart, type Request, type Turn } from '~/shared/types';
+
+const TEST_SCHEMA = {
+  name: 'test_plan',
+  schema: {
+    type: 'object',
+    additionalProperties: false,
+    required: ['actions'],
+    properties: {
+      actions: {
+        type: 'array',
+        items: {
+          type: 'object',
+          additionalProperties: false,
+          required: ['op', 'index'],
+          properties: {
+            op: { type: 'string' },
+            index: { type: 'integer' },
+          },
+        },
+      },
+    },
+  },
+};
 
 const turns: Turn[] = [
-  { role: 'user', parts: [textPart('what is this?'), imagePart('AAAA')] },
+  { role: 'user', parts: [textPart('what is this?'), textPart('more detail')] },
   { role: 'assistant', parts: [textPart('a cat.')] },
 ];
 
@@ -19,7 +41,6 @@ function request(overrides: Partial<Request> = {}): Request {
     apiKey: 'sk-ant-test',
     system: 'be useful.',
     turns,
-    effort: 'high',
     maxTokens: 16_000,
     ...overrides,
   };
@@ -78,8 +99,8 @@ describe('anthropic capabilities', () => {
 });
 
 describe('anthropic request body', () => {
-  it('asks for a readable thinking summary, prompt caching, and the chosen effort', () => {
-    const params = buildParams(request({ effort: 'low' }));
+  it('asks for a readable thinking summary, prompt caching, and fixed low effort', () => {
+    const params = buildParams(request());
     expect(params.thinking).toEqual({ type: 'adaptive', display: 'summarized' });
     expect(params.output_config).toEqual({ effort: 'low' });
     expect(params.system).toEqual([
@@ -91,10 +112,10 @@ describe('anthropic request body', () => {
   });
 
   it('attaches native json_schema output_config when jsonSchema is requested', () => {
-    const params = buildParams(request({ effort: 'low', jsonSchema: AUTOFILL_RESPONSE_SCHEMA }));
+    const params = buildParams(request({ jsonSchema: TEST_SCHEMA }));
     expect(params.output_config).toEqual({
       effort: 'low',
-      format: { type: 'json_schema', schema: AUTOFILL_RESPONSE_SCHEMA.schema },
+      format: { type: 'json_schema', schema: TEST_SCHEMA.schema },
     });
   });
 
@@ -123,7 +144,7 @@ describe('anthropic request body', () => {
         role: 'user',
         content: [
           { type: 'text', text: 'what is this?' },
-          { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: 'AAAA' } },
+          { type: 'text', text: 'more detail' },
         ],
       },
       { role: 'assistant', content: [{ type: 'text', text: 'a cat.' }] },
@@ -141,12 +162,9 @@ describe('openai request body', () => {
     expect(toChatMessages('   ', turns)[0]!.role).toBe('user');
   });
 
-  it('sends images as data urls and text-only turns as plain strings', () => {
+  it('joins text parts into plain strings', () => {
     const messages = toChatMessages('', turns);
-    expect(messages[0]!.content).toEqual([
-      { type: 'text', text: 'what is this?' },
-      { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AAAA', detail: 'auto' } },
-    ]);
+    expect(messages[0]!.content).toBe('what is this?\n\nmore detail');
     expect(messages[1]!.content).toBe('a cat.');
   });
 
@@ -160,14 +178,14 @@ describe('openai request body', () => {
 
   it('emits strict json_schema response_format when jsonSchema is requested', () => {
     const body = buildOpenaiBody(
-      request({ provider: 'openai', model: 'gpt-6.2-sol', jsonSchema: AUTOFILL_RESPONSE_SCHEMA }),
+      request({ provider: 'openai', model: 'gpt-6.2-sol', jsonSchema: TEST_SCHEMA }),
     );
     expect(body.response_format).toEqual({
       type: 'json_schema',
       json_schema: {
-        name: AUTOFILL_RESPONSE_SCHEMA.name,
+        name: TEST_SCHEMA.name,
         strict: true,
-        schema: AUTOFILL_RESPONSE_SCHEMA.schema,
+        schema: TEST_SCHEMA.schema,
       },
     });
   });
@@ -201,10 +219,11 @@ describe('google request body', () => {
     expect(toContents(turns).map((content) => content.role)).toEqual(['user', 'model']);
   });
 
-  it('sends images inline', () => {
-    expect(toContents(turns)[0]!.parts[1]).toEqual({
-      inlineData: { mimeType: 'image/jpeg', data: 'AAAA' },
-    });
+  it('sends text parts only', () => {
+    expect(toContents(turns)[0]!.parts).toEqual([
+      { text: 'what is this?' },
+      { text: 'more detail' },
+    ]);
   });
 
   it('carries the system prompt as a system instruction', () => {
@@ -220,7 +239,7 @@ describe('google request body', () => {
 
   it('emits responseMimeType and responseSchema (without additionalProperties) for structured outputs', () => {
     const body = buildGoogleBody(
-      request({ provider: 'google', model: 'gemini-4-hydrogen', jsonSchema: AUTOFILL_RESPONSE_SCHEMA }),
+      request({ provider: 'google', model: 'gemini-4-hydrogen', jsonSchema: TEST_SCHEMA }),
     );
     const cfg = body.generationConfig as Record<string, unknown>;
     expect(cfg.responseMimeType).toBe('application/json');
@@ -328,7 +347,6 @@ describe('custom openai-compatible endpoint', () => {
       baseUrl: 'http://localhost:11434/v1',
       system: 'Be concise.',
       turns: [{ role: 'user', parts: [textPart('hi')] }],
-      effort: 'low',
       maxTokens: 2048,
     });
     expect(body.max_tokens).toBe(2048);
@@ -341,7 +359,6 @@ describe('anthropic structured output schema normalization', () => {
     const params = buildParams(
       request({
         model: 'claude-sonnet-4-6',
-        effort: 'low',
         jsonSchema: {
           name: 'nested_test',
           schema: {
@@ -414,7 +431,6 @@ describe('anthropic structured output schema normalization', () => {
     const params = buildParams(
       request({
         model: 'claude-sonnet-4-6',
-        effort: 'low',
         jsonSchema: turnSchema,
       }),
     );
@@ -481,7 +497,6 @@ describe('turn role merging & custom openai compatibility', () => {
       baseUrl: 'http://localhost:11434/v1',
       system: 'Be concise.',
       turns: [{ role: 'user', parts: [textPart('hi')] }],
-      effort: 'low',
       maxTokens: 1024,
     });
     expect(customBody.stream_options).toBeUndefined();
@@ -492,7 +507,6 @@ describe('turn role merging & custom openai compatibility', () => {
       apiKey: 'sk-test',
       system: 'Be concise.',
       turns: [{ role: 'user', parts: [textPart('hi')] }],
-      effort: 'low',
       maxTokens: 1024,
     });
     expect(openaiBody.stream_options).toEqual({ include_usage: true });

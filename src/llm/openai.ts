@@ -1,10 +1,8 @@
 // openai (and openai-compatible endpoints like ollama, lm studio, openrouter,
 // groq, mistral, deepseek) over plain fetch to streaming chat-completions.
-// images travel as data urls, which is the form that endpoint takes.
 
 import { normalizeBaseUrl } from './models';
 import { appendRetryAfterHint, describeHttpError, readErrorBody, readSse } from './sse';
-import { toDataUrl } from '~/shared/image';
 import type { Request, StreamEvent, Turn, Usage } from '~/shared/types';
 
 export const OPENAI_BASE = 'https://api.openai.com/v1';
@@ -21,13 +19,9 @@ function buildAuthHeaders(apiKey: string, includeContentType: boolean): Record<s
   return headers;
 }
 
-type Content =
-  | { type: 'text'; text: string }
-  | { type: 'image_url'; image_url: { url: string; detail: 'auto' } };
-
 interface ChatMessage {
   role: 'system' | 'user' | 'assistant';
-  content: string | Content[];
+  content: string;
 }
 
 export function toChatMessages(system: string, turns: Turn[]): ChatMessage[] {
@@ -35,20 +29,10 @@ export function toChatMessages(system: string, turns: Turn[]): ChatMessage[] {
   if (system.trim()) messages.push({ role: 'system', content: system });
 
   for (const turn of turns) {
-    const onlyText = turn.parts.every((part) => part.kind === 'text');
-    if (onlyText) {
-      messages.push({
-        role: turn.role,
-        content: turn.parts.map((part) => (part.kind === 'text' ? part.text : '')).join('\n\n'),
-      });
-      continue;
-    }
-    const content: Content[] = turn.parts.map((part) =>
-      part.kind === 'text'
-        ? { type: 'text', text: part.text }
-        : { type: 'image_url', image_url: { url: toDataUrl(part.mediaType, part.base64), detail: 'auto' } },
-    );
-    messages.push({ role: turn.role, content });
+    messages.push({
+      role: turn.role,
+      content: turn.parts.map((part) => part.text).join('\n\n'),
+    });
   }
   return messages;
 }

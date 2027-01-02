@@ -14,14 +14,12 @@ import {
   emptyMemoryStore,
   loadMemory,
   MEMORY_KEY,
-  recordTabFilledValues,
   runOneTimeLegacyUpgrade,
-  savePendingRemember,
   upsertMemoryAnswer,
 } from '~/shared/memory';
 import { DEFAULT_SETTINGS, SETTINGS_KEY } from '~/shared/settings';
 import {
-  emptySolveSession,
+  emptyChatSession,
   emptyTabSession,
   loadTabSession,
   patchTabSession,
@@ -200,32 +198,14 @@ describe('consent storage and version gating', () => {
     localStored[SETTINGS_KEY] = settings;
 
     await patchTabSession(1, {
-      solve: {
-        ...emptySolveSession(),
-        note: 'draftquokka',
+      chat: {
+        ...emptyChatSession(),
+        draft: 'draftquokka',
         entries: [
           { id: 1, role: 'user', text: 'ou trouver un stage quokka' },
           { id: 2, role: 'assistant', text: 'voici une piste quokka' },
         ],
       },
-    });
-    await recordTabFilledValues(1, { memory: [{ value: '06 12 34 56 78', category: 'phone' }] });
-    await savePendingRemember(1, {
-      topDomain: 'jobs.example.fr',
-      submitted: true,
-      shownAfterSubmit: true,
-      updatedAt: Date.now(),
-      items: [
-        {
-          questionKey: 'self:city',
-          displayLabel: 'city',
-          personScope: 'self',
-          value: 'Lille',
-          checked: true,
-          isConflict: false,
-          mode: 'add',
-        },
-      ],
     });
 
     expect(JSON.stringify(sessionStored)).toContain('quokka');
@@ -235,25 +215,7 @@ describe('consent storage and version gating', () => {
     await chrome.storage.session.clear();
 
     // Simulate late writes from an open window or background helper while unconsented
-    await patchTabSession(1, { solve: { ...emptySolveSession(), note: 'latequokkadraft' } });
-    await recordTabFilledValues(1, { ai: ['latequokkafill'] });
-    await savePendingRemember(1, {
-      topDomain: 'jobs.example.fr',
-      submitted: true,
-      shownAfterSubmit: true,
-      updatedAt: Date.now(),
-      items: [
-        {
-          questionKey: 'self:city',
-          displayLabel: 'city',
-          personScope: 'self',
-          value: 'quokkacity',
-          checked: true,
-          isConflict: false,
-          mode: 'add',
-        },
-      ],
-    });
+    await patchTabSession(1, { chat: { ...emptyChatSession(), draft: 'latequokkadraft' } });
 
     expect(Object.keys(sessionStored)).toEqual([]);
     expect(JSON.stringify(sessionStored)).not.toContain('quokka');

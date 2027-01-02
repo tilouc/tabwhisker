@@ -5,22 +5,12 @@
 export const PROVIDERS = ['chrome-ai', 'anthropic', 'openai', 'google', 'custom'] as const;
 export type ProviderId = (typeof PROVIDERS)[number];
 
-export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-export type Effort = (typeof EFFORTS)[number];
-
-/** image bytes as base64, with no `data:` prefix. */
-export interface ImagePart {
-  kind: 'image';
-  mediaType: 'image/jpeg' | 'image/png' | 'image/webp';
-  base64: string;
-}
-
 export interface TextPart {
   kind: 'text';
   text: string;
 }
 
-export type Part = TextPart | ImagePart;
+export type Part = TextPart;
 
 export interface Turn {
   role: 'user' | 'assistant';
@@ -56,10 +46,8 @@ export interface Request {
   baseUrl?: string;
   system: string;
   turns: Turn[];
-  /** only honoured by providers that have the control. */
-  effort: Effort;
   maxTokens: number;
-  /** optional strict JSON Schema structured output (used by headless autofill). */
+  /** optional strict JSON Schema structured output (used by the agent in prompt 14). */
   jsonSchema?: StructuredOutputSchema;
   signal?: AbortSignal;
 }
@@ -68,14 +56,6 @@ export function textPart(text: string): TextPart {
   return { kind: 'text', text };
 }
 
-export function imagePart(base64: string, mediaType: ImagePart['mediaType'] = 'image/jpeg'): ImagePart {
-  return { kind: 'image', mediaType, base64 };
-}
-
 export function isProviderId(value: unknown): value is ProviderId {
   return typeof value === 'string' && (PROVIDERS as readonly string[]).includes(value);
-}
-
-export function isEffort(value: unknown): value is Effort {
-  return typeof value === 'string' && (EFFORTS as readonly string[]).includes(value);
 }

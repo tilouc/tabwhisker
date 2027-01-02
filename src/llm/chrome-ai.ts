@@ -12,10 +12,7 @@ export interface ChromeAiDownloadProgress {
   percent: number;
 }
 
-type PromptContentPart = { type: 'text'; value: string } | { type: 'image'; value: Blob };
-type PromptInput =
-  | string
-  | { role: 'user' | 'assistant'; content: string | PromptContentPart[] }[];
+type PromptInput = string;
 
 interface DownloadMonitorTarget {
   addEventListener?(
@@ -94,57 +91,6 @@ export async function checkChromeAiAvailability(): Promise<ChromeAiStatus> {
   return 'unavailable';
 }
 
-function base64ToBlob(base64: string, mediaType: string): Blob {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return new Blob([bytes], { type: mediaType });
-}
-
-function requestHasImages(request: Request): boolean {
-  return request.turns.some((turn) => turn.parts.some((part) => part.kind === 'image'));
-}
-
-function buildMultimodalPrompt(request: Request): {
-  initialPrompts: { role: 'system' | 'user' | 'assistant'; content: string | PromptContentPart[] }[];
-  lastPrompt: { role: 'user' | 'assistant'; content: PromptContentPart[] }[];
-} {
-  const initialPrompts: {
-    role: 'system' | 'user' | 'assistant';
-    content: string | PromptContentPart[];
-  }[] = [];
-  if (request.system.trim()) {
-    initialPrompts.push({ role: 'system', content: request.system.trim() });
-  }
-
-  const toParts = (parts: Request['turns'][number]['parts']): PromptContentPart[] => {
-    const out: PromptContentPart[] = [];
-    for (const part of parts) {
-      if (part.kind === 'text') {
-        if (part.text.trim()) out.push({ type: 'text', value: part.text });
-      } else {
-        out.push({ type: 'image', value: base64ToBlob(part.base64, part.mediaType) });
-      }
-    }
-    return out;
-  };
-
-  for (const turn of request.turns.slice(0, -1)) {
-    const content = toParts(turn.parts);
-    if (content.length) initialPrompts.push({ role: turn.role, content });
-  }
-
-  const finalTurn = request.turns[request.turns.length - 1];
-  const lastParts = finalTurn ? toParts(finalTurn.parts) : [];
-  const lastPrompt = lastParts.length
-    ? [{ role: finalTurn!.role, content: lastParts }]
-    : [{ role: 'user' as const, content: [{ type: 'text' as const, value: '' }] }];
-
-  return { initialPrompts, lastPrompt };
-}
-
 function flattenTurnsForPrompt(request: Request): {
   initialPrompts: { role: 'system' | 'user' | 'assistant'; content: string }[];
   lastPrompt: string;
@@ -156,7 +102,7 @@ function flattenTurnsForPrompt(request: Request): {
 
   const textOf = (parts: Request['turns'][number]['parts']): string =>
     parts
-      .map((part) => (part.kind === 'text' ? part.text : '[screenshot attached]'))
+      .map((part) => part.text)
       .join('\n\n')
       .trim();
 
@@ -217,42 +163,10 @@ function truncatePromptContent(content: string, maxChars: number): string {
   return content.length > maxChars ? content.slice(-maxChars) : content;
 }
 
-async function canUseMultimodalImage(api: LanguageModelGlobal): Promise<boolean> {
-  if (typeof api.availability !== 'function') return false;
-  try {
-    const status = normalizeAvailability(
-      await api.availability({ expectedInputs: [{ type: 'text' }, { type: 'image' }] }),
-    );
-    return status !== 'unavailable';
-  } catch {
-    return false;
-  }
-}
-
 async function createSessionWithFallback(
   api: LanguageModelGlobal,
   request: Request,
-  useMultimodal: boolean,
 ): Promise<{ session: PromptSession; lastPrompt: PromptInput }> {
-  if (useMultimodal) {
-    try {
-      const { initialPrompts, lastPrompt } = buildMultimodalPrompt(request);
-      const createOptions: Record<string, unknown> = {
-        expectedInputs: [{ type: 'text' }, { type: 'image' }],
-      };
-      if (initialPrompts.length) {
-        createOptions.initialPrompts = initialPrompts;
-      } else if (request.system.trim()) {
-        createOptions.systemPrompt = request.system.trim();
-      }
-      if (request.signal) createOptions.signal = request.signal;
-      const session = await api.create(createOptions);
-      return { session, lastPrompt };
-    } catch (err) {
-      if (isNotAllowedError(err)) throw normalizeCreateError(err);
-    }
-  }
-
   const { initialPrompts, lastPrompt } = flattenTurnsForPrompt(request);
   const createOptions: Record<string, unknown> = {};
   if (initialPrompts.length) {
@@ -315,8 +229,7 @@ export async function* streamChromeAi(request: Request): AsyncGenerator<StreamEv
   }
 
   let useConstraint = Boolean(request.jsonSchema?.schema);
-  let currentWantImages = requestHasImages(request) && (await canUseMultimodalImage(api));
-  let { session, lastPrompt } = await createSessionWithFallback(api, request, currentWantImages);
+  const { session, lastPrompt } = await createSessionWithFallback(api, request);
   try {
     while (true) {
       const promptOptions: { responseConstraint?: Record<string, unknown>; signal?: AbortSignal } = {};
@@ -350,12 +263,6 @@ export async function* streamChromeAi(request: Request): AsyncGenerator<StreamEv
         if (emittedAny || request.signal?.aborted) throw normalizeCreateError(err);
         if (useConstraint) {
           useConstraint = false;
-          continue;
-        }
-        if (currentWantImages) {
-          currentWantImages = false;
-          session.destroy?.();
-          ({ session, lastPrompt } = await createSessionWithFallback(api, request, false));
           continue;
         }
         throw normalizeCreateError(err);

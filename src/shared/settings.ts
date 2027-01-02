@@ -6,11 +6,11 @@
 
 import { DEFAULT_CUSTOM_BASE_URL, DEFAULT_MODELS, normalizeBaseUrl } from '~/llm/models';
 import { DEFAULT_ACCENT, normalizeHex } from './accent';
-import { isAutofillMode, type AutofillMode } from './autofill';
+import { isConsented } from './consent';
 import { isUiLanguage, type UiLanguage } from './i18n';
-import { coerceShortcuts, DEFAULT_SHORTCUTS, type ShortcutMap } from './shortcuts';
+import { coerceShortcuts, DEFAULT_SHORTCUTS, SHORTCUT_IDS, type ShortcutMap } from './shortcuts';
 import { sanitizeBlockedDomains } from './site-guard';
-import { isEffort, isProviderId, PROVIDERS, type Effort, type ProviderId } from './types';
+import { isProviderId, type ProviderId } from './types';
 
 export type ThemeMode = 'dark' | 'light';
 
@@ -18,18 +18,14 @@ export function isThemeMode(value: unknown): value is ThemeMode {
   return value === 'dark' || value === 'light';
 }
 
-export const DEFAULT_OVERLAY_OPACITY = 0.85;
 export const MAX_PROFILE_CHARS = 8000;
 
 export interface Settings {
   provider: ProviderId;
   /** free text per provider, so any id the key can reach works. */
   models: Record<ProviderId, string>;
-  /** optional fast/low-latency model per provider used for autofill & in-place refine. */
-  fastModels: Partial<Record<ProviderId, string>>;
   /** base URL for OpenAI-compatible `custom` provider (Ollama, LM Studio, OpenRouter, Groq…). */
   customBaseUrl: string;
-  effort: Effort;
   /** `auto` matches the language of the page or question. */
   replyLanguage: string;
   /** localized interface chrome language across 9 built-in locales. */
@@ -37,15 +33,11 @@ export interface Settings {
   /** interface color theme: `dark` or `light`. */
   theme: ThemeMode;
   accent: string;
-  /** `suggest` shows borders + Tab/button accept; `auto` fills immediately; `off` disables DOM snapshots. */
-  autofillMode: AutofillMode;
-  /** when true, tabwhisker looks for cookie banners and 3+ known form fields on its own. */
-  catProactive: boolean;
-  /** separate free-text notes sent ONLY when the user calls the AI; never populates memory rows automatically. */
+  /** separate free-text notes sent with every `ask` question; never populates memory rows automatically. */
   aiNotes: string;
-  /** user-editable keyboard shortcuts for direct page actions and overlay controls. */
+  /** user-editable keyboard shortcuts. */
   shortcuts: ShortcutMap;
-  /** extra user-blocked domains where tabwhisker never reads, captures, or autofills. */
+  /** extra user-blocked domains where tabwhisker never reads. */
   blockedDomains: string[];
 }
 
@@ -83,19 +75,34 @@ export const GEOMETRY_KEY = 'geometry';
 export const DEFAULT_SETTINGS: Settings = {
   provider: 'chrome-ai',
   models: { ...DEFAULT_MODELS },
-  fastModels: {},
   customBaseUrl: DEFAULT_CUSTOM_BASE_URL,
-  effort: 'high',
   replyLanguage: 'auto',
   uiLanguage: 'en',
   theme: 'dark',
   accent: DEFAULT_ACCENT,
-  autofillMode: 'suggest',
-  catProactive: true,
   aiNotes: '',
   shortcuts: { ...DEFAULT_SHORTCUTS },
   blockedDomains: [],
 };
+
+const VALID_SETTINGS_KEYS = new Set<string>(Object.keys(DEFAULT_SETTINGS));
+const VALID_SHORTCUT_KEYS = new Set<string>(SHORTCUT_IDS);
+
+/** detects legacy v1.0.0 settings keys (or removed shortcut ids) so they can be purged safely. */
+export function hasStaleSettingsKeys(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const input = raw as Record<string, unknown>;
+  for (const key of Object.keys(input)) {
+    if (!VALID_SETTINGS_KEYS.has(key)) return true;
+  }
+  const shortcuts = input.shortcuts;
+  if (shortcuts && typeof shortcuts === 'object' && !Array.isArray(shortcuts)) {
+    for (const key of Object.keys(shortcuts as Record<string, unknown>)) {
+      if (!VALID_SHORTCUT_KEYS.has(key)) return true;
+    }
+  }
+  return false;
+}
 
 export const DEFAULT_KEYS: Keys = {
   anthropic: '',
@@ -138,15 +145,8 @@ export function coerceSettings(raw: unknown): Settings {
   const rawInput = (raw ?? {}) as Record<string, unknown>;
   const input = (raw ?? {}) as Partial<Settings>;
   const models = (input.models ?? {}) as Partial<Record<ProviderId, string>>;
-  const rawFastModels = (input.fastModels ?? {}) as Partial<Record<ProviderId, string>>;
   const text = (value: unknown, fallback: string) =>
     typeof value === 'string' && value.trim() ? value.trim() : fallback;
-
-  const fastModels: Partial<Record<ProviderId, string>> = {};
-  for (const id of PROVIDERS) {
-    const val = rawFastModels[id];
-    if (typeof val === 'string' && val.trim()) fastModels[id] = val.trim();
-  }
 
   const normalizedBaseUrl = normalizeBaseUrl(
     typeof input.customBaseUrl === 'string' ? input.customBaseUrl : undefined,
@@ -166,21 +166,12 @@ export function coerceSettings(raw: unknown): Settings {
       custom: text(models.custom, DEFAULT_MODELS.custom),
       'chrome-ai': text(models['chrome-ai'], DEFAULT_MODELS['chrome-ai']),
     },
-    fastModels,
     customBaseUrl: normalizedBaseUrl || DEFAULT_CUSTOM_BASE_URL,
-    effort: isEffort(input.effort) ? input.effort : DEFAULT_SETTINGS.effort,
     replyLanguage: text(input.replyLanguage, DEFAULT_SETTINGS.replyLanguage),
     uiLanguage: isUiLanguage(input.uiLanguage) ? input.uiLanguage : DEFAULT_SETTINGS.uiLanguage,
     theme: isThemeMode(input.theme) ? input.theme : DEFAULT_SETTINGS.theme,
     accent:
       normalizeHex(typeof input.accent === 'string' ? input.accent : '') ?? DEFAULT_SETTINGS.accent,
-    autofillMode: isAutofillMode(input.autofillMode)
-      ? input.autofillMode
-      : DEFAULT_SETTINGS.autofillMode,
-    catProactive:
-      typeof rawInput.catProactive === 'boolean'
-        ? rawInput.catProactive
-        : DEFAULT_SETTINGS.catProactive,
     aiNotes,
     shortcuts: coerceShortcuts(input.shortcuts),
     blockedDomains: sanitizeBlockedDomains(input.blockedDomains),
@@ -494,7 +485,6 @@ function cloneSettings(s: Settings): Settings {
   return {
     ...s,
     models: { ...s.models },
-    fastModels: { ...s.fastModels },
     shortcuts: { ...s.shortcuts },
     blockedDomains: [...s.blockedDomains],
   };
@@ -549,7 +539,11 @@ export async function loadSettings(): Promise<Settings> {
   if (useCache && settingsInFlight) return cloneSettings(await settingsInFlight);
   const run = (async () => {
     const stored = await chrome.storage.local.get(SETTINGS_KEY);
-    const coerced = coerceSettings(stored[SETTINGS_KEY]);
+    const raw = stored[SETTINGS_KEY];
+    const coerced = coerceSettings(raw);
+    if (raw !== undefined && hasStaleSettingsKeys(raw) && (await isConsented())) {
+      await chrome.storage.local.set({ [SETTINGS_KEY]: coerced }).catch(() => {});
+    }
     if (useCache) cachedSettings = coerced;
     return coerced;
   })();

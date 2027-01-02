@@ -7,7 +7,6 @@ import {
   FRAME_CHANNEL,
   isFrameMessage,
   isHostMessage,
-  isValidCircleRect,
   isValidMountNonce,
   isValidShortcutAction,
 } from '~/shared/protocol';
@@ -16,7 +15,6 @@ import {
   coerceMemoryStore,
   emptyMemoryStore,
   looksLikeSensitiveValue,
-  matchFieldFromMemory,
   upsertMemoryAnswer,
 } from '~/shared/memory';
 
@@ -123,22 +121,15 @@ describe('security: protocol message & settings coercion validation', () => {
     ).toBe(false);
   });
 
-  it('validates mount nonces, shortcut actions, and circle rects', () => {
+  it('validates mount nonces and shortcut actions', () => {
     expect(isValidMountNonce('0123456789abcdef0123456789abcdef')).toBe(true);
     expect(isValidMountNonce('short')).toBe(false);
     expect(isValidMountNonce('ZZZZ56789abcdef0123456789abcdef0')).toBe(false);
 
-    expect(isValidShortcutAction('catAction')).toBe(true);
-    expect(isValidShortcutAction('editSuggestion')).toBe(true);
+    expect(isValidShortcutAction('toggleWindow')).toBe(true);
+    expect(isValidShortcutAction('catAction')).toBe(false);
     expect(isValidShortcutAction('autofillPage')).toBe(false);
     expect(isValidShortcutAction('__proto__')).toBe(false);
-
-    expect(
-      isValidCircleRect({ x: 10, y: 10, width: 50, height: 50, viewportWidth: 1280, viewportHeight: 800 }),
-    ).toBe(true);
-    expect(
-      isValidCircleRect({ x: 10, y: 10, width: 0, height: 50, viewportWidth: 1280, viewportHeight: 800 }),
-    ).toBe(false);
   });
 
   it('sanitizes CSS accent hex values during settings coercion', () => {
@@ -197,12 +188,7 @@ describe('security: expanded sensitive field, destructive button & memory guards
     const cleaned = coerceMemoryStore(poisonedStorage);
     expect(Object.prototype.hasOwnProperty.call(cleaned.entries, '__proto__')).toBe(false);
     expect(cleaned.entries['self:name']).toBeUndefined();
-
-    const match = matchFieldFromMemory(
-      { kind: 'text', inputType: 'text', label: 'Number', section: 'Credit Card Details' },
-      store,
-      { topLevelDomain: 'shop.example.com', allowMemory: true },
-    );
-    expect(match).toBeNull();
+    expect('sitePreferences' in cleaned).toBe(false);
+    expect('ignoredSites' in cleaned).toBe(false);
   });
 });

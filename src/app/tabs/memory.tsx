@@ -49,7 +49,7 @@ export function MemoryTab({ lang }: { lang: UiLanguage }): JSX.Element {
   const [confirmErase, setConfirmErase] = useState(false);
 
   const totalAnswers = countMemoryAnswers(mem.memory);
-  const hasMemoryToErase = totalAnswers > 0 || mem.memory.ignoredSites.length > 0;
+  const hasMemoryToErase = totalAnswers > 0;
 
   const filteredEntries = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -276,27 +276,6 @@ export function MemoryTab({ lang }: { lang: UiLanguage }): JSX.Element {
 
         {hasMemoryToErase ? (
           <div className="mem-foot">
-            {mem.memory.ignoredSites.length > 0 ? (
-              <div className="mem-ignored" data-memory-ignored-sites>
-                <h3>{t(lang, 'memory.ignoredSites')}</h3>
-                <div className="mem-ignored-list">
-                  {mem.memory.ignoredSites.map((domain) => (
-                    <div key={domain} className="mem-ignored-row">
-                      <span>{domain}</span>
-                      <button
-                        type="button"
-                        className="say"
-                        data-action="memory-allow-site"
-                        onClick={() => void mem.allowSite(domain)}
-                      >
-                        {t(lang, 'memory.allowAgain')}
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
             <div className="mem-erase-row">
               {confirmErase ? (
                 <>

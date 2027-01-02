@@ -1,8 +1,0 @@
-{
-  "contextMenuAskSelection": {
-    "message": "tabwhisker に「%s」について聞く"
-  },
-  "contextMenuFillWholePage": {
-    "message": "ページ全体に入力"
-  }
-}

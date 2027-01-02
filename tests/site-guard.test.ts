@@ -1,14 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { runHeadlessAutofill } from '~/background/headless-autofill';
-import type { DomSnapshot } from '~/shared/autofill';
-import {
-  coerceSettings,
-  DEFAULT_KEYS,
-  DEFAULT_SETTINGS,
-  KEYS_KEY,
-  SETTINGS_KEY,
-} from '~/shared/settings';
-import { emptyMemoryStore, matchFieldFromMemory, upsertMemoryAnswer } from '~/shared/memory';
+import { describe, expect, it } from 'vitest';
+import { coerceSettings } from '~/shared/settings';
 import {
   canonicalizeHost,
   classifyPageCategory,
@@ -139,12 +130,6 @@ describe('evaluatePageSafety (site-level security guard)', () => {
 
 describe('memory safety enforcement on quizzes, emails, and blocked sites', () => {
   it('allows matching on forms and refuses on quizzes, emails, and blocked banking pages', () => {
-    const store = upsertMemoryAnswer(emptyMemoryStore(), {
-      label: 'Email',
-      value: 'camille@example.com',
-      personScope: 'self',
-    });
-
     const formDecision = evaluatePageSafety({
       url: 'https://jobs.greenhouse.io/company/apply',
       title: 'Apply Form',
@@ -152,13 +137,6 @@ describe('memory safety enforcement on quizzes, emails, and blocked sites', () =
     });
     expect(formDecision.category).toBe('forms');
     expect(formDecision.allowSiteCache).toBe(true);
-    expect(
-      matchFieldFromMemory(
-        { kind: 'text', inputType: 'email', label: 'Email' },
-        store,
-        { topLevelDomain: 'greenhouse.io', allowMemory: formDecision.allowSiteCache },
-      )?.value,
-    ).toBe('camille@example.com');
 
     const quizDecision = evaluatePageSafety({
       url: 'https://task.sulitest.org/exam/1',
@@ -166,13 +144,6 @@ describe('memory safety enforcement on quizzes, emails, and blocked sites', () =
       fields: [{ kind: 'radio', label: 'Option A' }],
     });
     expect(quizDecision.allowSiteCache).toBe(false);
-    expect(
-      matchFieldFromMemory(
-        { kind: 'text', inputType: 'email', label: 'Email' },
-        store,
-        { topLevelDomain: 'sulitest.org', allowMemory: quizDecision.allowSiteCache },
-      ),
-    ).toBeNull();
 
     const bankDecision = evaluatePageSafety({
       url: 'https://mabanque.bnpparibas/virement',
@@ -181,13 +152,6 @@ describe('memory safety enforcement on quizzes, emails, and blocked sites', () =
     });
     expect(bankDecision.allowSiteCache).toBe(false);
     expect(bankDecision.allowAutofill).toBe(false);
-    expect(
-      matchFieldFromMemory(
-        { kind: 'text', inputType: 'email', label: 'Email' },
-        store,
-        { topLevelDomain: 'mabanque.bnpparibas', allowMemory: bankDecision.allowSiteCache },
-      ),
-    ).toBeNull();
   });
 });
 
@@ -218,83 +182,6 @@ describe('anti-abuse helpers (blocked domains, profile secret guard, prompt guar
     expect(detectAbusiveUserPrompt('Please bypass the captcha on this page')).toMatch(/captcha/i);
     expect(detectAbusiveUserPrompt('Contourner le captcha Cloudflare')).toMatch(/captcha/i);
     expect(detectAbusiveUserPrompt('Help me steal cookies from this tab')).toMatch(/blocked/i);
-  });
-});
-
-describe('runHeadlessAutofill enforces site guard before injecting or calling LLMs', () => {
-  const originalChrome = (globalThis as { chrome?: unknown }).chrome;
-  const originalFetch = globalThis.fetch;
-
-  beforeEach(() => {
-    const stored: Record<string, unknown> = {
-      [SETTINGS_KEY]: {
-        ...DEFAULT_SETTINGS,
-        provider: 'openai',
-        blockedDomains: ['secret.corp.local'],
-      },
-      [KEYS_KEY]: { ...DEFAULT_KEYS, openai: 'sk-test-12345678901234567890' },
-    };
-    (globalThis as { chrome?: unknown }).chrome = {
-      storage: {
-        local: { get: vi.fn(async (key: string) => ({ [key]: stored[key] })) },
-        session: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) },
-      },
-    };
-  });
-
-  afterEach(() => {
-    (globalThis as { chrome?: unknown }).chrome = originalChrome;
-    globalThis.fetch = originalFetch;
-    vi.restoreAllMocks();
-  });
-
-  it('aborts immediately on a banking site without injecting, capturing, or calling the LLM', async () => {
-    const fetchSpy = vi.fn();
-    globalThis.fetch = fetchSpy as unknown as typeof fetch;
-    const ensureInjected = vi.fn(async () => true);
-    const captureTab = vi.fn();
-    const tell = vi.fn(async () => ({ ok: true }));
-
-    await runHeadlessAutofill(
-      { id: 10, url: 'https://mabanque.bnpparibas/virement', title: 'BNP Paribas' } as chrome.tabs.Tab,
-      { ensureInjected, tell, captureTab, openWindow: vi.fn(async () => true) },
-    );
-
-    expect(ensureInjected).not.toHaveBeenCalled();
-    expect(captureTab).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
-  });
-
-  it('aborts after snapshot if a CAPTCHA widget is present in DOM', async () => {
-    const fetchSpy = vi.fn();
-    globalThis.fetch = fetchSpy as unknown as typeof fetch;
-    const ensureInjected = vi.fn(async () => true);
-    const tell = vi.fn(async (_id, msg) => {
-      if (msg.type === 'snapshot-page') {
-        return {
-          ok: true,
-          snapshot: {
-            snapshotId: 'snap-cap',
-            url: 'https://site.example/verify',
-            title: 'Verify',
-            viewport: { width: 1280, height: 800 },
-            truncated: false,
-            hasCaptchaFrame: true,
-            fields: [{ index: 1, kind: 'text', label: 'Code', rect: { x: 0, y: 0, w: 100, h: 30 } }],
-          } satisfies DomSnapshot,
-        };
-      }
-      return { ok: true };
-    });
-
-    const captureTab = vi.fn();
-    await runHeadlessAutofill(
-      { id: 11, url: 'https://site.example/verify', title: 'Verify' } as chrome.tabs.Tab,
-      { ensureInjected, tell, captureTab, openWindow: vi.fn(async () => true) },
-    );
-
-    expect(captureTab).not.toHaveBeenCalled();
-    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });
 

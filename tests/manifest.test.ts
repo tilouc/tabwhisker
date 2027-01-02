@@ -40,18 +40,9 @@ describe('manifest', () => {
     expect(manifest.background.type).toBe('module');
   });
 
-  it('declares active shortcuts for window toggle, capture, and cat action within chrome’s 4-suggested-key cap', () => {
-    expect(Object.keys(manifest.commands).sort()).toEqual([
-      'capture',
-      'cat-action',
-      'toggle-window',
-    ]);
-    expect(manifest.commands['cat-action']?.suggested_key?.default).toBe('Alt+C');
-    expect(manifest.commands['cat-action']?.suggested_key?.mac).toBe('Alt+C');
-    const suggestedCount = Object.values(manifest.commands).filter(
-      (entry) => Boolean(entry.suggested_key),
-    ).length;
-    expect(suggestedCount).toBeLessThanOrEqual(4);
+  it('declares only the toggle-window command', () => {
+    expect(Object.keys(manifest.commands)).toEqual(['toggle-window']);
+    expect(manifest.commands['toggle-window']?.suggested_key?.default).toBe('Alt+Shift+W');
   });
 
   it('exposes only panel.html using dynamic URLs to block static fingerprinting and embedding', () => {
@@ -75,11 +66,12 @@ describe('manifest', () => {
   it('keeps default manifest chrome-web-store safe with minimal permissions', () => {
     expect([...manifest.permissions].sort()).toEqual([
       'activeTab',
-      'contextMenus',
       'scripting',
       'storage',
     ]);
     expect(manifest.optional_permissions ?? []).not.toContain('debugger');
+    expect(manifest.default_locale).toBeUndefined();
+    expect(existsSync('public/_locales')).toBe(false);
     expect(manifest.description).toBe(EXPECTED_DESCRIPTION);
     expect(pkg.description).toBe(EXPECTED_DESCRIPTION);
   });
@@ -106,13 +98,11 @@ describe('manifest', () => {
       writeFileSync(join(dir, 'background.js'), 'console.log("ok");\n');
       const { buffer, entries } = buildZipBuffer(dir);
       expect(entries).toEqual(['background.js', 'manifest.json']);
-      // Check PKZIP local file header signature at byte 0 and EOCD near end
       expect(buffer.readUInt32LE(0)).toBe(0x04034b50);
       const eocdOffset = buffer.length - 22;
       expect(buffer.readUInt32LE(eocdOffset)).toBe(0x06054b50);
       expect(buffer.readUInt16LE(eocdOffset + 10)).toBe(2);
 
-      // Verify first entry decompresses cleanly with node:zlib
       const nameLen = buffer.readUInt16LE(26);
       const extraLen = buffer.readUInt16LE(28);
       const compSize = buffer.readUInt32LE(18);
@@ -120,7 +110,6 @@ describe('manifest', () => {
       const inflated = inflateRawSync(buffer.subarray(dataStart, dataStart + compSize)).toString('utf8');
       expect(inflated).toBe('console.log("ok");\n');
 
-      // Reject forbidden files (.map, secrets, tests)
       writeFileSync(join(dir, 'background.js.map'), '{}');
       expect(() => buildZipBuffer(dir)).toThrow(/\.map/i);
       rmSync(join(dir, 'background.js.map'));
@@ -133,21 +122,6 @@ describe('manifest', () => {
       expect(() => buildZipBuffer(dir)).toThrow(/test/i);
     } finally {
       rmSync(dir, { recursive: true, force: true });
-    }
-  });
-
-  it('declares default_locale and localized context menu messages for all 9 locales', () => {
-    expect(manifest.default_locale).toBe('en');
-    expect(manifest.description?.length ?? 0).toBeLessThanOrEqual(132);
-    for (const locale of ['en', 'fr', 'es', 'de', 'it', 'pt_BR', 'ja', 'ko', 'zh_CN']) {
-      const file = `public/_locales/${locale}/messages.json`;
-      expect(existsSync(file), file).toBe(true);
-      const messages = JSON.parse(readFileSync(file, 'utf8')) as Record<string, { message?: string }>;
-      for (const key of ['contextMenuAskSelection', 'contextMenuFillWholePage']) {
-        expect(messages[key]?.message?.trim().length, `${locale}.${key}`).toBeGreaterThan(0);
-      }
-      expect(messages.contextMenuFillThisScreen).toBeUndefined();
-      expect(messages.contextMenuAskSelection?.message).toContain('%s');
     }
   });
 });

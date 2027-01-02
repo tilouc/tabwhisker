@@ -1,4 +1,4 @@
-// settings section 4: all 8 editable keyboard shortcuts.
+// settings section: editable keyboard shortcuts.
 
 import { useCallback, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { IconChevronRight, IconClose } from '~/app/components/icons';
@@ -37,8 +37,7 @@ export function ShortcutsSettingsSection({
         !event.ctrlKey &&
         !event.altKey &&
         !event.shiftKey &&
-        !event.metaKey &&
-        meta.id !== 'dismissSuggestion'
+        !event.metaKey
       ) {
         setRecordingId(null);
         setShortcutNotice(null);

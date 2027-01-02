@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_MODELS,
-  fastModelFor,
   hasKey,
   isLocalBaseUrl,
   keyFor,
@@ -13,9 +12,7 @@ import {
   normalizeBaseUrl,
   PROVIDER_LABELS,
   providerReadiness,
-  supportsEffort,
 } from '~/llm/models';
-import { findPrice } from '~/shared/pricing';
 import { PROVIDERS } from '~/shared/types';
 
 describe('provider tables', () => {
@@ -33,24 +30,6 @@ describe('provider tables', () => {
       expect(MODEL_SUGGESTIONS[provider]).toContain(DEFAULT_MODELS[provider]);
     }
   });
-
-  it('knows the price of every hosted cloud default, and leaves local providers unpriced', () => {
-    for (const provider of PROVIDERS) {
-      if (provider === 'custom' || provider === 'chrome-ai') {
-        expect(findPrice(provider, DEFAULT_MODELS[provider]), provider).toBeNull();
-      } else {
-        expect(findPrice(provider, DEFAULT_MODELS[provider]), provider).not.toBeNull();
-      }
-    }
-  });
-});
-
-describe('supportsEffort', () => {
-  it('is on for anthropic only, per the spec', () => {
-    expect(supportsEffort('anthropic')).toBe(true);
-    expect(supportsEffort('openai')).toBe(false);
-    expect(supportsEffort('google')).toBe(false);
-  });
 });
 
 describe('modelFor', () => {
@@ -61,15 +40,6 @@ describe('modelFor', () => {
   it('falls back to the default when the field is blank or missing', () => {
     expect(modelFor({ anthropic: '   ' }, 'anthropic')).toBe(DEFAULT_MODELS.anthropic);
     expect(modelFor({}, 'google')).toBe(DEFAULT_MODELS.google);
-  });
-});
-
-describe('fastModelFor', () => {
-  it('routes to the configured fast model and falls back to the main model when blank', () => {
-    const models = { anthropic: 'claude-opus-5-5', openai: 'gpt-6.2-sol' };
-    expect(fastModelFor(models, { anthropic: 'claude-haiku-5-5' }, 'anthropic')).toBe('claude-haiku-5-5');
-    expect(fastModelFor(models, { anthropic: '   ' }, 'anthropic')).toBe('claude-opus-5-5');
-    expect(fastModelFor(models, {}, 'openai')).toBe('gpt-6.2-sol');
   });
 });
 

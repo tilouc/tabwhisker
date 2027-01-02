@@ -15,9 +15,10 @@ import {
 } from 'react';
 import { CatMark } from '~/app/components/cat-mark';
 import { IconClose } from '~/app/components/icons';
-import { ChatTab, type ChatSeed, type PageFieldCountState, type SolveHandle } from '~/app/tabs/chat';
-import { MemoryTab } from '~/app/tabs/memory';
 import { preloadSettingsAndKeys, SettingsProvider, useSettings } from '~/app/state/settings';
+import { ChatTab } from '~/app/tabs/chat';
+import { MemoryTab } from '~/app/tabs/memory';
+import { providerReadiness } from '~/llm/models';
 import { BUILD_ID, isStaleWorkerBuild } from '~/shared/build-id';
 import {
   CONSENT_KEY,
@@ -26,25 +27,19 @@ import {
   loadConsent,
   PRIVACY_URL,
 } from '~/shared/consent';
-import { quoteSelection } from '~/llm/prompts';
-import { providerReadiness } from '~/llm/models';
 import { t, type I18nKey, type UiLanguage } from '~/shared/i18n';
-import { MEMORY_KEY } from '~/shared/memory';
-import { loadSettings, scaleByZoom, SETTINGS_KEY } from '~/shared/settings';
-import { formatShortcutDisplay, matchesShortcut } from '~/shared/shortcuts';
 import {
   FRAME_CHANNEL,
   isHostMessage,
   isValidMountNonce,
-  type FieldCountReply,
   type FrameMessage,
   type GestureMode,
   type PageStatusReply,
   type PanelReadyReply,
-  type Pending,
   type RuntimeMessage,
-  type TriggeredShortcutAction,
 } from '~/shared/protocol';
+import { loadSettings, scaleByZoom } from '~/shared/settings';
+import { formatShortcutDisplay, matchesShortcut } from '~/shared/shortcuts';
 import type { PageGuardDecision } from '~/shared/site-guard';
 import {
   emptyTabSession,
@@ -66,8 +61,6 @@ const TABS: { id: PanelTabId; labelKey: I18nKey }[] = [
 ];
 
 function toHost(message: FrameMessage): void {
-  // parent page origin can be any http(s) site, so '*' is required upward;
-  // messages contain only non-sensitive window geometry/gesture commands.
   window.parent.postMessage(message, '*');
 }
 
@@ -120,12 +113,6 @@ function initTabZoom(): void {
 
 let activeGestureCleanup: (() => void) | null = null;
 
-/**
- * runs a drag or a resize and reports the offset to the content script that
- * owns the window. screen coordinates match across the iframe boundary and are
- * scaled by the tab zoom factor; clientX/clientY let the host continue tracking
- * on its sheet if the pointer leaves the iframe before capture engages.
- */
 function startGesture(event: ReactPointerEvent<HTMLElement>, mode: GestureMode): void {
   if (event.button !== 0) return;
   activeGestureCleanup?.();
@@ -190,7 +177,6 @@ function isFramedWindow(): boolean {
 type FrameAuthResult =
   | {
       status: 'authorized';
-      initialPending: Pending | null;
       tabId: number | null;
       initialSession: TabSessionState;
     }
@@ -264,7 +250,6 @@ function authenticateFramedMount(): Promise<FrameAuthResult> {
                 : await loadTabSession(tabId).catch(() => emptyTabSession());
             finish({
               status: 'authorized',
-              initialPending: parsed,
               tabId,
               initialSession,
             });
@@ -365,7 +350,6 @@ export function App(): JSX.Element {
         if (alive) {
           setAuth({
             status: 'authorized',
-            initialPending: null,
             tabId,
             initialSession,
           });
@@ -388,7 +372,6 @@ export function App(): JSX.Element {
     <SettingsProvider>
       <TabwhiskerShell
         isFramed={isFramed}
-        initialPending={auth.initialPending}
         tabId={auth.tabId}
         initialSession={auth.initialSession}
       />
@@ -455,12 +438,10 @@ function ConsentCard({
 
 function TabwhiskerShell({
   isFramed,
-  initialPending,
   tabId,
   initialSession,
 }: {
   isFramed: boolean;
-  initialPending: Pending | null;
   tabId: number | null;
   initialSession: TabSessionState;
 }): JSX.Element {
@@ -474,18 +455,7 @@ function TabwhiskerShell({
   const [consentLoaded, setConsentLoaded] = useState(false);
   const [consented, setConsented] = useState(false);
   const [tab, setTab] = useState<PanelTabId>(() => initialSession.tab);
-  const [guidanceCount, setGuidanceCount] = useState(0);
   const [pageGuard, setPageGuard] = useState<PageGuardDecision | null>(null);
-  const [fieldCount, setFieldCount] = useState<PageFieldCountState>({
-    status: 'loading',
-    known: 0,
-    total: 0,
-  });
-  const [justFilledAll, setJustFilledAll] = useState(false);
-  const [chatSeed, setChatSeed] = useState<ChatSeed>({ prompt: '', nonce: 0 });
-  const solveRef = useRef<SolveHandle | null>(null);
-  const consumedInitialRef = useRef(false);
-  const countSeqRef = useRef(0);
   const tabRefs = useRef<Record<PanelTabId, HTMLButtonElement | null>>({
     chat: null,
     memory: null,
@@ -543,9 +513,6 @@ function TabwhiskerShell({
       if (!nextOk) {
         setTab('chat');
         setPageGuard(null);
-        setGuidanceCount(0);
-        setFieldCount({ status: 'loading', known: 0, total: 0 });
-        setJustFilledAll(false);
       }
     };
     chrome.storage?.onChanged?.addListener?.(onChanged);
@@ -563,127 +530,24 @@ function TabwhiskerShell({
     [consented, tabId],
   );
 
-  const register = useCallback((handle: SolveHandle | null) => {
-    solveRef.current = handle;
-  }, []);
-
   useEffect(() => {
     if (!isFramed) toHost({ channel: FRAME_CHANNEL, type: 'ready' });
   }, [isFramed]);
 
-  const applyPending = useCallback(
-    (pending: Pending | null) => {
-      if (!pending) return;
-
-      if (pending.quote) {
-        const { text, pageTitle, pageUrl } = pending.quote;
-        selectTab('chat');
-        setChatSeed((current) => ({
-          nonce: current.nonce + 1,
-          prompt: quoteSelection(text, pageTitle, pageUrl),
-          autoSubmit: false,
-        }));
-      }
-      for (const command of pending.commands) {
-        if (command === 'capture' || command === 'cat-action') {
-          selectTab('chat');
-        }
-        setTimeout(() => solveRef.current?.run(command), 0);
-      }
-    },
-    [selectTab],
-  );
-
-  const drain = useCallback(async () => {
-    const pending = (await chrome.runtime
-      .sendMessage({ type: 'panel-ready' } satisfies RuntimeMessage)
-      .catch(() => null)) as PanelReadyReply | null;
-    if (!pending || pending.authorized === false) return;
-    if (maybeReloadStaleWorker(pending.buildId)) return;
-    if (consented) applyPending(pending);
-  }, [applyPending, consented]);
-
-  // page guard + shared local field count
-  const refreshFieldCount = useCallback(() => {
-    if (!consentLoaded || !consented) return;
-    const seq = (countSeqRef.current += 1);
-    chrome.runtime
-      .sendMessage({ type: 'count-page-fields' } satisfies RuntimeMessage)
-      .then((reply: FieldCountReply | undefined) => {
-        if (seq !== countSeqRef.current) return;
-        if (reply && reply.ok) {
-          if (reply.status !== 'ok' || reply.known > 0) {
-            setJustFilledAll(false);
-          }
-          setFieldCount({
-            status: reply.status,
-            known: reply.known,
-            total: reply.total,
-            ...(reply.blockedReason ? { blockedReason: reply.blockedReason } : {}),
-            ...(reply.hasLargeIframe ? { hasLargeIframe: true } : {}),
-          });
-        } else {
-          setFieldCount({ status: 'unavailable', known: 0, total: 0 });
-        }
-      })
-      .catch(() => {
-        if (seq !== countSeqRef.current) return;
-        setFieldCount({ status: 'unavailable', known: 0, total: 0 });
-      });
-  }, [consentLoaded, consented]);
-
+  // mirror the toggle-window shortcut inside the iframe too.
   useEffect(() => {
-    if (!consentLoaded || !consented) return;
-    if (!consumedInitialRef.current) {
-      consumedInitialRef.current = true;
-      if (initialPending) {
-        applyPending(initialPending);
-      } else {
-        void drain();
-      }
-    }
-    const onRuntime = (message: RuntimeMessage): undefined => {
-      if (message.type === 'ui-poke') void drain();
-      else if (message.type === 'guidance-state') setGuidanceCount(message.count);
-      else if (
-        message.type === 'autofill-applied' &&
-        message.result?.appliedCount > 0 &&
-        !message.remainingPlan
-      ) {
-        setJustFilledAll(true);
-        refreshFieldCount();
-      }
-      return undefined;
-    };
-    chrome.runtime.onMessage.addListener(onRuntime);
-    return () => chrome.runtime.onMessage.removeListener(onRuntime);
-  }, [applyPending, consentLoaded, consented, drain, initialPending, refreshFieldCount]);
-
-  // mirror user-customized modifier shortcuts inside the iframe too.
-  useEffect(() => {
-    const actions: readonly TriggeredShortcutAction[] = [
-      'catAction',
-      'editSuggestion',
-      'circleSelect',
-      'toggleWindow',
-      'capture',
-      'undoAutofill',
-    ];
     const onKeyDown = (event: KeyboardEvent): void => {
       if (!event.isTrusted) return;
       if (event.repeat) return;
       if (!event.ctrlKey && !event.altKey && !event.metaKey) return;
       if (document.querySelector('[data-shortcut][aria-pressed="true"]')) return;
-      for (const action of actions) {
-        const binding = settings.shortcuts[action];
-        if (binding && matchesShortcut(event, binding)) {
-          event.preventDefault();
-          event.stopImmediatePropagation();
-          chrome.runtime
-            .sendMessage({ type: 'shortcut-triggered', action } satisfies RuntimeMessage)
-            .catch(() => {});
-          return;
-        }
+      const binding = settings.shortcuts.toggleWindow;
+      if (binding && matchesShortcut(event, binding)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        chrome.runtime
+          .sendMessage({ type: 'shortcut-triggered', action: 'toggleWindow' } satisfies RuntimeMessage)
+          .catch(() => {});
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
@@ -704,47 +568,18 @@ function TabwhiskerShell({
         .catch(() => {});
     };
     refreshPageStatus();
-    if (tab === 'chat') refreshFieldCount();
-    const onFocus = () => {
-      refreshPageStatus();
-      if (tab === 'chat') refreshFieldCount();
-    };
+    const onFocus = () => refreshPageStatus();
     const onVis = () => {
-      if (document.visibilityState === 'visible') onFocus();
-    };
-    const onHostMessage = (event: MessageEvent) => {
-      if (event.source !== window.parent) return;
-      if (isHostMessage(event.data) && event.data.type === 'fields-dirty' && tab === 'chat') {
-        refreshFieldCount();
-      }
-    };
-    const onStorage = (
-      changes: Record<string, chrome.storage.StorageChange>,
-      areaName: string,
-    ) => {
-      if (areaName !== 'local') return;
-      if (MEMORY_KEY in changes || SETTINGS_KEY in changes) {
-        if (tab === 'chat') refreshFieldCount();
-      }
+      if (document.visibilityState === 'visible') refreshPageStatus();
     };
     window.addEventListener('focus', onFocus);
     document.addEventListener('visibilitychange', onVis);
-    window.addEventListener('message', onHostMessage);
-    chrome.storage?.onChanged?.addListener?.(onStorage);
     return () => {
       alive = false;
       window.removeEventListener('focus', onFocus);
       document.removeEventListener('visibilitychange', onVis);
-      window.removeEventListener('message', onHostMessage);
-      chrome.storage?.onChanged?.removeListener?.(onStorage);
     };
-  }, [consentLoaded, consented, settings.blockedDomains, settings.autofillMode, tab, refreshFieldCount]);
-
-  const handleTriggerCatAction = useCallback(() => {
-    chrome.runtime
-      .sendMessage({ type: 'shortcut-triggered', action: 'catAction' } satisfies RuntimeMessage)
-      .catch(() => {});
-  }, []);
+  }, [consentLoaded, consented, settings.blockedDomains]);
 
   const handleAgreeConsent = useCallback(() => {
     void grantConsent().then(() => {
@@ -760,11 +595,6 @@ function TabwhiskerShell({
       chrome.runtime.sendMessage({ type: 'close-window' } satisfies RuntimeMessage).catch(() => {});
     }
   }, [isFramed]);
-
-  const clearGuidanceMarks = useCallback(() => {
-    setGuidanceCount(0);
-    chrome.runtime.sendMessage({ type: 'clear-guidance' } satisfies RuntimeMessage).catch(() => {});
-  }, []);
 
   const onTabKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -848,19 +678,6 @@ function TabwhiskerShell({
 
         <span className="gap" />
 
-        {consented && guidanceCount > 0 ? (
-          <button
-            type="button"
-            className="say"
-            data-clear-marks
-            onClick={clearGuidanceMarks}
-            title={t(lang, 'header.clearMarksTitle')}
-            style={{ fontSize: '12.5px', padding: '4px 6px' }}
-          >
-            {t(lang, 'header.clearMarks', { count: guidanceCount })}
-          </button>
-        ) : null}
-
         <button
           type="button"
           className="ico"
@@ -900,20 +717,14 @@ function TabwhiskerShell({
             <ChatTab
               active={tab === 'chat'}
               tabId={tabId}
-              seed={chatSeed}
-              initialState={initialSession.solve}
-              fieldCount={fieldCount}
-              justFilledAll={justFilledAll}
+              initialState={initialSession.chat}
               pageGuard={pageGuard}
               chromeAiNotice={readiness?.notice === 'download-chrome-ai'}
-              onTriggerCatAction={handleTriggerCatAction}
               onDownloadChromeAi={() => {
                 void startChromeAiCheck();
                 selectTab('settings');
               }}
-              onOpenMemory={() => selectTab('memory')}
               onOpenSettings={() => selectTab('settings')}
-              register={register}
             />
           </div>
 

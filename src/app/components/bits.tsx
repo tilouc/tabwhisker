@@ -2,8 +2,6 @@
 
 import { IconChevronRight } from '~/app/components/icons';
 import { t, type UiLanguage } from '~/shared/i18n';
-import { formatUsage, type Price } from '~/shared/pricing';
-import type { Usage } from '~/shared/types';
 
 /** one-line disclosure for optional model reasoning. */
 export function ThinkingDisclosure({
@@ -23,26 +21,5 @@ export function ThinkingDisclosure({
       </summary>
       <p className="thinking-body">{reasoning}</p>
     </details>
-  );
-}
-
-/** quiet usage readout beneath the composer when a reply reported tokens. */
-export function UsageLine({
-  usage,
-  price,
-  model,
-}: {
-  usage: Usage | null;
-  price: Price | null;
-  model: string;
-}): JSX.Element | null {
-  if (!usage) return null;
-  return (
-    <div className="usage-line">
-      <span>{formatUsage(usage, price)}</span>
-      <span className="usage-model" title={model}>
-        {model}
-      </span>
-    </div>
   );
 }

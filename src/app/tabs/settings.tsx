@@ -1,5 +1,5 @@
 // single-column settings matching fenetre.html:
-// the cat, ai (if you want it), look, shortcuts, your data.
+// ai (if you want it), look, shortcuts, your data.
 
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useSettings } from '~/app/state/settings';
@@ -18,7 +18,6 @@ import {
 import { t } from '~/shared/i18n';
 import { MAX_PROFILE_CHARS } from '~/shared/settings';
 import { PROVIDERS, type ProviderId } from '~/shared/types';
-import { CatSettingsSection } from './settings/cat-section';
 import { DataSettingsSection } from './settings/data-section';
 import { LookSettingsSection } from './settings/look-section';
 import { ShortcutsSettingsSection } from './settings/shortcuts-section';
@@ -180,8 +179,6 @@ export function SettingsTab(): JSX.Element {
   return (
     <div className="body" data-settings>
       <div className="col">
-        <CatSettingsSection settings={settings} lang={lang} update={update} />
-
         <section className="set" data-settings-section="ai">
           <h3>{t(lang, 'settings.secAi')}</h3>
 

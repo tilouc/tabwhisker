@@ -3,7 +3,6 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
-  allowSiteForRemember,
   clearMemory,
   coerceMemoryStore,
   deleteMemoryAnswer,
@@ -21,13 +20,6 @@ import {
 export interface MemoryController {
   memory: MemoryStore;
   hydrated: boolean;
-  saveBasics(basics: {
-    firstName?: string;
-    lastName?: string;
-    email?: string;
-    phone?: string;
-    city?: string;
-  }): Promise<void>;
   upsert(input: {
     label: string;
     value: string;
@@ -39,7 +31,6 @@ export interface MemoryController {
   removeAnswer(questionKey: string, answerId: string): Promise<void>;
   removeEntry(questionKey: string): Promise<void>;
   eraseAll(): Promise<void>;
-  allowSite(domain: string): Promise<void>;
 }
 
 export function useMemory(): MemoryController {
@@ -78,40 +69,6 @@ export function useMemory(): MemoryController {
     const saved = await saveMemory(next);
     setMemory(saved);
   }, []);
-
-  const saveBasics = useCallback(
-    async (basics: {
-      firstName?: string;
-      lastName?: string;
-      email?: string;
-      phone?: string;
-      city?: string;
-    }) => {
-      const latest = await loadMemory();
-      let next = latest;
-      const now = Date.now();
-      const pairs: [string, string | undefined][] = [
-        ['first name', basics.firstName],
-        ['last name', basics.lastName],
-        ['email', basics.email],
-        ['phone', basics.phone],
-        ['city', basics.city],
-      ];
-      for (const [label, raw] of pairs) {
-        const val = (raw ?? '').trim();
-        if (val.length < 2) continue;
-        next = upsertMemoryAnswer(next, {
-          label,
-          value: val,
-          personScope: 'self',
-          mode: 'add',
-          now,
-        });
-      }
-      await persist(next);
-    },
-    [persist],
-  );
 
   const upsert = useCallback(
     async (input: {
@@ -152,23 +109,12 @@ export function useMemory(): MemoryController {
     setMemory(empty);
   }, []);
 
-  const allowSite = useCallback(
-    async (domain: string) => {
-      const latest = await loadMemory();
-      const next = allowSiteForRemember(latest, domain);
-      await persist(next);
-    },
-    [persist],
-  );
-
   return {
     memory,
     hydrated,
-    saveBasics,
     upsert,
     removeAnswer,
     removeEntry,
     eraseAll,
-    allowSite,
   };
 }

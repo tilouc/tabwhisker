@@ -3,18 +3,8 @@ import { rehypeHighlightLite } from '~/app/components/highlight';
 import { isStaleWorkerBuild } from '~/shared/build-id';
 import { isUiLanguage, t, UI_LANGUAGES, UI_TRANSLATIONS, type I18nKey } from '~/shared/i18n';
 import {
-  base64Bytes,
-  fitWithin,
-  MAX_EDGE,
-  parseDataUrl,
-  toDataUrl,
-} from '~/shared/image';
-import {
-  describePage,
-  EMPTY_PENDING,
   isFrameMessage,
   isInjectable,
-  queuePending,
   FRAME_CHANNEL,
 } from '~/shared/protocol';
 import {
@@ -49,65 +39,9 @@ import {
   emptyTabSession,
   loadTabSession,
   patchTabSession,
-  pruneTabSession,
   tabSessionStorageKey,
 } from '~/shared/tab-session';
 import { DEFAULT_MODELS } from '~/llm/models';
-
-describe('fitWithin', () => {
-  it('leaves an already small image alone', () => {
-    expect(fitWithin({ width: 800, height: 600 })).toEqual({ width: 800, height: 600 });
-  });
-
-  it('caps the longest edge and keeps the aspect ratio', () => {
-    const wide = fitWithin({ width: 3200, height: 1600 });
-    expect(wide).toEqual({ width: MAX_EDGE, height: MAX_EDGE / 2 });
-
-    const tall = fitWithin({ width: 1000, height: 4000 });
-    expect(tall.height).toBe(MAX_EDGE);
-    expect(tall.width).toBe(Math.round(1000 * (MAX_EDGE / 4000)));
-  });
-
-  it('honours a custom cap', () => {
-    expect(fitWithin({ width: 1000, height: 500 }, 100)).toEqual({ width: 100, height: 50 });
-  });
-
-  it('never rounds a dimension away to zero', () => {
-    expect(fitWithin({ width: 4000, height: 3 }, 100).height).toBe(1);
-  });
-
-  it('survives a zero sized image', () => {
-    expect(fitWithin({ width: 0, height: 0 })).toEqual({ width: 0, height: 0 });
-  });
-});
-
-describe('data urls', () => {
-  it('splits media type from payload', () => {
-    expect(parseDataUrl('data:image/jpeg;base64,AAAA')).toEqual({
-      mediaType: 'image/jpeg',
-      base64: 'AAAA',
-    });
-  });
-
-  it('rejects something that is not a data url', () => {
-    expect(parseDataUrl('https://example.com/a.png')).toBeNull();
-    expect(parseDataUrl('')).toBeNull();
-  });
-
-  it('round trips', () => {
-    const url = toDataUrl('image/png', 'iVBORw0KGgo=');
-    expect(parseDataUrl(url)).toEqual({ mediaType: 'image/png', base64: 'iVBORw0KGgo=' });
-  });
-});
-
-describe('base64Bytes', () => {
-  it('approximates the decoded size', () => {
-    expect(base64Bytes('AAAA')).toBe(3);
-    expect(base64Bytes('AAAAAAAA')).toBe(6);
-    expect(base64Bytes('AA==')).toBe(1);
-    expect(base64Bytes('')).toBe(0);
-  });
-});
 
 describe('isInjectable', () => {
   it('allows ordinary pages', () => {
@@ -148,19 +82,6 @@ describe('isFrameMessage', () => {
   });
 });
 
-describe('describePage', () => {
-  it('prefers the title and falls back to the url', () => {
-    expect(describePage('  a cat page ', 'https://example.com')).toBe('a cat page');
-    expect(describePage('   ', 'https://example.com')).toBe('https://example.com');
-  });
-
-  it('truncates something very long', () => {
-    const label = describePage('x'.repeat(200), 'https://example.com');
-    expect(label).toHaveLength(78);
-    expect(label.endsWith('…')).toBe(true);
-  });
-});
-
 describe('coerceSettings', () => {
   it('returns the defaults for nothing at all (chrome-ai out of the box)', () => {
     expect(DEFAULT_SETTINGS.provider).toBe('chrome-ai');
@@ -173,13 +94,11 @@ describe('coerceSettings', () => {
     const settings = coerceSettings({
       provider: 'google',
       models: { google: 'gemini-4-neon' },
-      effort: 'low',
       replyLanguage: 'french',
       accent: '#1c9c9c',
     });
     expect(settings.provider).toBe('google');
     expect(settings.models.google).toBe('gemini-4-neon');
-    expect(settings.effort).toBe('low');
     expect(settings.replyLanguage).toBe('french');
     expect(settings.accent).toBe('#1c9c9c');
   });
@@ -187,11 +106,9 @@ describe('coerceSettings', () => {
   it('replaces junk rather than passing it through', () => {
     const settings = coerceSettings({
       provider: 'mistral',
-      effort: 'ludicrous',
       models: { anthropic: 42 },
     });
     expect(settings.provider).toBe(DEFAULT_SETTINGS.provider);
-    expect(settings.effort).toBe(DEFAULT_SETTINGS.effort);
     expect(settings.models.anthropic).toBe(DEFAULT_MODELS.anthropic);
   });
 
@@ -227,15 +144,13 @@ describe('coerceSettings', () => {
     expect('activeProfileId' in legacy).toBe(false);
   });
 
-  it('coerces fastModels and customBaseUrl safely', () => {
+  it('coerces customBaseUrl safely', () => {
     const valid = coerceSettings({
       provider: 'custom',
       customBaseUrl: 'https://openrouter.ai/api/v1/',
-      fastModels: { anthropic: ' claude-haiku-5-5 ', openai: '   ', google: 123 },
     });
     expect(valid.provider).toBe('custom');
     expect(valid.customBaseUrl).toBe('https://openrouter.ai/api/v1');
-    expect(valid.fastModels).toEqual({ anthropic: 'claude-haiku-5-5' });
 
     const invalidUrl = coerceSettings({ customBaseUrl: 'javascript:alert(1)' });
     expect(invalidUrl.customBaseUrl).toBe(DEFAULT_SETTINGS.customBaseUrl);
@@ -251,38 +166,30 @@ describe('coerceSettings', () => {
     expect(coerceSettings({ uiLanguage: 42 }).uiLanguage).toBe('en');
   });
 
-  it('coerces autofill settings cleanly and caps aiNotes length', () => {
-    const configured = coerceSettings({
-      autofillMode: 'auto',
-      aiNotes: 'Prefer brief answers',
-    });
-    expect(configured.autofillMode).toBe('auto');
-    expect(configured.aiNotes).toBe('Prefer brief answers');
-
-    const clamped = coerceSettings({
-      autofillMode: 'bogus',
-      aiNotes: 'x'.repeat(MAX_PROFILE_CHARS + 500),
-    });
-    expect(clamped.autofillMode).toBe(DEFAULT_SETTINGS.autofillMode);
-    expect(clamped.aiNotes).toHaveLength(MAX_PROFILE_CHARS);
+  it('caps aiNotes length', () => {
+    expect(coerceSettings({ aiNotes: 'Prefer brief answers' }).aiNotes).toBe('Prefer brief answers');
+    expect(coerceSettings({ aiNotes: 'x'.repeat(MAX_PROFILE_CHARS + 500) }).aiNotes).toHaveLength(
+      MAX_PROFILE_CHARS,
+    );
   });
 
-  it('loads settings saved by the old version without crashing and ignores removed agent keys', async () => {
+  it('ignores and deletes legacy v1.0.0 settings keys after consent without writing before consent', async () => {
     const legacy = {
       provider: 'anthropic',
       models: { anthropic: 'claude-sonnet-4-6' },
       theme: 'light',
       accent: '#2563eb',
       autofillMode: 'suggest',
+      catProactive: false,
+      effort: 'high',
+      fastModels: { openai: 'gpt-5.4-mini' },
+      shortcuts: {
+        toggleWindow: 'Alt+Shift+Q',
+        catAction: 'Alt+C',
+        capture: 'Alt+Shift+S',
+      },
       blockedDomains: ['secret.example.com'],
       agentMode: 'auto',
-      agentPageBorder: true,
-      agentBorderColor: '#8b5cf6',
-      agentHighlightActions: true,
-      agentBlockPrivateIps: true,
-      agentMaxTurns: 50,
-      agentAutoNoticeShown: true,
-      agentCustomInstructions: 'be brief',
       siteRules: { 'example.com': { rule: 'allow', setAt: '2026-01-01T00:00:00Z' } },
     };
 
@@ -291,15 +198,13 @@ describe('coerceSettings', () => {
     expect(coerced.theme).toBe('light');
     expect(coerced.accent).toBe('#2563eb');
     expect(coerced.blockedDomains).toEqual(['secret.example.com']);
+    expect(coerced.shortcuts).toEqual({ toggleWindow: 'Alt+Shift+Q' });
     for (const removedKey of [
+      'autofillMode',
+      'catProactive',
+      'effort',
+      'fastModels',
       'agentMode',
-      'agentPageBorder',
-      'agentBorderColor',
-      'agentHighlightActions',
-      'agentBlockPrivateIps',
-      'agentMaxTurns',
-      'agentAutoNoticeShown',
-      'agentCustomInstructions',
       'siteRules',
     ]) {
       expect(Object.prototype.hasOwnProperty.call(coerced, removedKey), removedKey).toBe(false);
@@ -308,20 +213,47 @@ describe('coerceSettings', () => {
     expect(coerceSettings({ theme: 'neon' }).theme).toBe('dark');
 
     const originalChrome = (globalThis as { chrome?: unknown }).chrome;
+    const setSpy = vi.fn(async () => {});
+    const onChangedListeners: ((changes: Record<string, unknown>, area: string) => void)[] = [];
+    let consented = false;
     (globalThis as { chrome?: unknown }).chrome = {
       storage: {
         local: {
-          get: vi.fn(async () => ({ [SETTINGS_KEY]: legacy })),
-          set: vi.fn(async () => {}),
+          get: vi.fn(async (key: string) =>
+            key === 'consent'
+              ? consented
+                ? { consent: { version: 1, date: '2026-12-27T00:00:00.000Z' } }
+                : {}
+              : { [SETTINGS_KEY]: legacy },
+          ),
+          set: setSpy,
         },
-        onChanged: { addListener: vi.fn() },
+        onChanged: {
+          addListener: (fn: (changes: Record<string, unknown>, area: string) => void) => {
+            onChangedListeners.push(fn);
+          },
+        },
       },
     };
     try {
+      // Before consent: ignores stale keys without writing to storage.
+      const beforeConsent = await loadSettings();
+      expect(beforeConsent.provider).toBe('anthropic');
+      expect(setSpy).not.toHaveBeenCalled();
+
+      // After consent: purges stale keys from chrome.storage.local.
+      consented = true;
+      for (const fn of onChangedListeners) fn({ [SETTINGS_KEY]: {} }, 'local');
       const loaded = await loadSettings();
       expect(loaded.provider).toBe('anthropic');
       expect(loaded.theme).toBe('light');
-      expect('siteRules' in loaded).toBe(false);
+      expect(setSpy).toHaveBeenCalledTimes(1);
+      const written = (setSpy.mock.calls[0] as unknown as [Record<string, Record<string, unknown>>])[0][SETTINGS_KEY]!;
+      expect('autofillMode' in written).toBe(false);
+      expect('catProactive' in written).toBe(false);
+      expect('effort' in written).toBe(false);
+      expect('fastModels' in written).toBe(false);
+      expect(Object.keys((written.shortcuts ?? {}) as Record<string, unknown>)).toEqual(['toggleWindow']);
     } finally {
       (globalThis as { chrome?: unknown }).chrome = originalChrome;
     }
@@ -539,66 +471,6 @@ describe('window size rules: normal, fit, keep', () => {
   });
 });
 
-describe('queuePending', () => {
-  it('keeps work that arrived before the ui was listening', () => {
-    const pending = queuePending(EMPTY_PENDING, { commands: ['capture'] });
-    expect(pending.commands).toEqual(['capture']);
-  });
-
-  it('preserves the order of different commands', () => {
-    let pending = queuePending(EMPTY_PENDING, { commands: ['capture'] });
-    pending = queuePending(pending, { commands: ['cat-action'] });
-    expect(pending.commands).toEqual(['capture', 'cat-action']);
-  });
-
-  it('collapses a shortcut pressed twice in a row into one action', () => {
-    let pending = queuePending(EMPTY_PENDING, { commands: ['cat-action'] });
-    pending = queuePending(pending, { commands: ['cat-action'] });
-    expect(pending.commands).toEqual(['cat-action']);
-  });
-
-  it('allows the same command again once something else came between', () => {
-    let pending = queuePending(EMPTY_PENDING, { commands: ['capture'] });
-    pending = queuePending(pending, { commands: ['cat-action'] });
-    pending = queuePending(pending, { commands: ['capture'] });
-    expect(pending.commands).toEqual(['capture', 'cat-action', 'capture']);
-  });
-
-  it('does not grow without bound', () => {
-    let pending = EMPTY_PENDING;
-    for (let i = 0; i < 20; i += 1) {
-      pending = queuePending(pending, { commands: [i % 2 ? 'cat-action' : 'capture'] });
-    }
-    expect(pending.commands).toHaveLength(4);
-  });
-
-  it('carries a quote and keeps the most recent one', () => {
-    const first = queuePending(EMPTY_PENDING, {
-      quote: { text: 'one', pageTitle: 'a', pageUrl: 'https://a' },
-    });
-    expect(first.quote?.text).toBe('one');
-
-    const second = queuePending(first, {
-      quote: { text: 'two', pageTitle: 'b', pageUrl: 'https://b' },
-    });
-    expect(second.quote?.text).toBe('two');
-  });
-
-  it('keeps an existing quote when only a command is added', () => {
-    const withQuote = queuePending(EMPTY_PENDING, {
-      quote: { text: 'one', pageTitle: 'a', pageUrl: 'https://a' },
-    });
-    expect(queuePending(withQuote, { commands: ['cat-action'] }).quote?.text).toBe('one');
-  });
-
-  it('never mutates what it was given', () => {
-    const before = queuePending(EMPTY_PENDING, { commands: ['capture'] });
-    queuePending(before, { commands: ['cat-action'] });
-    expect(before.commands).toEqual(['capture']);
-    expect(EMPTY_PENDING.commands).toEqual([]);
-  });
-});
-
 describe('scaleByZoom', () => {
   it('divides screen deltas by valid zoom factors and treats 0 or invalid zoom as 1', () => {
     expect(scaleByZoom(120, 2)).toBe(60);
@@ -810,71 +682,51 @@ describe('ui i18n catalog (9 humanized languages)', () => {
   });
 
   it('interpolates variables and falls back to english for unknown locales', () => {
-    expect(t('fr', 'bar.apply', { count: 4 })).toBe('remplir 4');
-    expect(t('ja', 'bar.apply', { count: 2 })).toBe('2件を入力');
+    expect(t('fr', 'memory.countTitle', { count: 4 })).toBe('4 réponses, seulement dans ce navigateur.');
     expect(t('ko', 'tab.settings')).toBe('설정');
     expect(t('zh', 'tab.ask')).toBe('提问');
     expect(t('en', 'tab.ask')).toBe('ask');
     expect(t('en', 'tab.memory')).toBe('memory');
     expect(t('unknown-locale', 'chat.run')).toBe('ask');
     expect(isUiLanguage('xx')).toBe(false);
-    const key: I18nKey = 'settings.uiLanguage';
-    expect(t('es', key)).toBe('idioma de la interfaz');
+    const key: I18nKey = 'settings.languageLabel';
+    expect(t('es', key)).toBe('idioma');
   });
 });
 
 describe('per-tab session persistence', () => {
-  it('coerces malformed payloads safely and bounds image payloads without dropping text', () => {
+  it('coerces malformed payloads safely and drops legacy fields without dropping text', () => {
     expect(coerceTabSession(null)).toEqual(emptyTabSession());
-    expect(coerceTabSession({ tab: 'bogus', solve: { mode: 'invalid' } }).tab).toBe('chat');
+    expect(coerceTabSession({ tab: 'bogus' }).tab).toBe('chat');
     expect(coerceTabSession({ tab: 'solve' }).tab).toBe('chat');
     expect(coerceTabSession({ tab: 'agent' }).tab).toBe('chat');
     expect(tabSessionStorageKey(42)).toBe('tab-session:42');
     expect(tabSessionStorageKey(null)).toBe('tab-session:standalone');
 
-    const bigShot = {
-      dataUrl: `data:image/jpeg;base64,${'A'.repeat(200)}`,
-      base64: 'A'.repeat(200),
-    };
     const state = coerceTabSession({
       tab: 'chat',
-      solve: {
-        entries: [
-          { id: 1, role: 'user', text: 'solve page' },
-          { id: 2, role: 'assistant', text: 'answer 42' },
-        ],
-        answer: 'answer 42',
-        note: 'draft note',
-        mode: 'autofill',
-        activeAutofillScope: 'page',
-        nextActions: ['fix field 2'],
-        hydratedAutofillAt: 12345,
-      },
+      solve: { entries: [{ id: 1, role: 'user', text: 'old solve' }] },
       chat: {
         entries: [
-          { id: 1, role: 'user', text: 'old image msg', shots: [bigShot] },
-          { id: 2, role: 'user', text: 'new image msg', shots: [bigShot] },
+          { id: 1, role: 'user', text: 'hello', modelText: 'ignored page text', shots: [{ dataUrl: 'data:image/jpeg;base64,AA==', base64: 'AA==' }] },
+          { id: 2, role: 'assistant', text: 'world', reasoning: 'brief thought' },
         ],
         draft: 'follow up draft',
       },
     });
 
-    // Budget big enough for exactly one shot: keeps the newest chat entry's image, drops the older one, keeps all text.
-    const pruned = pruneTabSession(state, 500);
-    expect(pruned.tab).toBe('chat');
-    expect(pruned.solve.entries).toHaveLength(2);
-    expect(pruned.solve.note).toBe('draft note');
-    expect(pruned.chat.entries).toHaveLength(2);
-    expect(pruned.chat.entries[0]?.text).toBe('old image msg');
-    expect(pruned.chat.entries[0]?.shots).toHaveLength(0);
-    expect(pruned.chat.entries[1]?.shots).toHaveLength(1);
-    expect(pruned.chat.draft).toBe('follow up draft');
+    expect(state.tab).toBe('chat');
+    expect(state.chat.entries).toEqual([
+      { id: 1, role: 'user', text: 'hello' },
+      { id: 2, role: 'assistant', text: 'world', reasoning: 'brief thought' },
+    ]);
+    expect(state.chat.draft).toBe('follow up draft');
+    expect('solve' in state).toBe(false);
   });
 
-  it('persists, reloads, isolates per tabId, falls back to text-only on quota error, and clears cleanly', async () => {
+  it('persists, reloads, isolates per tabId, and clears cleanly', async () => {
     const originalChrome = (globalThis as { chrome?: unknown }).chrome;
     const backing = new Map<string, unknown>();
-    let failNextLargeSet = false;
     const sessionArea = {
       get: vi.fn(async (keys: string | string[]) => {
         const list = Array.isArray(keys) ? keys : [keys];
@@ -885,10 +737,6 @@ describe('per-tab session persistence', () => {
         return out;
       }),
       set: vi.fn(async (items: Record<string, unknown>) => {
-        if (failNextLargeSet && JSON.stringify(items).length > 500) {
-          failNextLargeSet = false;
-          throw new Error('QUOTA_BYTES exceeded');
-        }
         for (const [k, v] of Object.entries(items)) backing.set(k, v);
       }),
       remove: vi.fn(async (keys: string | string[]) => {
@@ -909,56 +757,29 @@ describe('per-tab session persistence', () => {
     try {
       await patchTabSession(101, {
         tab: 'chat',
-        solve: {
-          entries: [{ id: 1, role: 'user', text: 'solve tab 101' }],
-          answer: 'answer 101',
-          note: 'pending note',
-        },
         chat: {
-          entries: [{ id: 1, role: 'user', text: 'chat tab 101', shots: [] }],
+          entries: [{ id: 1, role: 'user', text: 'chat tab 101' }],
           draft: 'still typing...',
         },
       });
       await patchTabSession(202, {
         tab: 'settings',
-        solve: { note: 'tab 202 note' },
+        chat: { draft: 'tab 202 draft' },
       });
 
       const reloaded101 = await loadTabSession(101);
       const reloaded202 = await loadTabSession(202);
       expect(reloaded101.tab).toBe('chat');
-      expect(reloaded101.solve.answer).toBe('answer 101');
-      expect(reloaded101.solve.note).toBe('pending note');
       expect(reloaded101.chat.entries[0]?.text).toBe('chat tab 101');
       expect(reloaded101.chat.draft).toBe('still typing...');
       expect(reloaded202.tab).toBe('settings');
-      expect(reloaded202.solve.note).toBe('tab 202 note');
+      expect(reloaded202.chat.draft).toBe('tab 202 draft');
       expect(reloaded202.chat.entries).toEqual([]);
-
-      // Quota failure with an image falls back to text-only seamlessly.
-      failNextLargeSet = true;
-      await patchTabSession(101, {
-        chat: {
-          entries: [
-            {
-              id: 2,
-              role: 'user',
-              text: 'text survives quota',
-              shots: [{ dataUrl: `data:image/jpeg;base64,${'B'.repeat(800)}`, base64: 'B'.repeat(800) }],
-            },
-          ],
-        },
-      });
-      const afterQuota = await loadTabSession(101);
-      expect(afterQuota.chat.entries[0]?.text).toBe('text survives quota');
-      expect(afterQuota.chat.entries[0]?.shots).toHaveLength(0);
 
       await clearTabSession(101);
       const afterClear = await loadTabSession(101);
       expect(afterClear.tab).toBe('chat');
-      expect(afterClear.solve.entries).toEqual([]);
       expect(afterClear.chat.entries).toEqual([]);
-      // Tab 202 unaffected by clearing Tab 101
       expect((await loadTabSession(202)).tab).toBe('settings');
     } finally {
       (globalThis as { chrome?: unknown }).chrome = originalChrome;
@@ -1047,16 +868,16 @@ describe('tab session write serialization & clear safety', () => {
     };
 
     try {
-      const p1 = patchTabSession(555, { tab: 'chat', solve: { note: 'first' } });
+      const p1 = patchTabSession(555, { tab: 'chat', chat: { draft: 'first' } });
       await new Promise((r) => setTimeout(r, 0));
-      const p2 = patchTabSession(555, { solve: { note: 'second' } });
+      const p2 = patchTabSession(555, { chat: { draft: 'second' } });
       const clr = clearTabSession(555);
       releaseFirstWrite();
       await Promise.all([p1, p2, clr]);
 
       const reloaded = await loadTabSession(555);
       expect(reloaded.tab).toBe('chat');
-      expect(reloaded.solve.note).toBe('');
+      expect(reloaded.chat.draft).toBe('');
       expect(backing.has(tabSessionStorageKey(555))).toBe(false);
     } finally {
       (globalThis as { chrome?: unknown }).chrome = originalChrome;

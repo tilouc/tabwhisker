@@ -11,7 +11,7 @@ import {
   verifyChromeAi,
 } from '~/llm/chrome-ai';
 import { runStream, verifyKey } from '~/llm/stream';
-import { imagePart, textPart, type Request, type StreamEvent } from '~/shared/types';
+import { textPart, type Request, type StreamEvent } from '~/shared/types';
 
 function sseResponse(chunks: string[], init: ResponseInit = {}): Response {
   const stream = new ReadableStream<Uint8Array>({
@@ -47,7 +47,6 @@ function request(overrides: Partial<Request> = {}): Request {
     apiKey: 'sk-test',
     system: 'be useful.',
     turns: [{ role: 'user', parts: [textPart('hello')] }],
-    effort: 'high',
     maxTokens: 1000,
     ...overrides,
   };
@@ -84,7 +83,7 @@ describe('streamOpenai', () => {
     expect(events[0]).toEqual({ type: 'text', text: 'split' });
   });
 
-  it('sends the key, the model and the images', async () => {
+  it('sends the key, the model and the text messages', async () => {
     const mock = stubFetch(sseResponse(['data: [DONE]\n\n']));
     await collect(
       streamOpenai(
@@ -92,7 +91,7 @@ describe('streamOpenai', () => {
           turns: [
             {
               role: 'user',
-              parts: [{ kind: 'image', mediaType: 'image/jpeg', base64: 'AAAA' }, textPart('what?')],
+              parts: [textPart('what?')],
             },
           ],
         }),
@@ -103,7 +102,7 @@ describe('streamOpenai', () => {
     expect(url).toBe('https://api.openai.com/v1/chat/completions');
     expect((init.headers as Record<string, string>).authorization).toBe('Bearer sk-test');
     const body = JSON.parse(init.body as string) as { messages: { content: unknown }[] };
-    expect(JSON.stringify(body.messages)).toContain('data:image/jpeg;base64,AAAA');
+    expect(JSON.stringify(body.messages)).toContain('what?');
   });
 
   it('reports an http failure as an error event, not a throw', async () => {
@@ -398,7 +397,6 @@ describe('runStream', () => {
         apiKey: '',
         system: '',
         turns: [{ role: 'user', parts: [{ kind: 'text', text: 'hi' }] }],
-        effort: 'low',
         maxTokens: 100,
       })) {
         if (ev.type === 'error') events.push(ev.message);
@@ -407,78 +405,6 @@ describe('runStream', () => {
       expect(events[0]).toMatch(/unavailable/i);
       expect(events[0]).not.toContain('chrome://');
       expect(events[0]!.toLowerCase()).not.toContain('flags');
-    } finally {
-      delete g.LanguageModel;
-    }
-  });
-
-  it('sends multimodal image blobs to Chrome AI when supported and falls back to text-only otherwise', async () => {
-    const createCalls: Record<string, unknown>[] = [];
-    let capturedPromptInput: unknown = null;
-
-    const multimodalModel = {
-      availability: async () => 'available',
-      create: async (opts: Record<string, unknown>) => {
-        createCalls.push(opts);
-        return {
-          promptStreaming: (input: unknown) => {
-            capturedPromptInput = input;
-            return (async function* () {
-              yield 'saw image';
-            })();
-          },
-          destroy: () => {},
-        };
-      },
-    };
-
-    const g = globalThis as Record<string, unknown>;
-    g.LanguageModel = multimodalModel;
-    try {
-      const tinyPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
-      const events = await collect(
-        runStream(
-          request({
-            provider: 'chrome-ai',
-            model: 'gemini-nano',
-            apiKey: '',
-            turns: [{ role: 'user', parts: [imagePart(tinyPng, 'image/png'), textPart('describe')] }],
-          }),
-        ),
-      );
-      expect(events.some((e) => e.type === 'text' && e.text === 'saw image')).toBe(true);
-      expect(createCalls[0]?.expectedInputs).toEqual([{ type: 'text' }, { type: 'image' }]);
-      const promptArray = capturedPromptInput as { role: string; content: { type: string; value: unknown }[] }[];
-      expect(Array.isArray(promptArray)).toBe(true);
-      expect(promptArray[0]?.content.some((p) => p.type === 'image' && p.value instanceof Blob)).toBe(true);
-
-      // Text-only browser build: availability({ expectedInputs }) reports 'unavailable'
-      g.LanguageModel = {
-        availability: async (opts?: Record<string, unknown>) =>
-          opts?.expectedInputs ? 'unavailable' : 'available',
-        create: async () => ({
-          promptStreaming: (input: unknown) => {
-            capturedPromptInput = input;
-            return (async function* () {
-              yield 'text fallback ok';
-            })();
-          },
-          destroy: () => {},
-        }),
-      };
-      const fallbackEvents = await collect(
-        runStream(
-          request({
-            provider: 'chrome-ai',
-            model: 'gemini-nano',
-            apiKey: '',
-            turns: [{ role: 'user', parts: [imagePart(tinyPng, 'image/png'), textPart('describe')] }],
-          }),
-        ),
-      );
-      expect(fallbackEvents.some((e) => e.type === 'text' && e.text === 'text fallback ok')).toBe(true);
-      expect(typeof capturedPromptInput).toBe('string');
-      expect(String(capturedPromptInput)).toContain('describe');
     } finally {
       delete g.LanguageModel;
     }

@@ -1,12 +1,12 @@
 // google (gemini), over plain fetch to streamGenerateContent with ?alt=sse.
-// images go inline as base64, and the assistant role is called `model` here.
+// the assistant role is called `model` here.
 
 import { appendRetryAfterHint, describeHttpError, readErrorBody, readSse } from './sse';
 import type { Request, StreamEvent, Turn, Usage } from '~/shared/types';
 
 export const GOOGLE_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
-type GooglePart = { text: string } | { inlineData: { mimeType: string; data: string } };
+type GooglePart = { text: string };
 
 export interface GoogleContent {
   role: 'user' | 'model';
@@ -19,11 +19,7 @@ export function toContents(turns: Turn[]): GoogleContent[] {
     const role: 'user' | 'model' = turn.role === 'assistant' ? 'model' : 'user';
     const parts: GooglePart[] = [];
     for (const part of turn.parts) {
-      if (part.kind === 'text') {
-        if (part.text.length > 0) parts.push({ text: part.text });
-      } else {
-        parts.push({ inlineData: { mimeType: part.mediaType, data: part.base64 } });
-      }
+      if (part.text.length > 0) parts.push({ text: part.text });
     }
     const safeParts: GooglePart[] = parts.length ? parts : [{ text: ' ' }];
     const prev = merged[merged.length - 1];

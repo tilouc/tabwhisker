@@ -143,27 +143,9 @@ export function isLocalBaseUrl(raw: string | undefined): boolean {
   }
 }
 
-/**
- * only anthropic exposes a reasoning-effort dial in this extension, so the
- * control is hidden for the other two rather than shown doing nothing.
- */
-export function supportsEffort(provider: ProviderId): boolean {
-  return provider === 'anthropic';
-}
-
 export function modelFor(models: Partial<Record<ProviderId, string>>, provider: ProviderId): string {
   const chosen = models[provider]?.trim();
   return chosen || DEFAULT_MODELS[provider];
-}
-
-/** resolves the optional fast/cheap model for autofill & refine, falling back to the main model. */
-export function fastModelFor(
-  models: Partial<Record<ProviderId, string>>,
-  fastModels: Partial<Record<ProviderId, string>> | undefined,
-  provider: ProviderId,
-): string {
-  const chosen = fastModels?.[provider]?.trim();
-  return chosen || modelFor(models, provider);
 }
 
 export function keyFor(keys: Partial<Record<ProviderId, string>>, provider: ProviderId): string {

@@ -82,11 +82,6 @@ body,
   overflow: hidden;
 }
 
-.win.dragging-files {
-  outline: 2px solid var(--accent);
-  outline-offset: -2px;
-}
-
 .win h2 {
   font: 700 27px/1.12 var(--font-bric);
   letter-spacing: -0.02em;
@@ -423,26 +418,6 @@ body,
 
 .here .soft {
   max-width: 36ch;
-}
-
-.here .basics-form {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-  width: 100%;
-  margin-top: 4px;
-}
-
-.here .basics-form .span-2 {
-  grid-column: span 2;
-}
-
-.here .basics-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px;
-  margin-top: 4px;
 }
 
 .thread-top {
@@ -815,72 +790,6 @@ body,
   overflow-y: auto;
 }
 
-.fill-summary {
-  padding: 6px 0 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.fill-summary-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 10px;
-}
-
-.fill-summary-text {
-  flex: 1 1 150px;
-  min-width: 0;
-  font-size: 14px;
-  overflow-wrap: anywhere;
-}
-
-.fill-summary-text.ok {
-  color: var(--ok);
-}
-
-.fill-summary-text.bad {
-  color: var(--bad);
-}
-
-.fill-summary-text.info {
-  color: var(--ink2);
-}
-
-.fill-fields {
-  margin: 2px 0 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-}
-
-.fill-fields li {
-  font-size: 13.5px;
-  line-height: 1.4;
-  color: var(--ink);
-  padding: 7px 0;
-  border-bottom: 1px solid var(--line);
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.fill-fields li:last-child {
-  border-bottom: 0;
-  color: var(--ink2);
-}
-
-/* attachments above the composer */
-.attachments {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 10px;
-}
-
 .chip {
   display: inline-flex;
   align-items: center;
@@ -926,122 +835,6 @@ body,
   height: 13px;
 }
 
-.shot-strip {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 8px;
-  overflow-x: auto;
-  margin-bottom: 8px;
-  padding-bottom: 2px;
-}
-
-.shot-item {
-  position: relative;
-  width: 68px;
-  height: 46px;
-  flex: none;
-  border-radius: 8px;
-  border: 1px solid var(--edge);
-  overflow: hidden;
-  background: var(--well);
-}
-
-.shot-open {
-  display: block;
-  width: 100%;
-  height: 100%;
-  border: 0;
-  padding: 0;
-  background: none;
-  cursor: zoom-in;
-}
-
-.shot-open img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: top left;
-}
-
-.shot-remove {
-  position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 24px;
-  height: 24px;
-  border: 0;
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--ink);
-  cursor: pointer;
-  display: grid;
-  place-items: center;
-  padding: 0;
-}
-
-.shot-remove:hover {
-  color: var(--bad);
-}
-
-.shot-remove svg {
-  width: 12px;
-  height: 12px;
-}
-
-.shot-num {
-  position: absolute;
-  bottom: 2px;
-  left: 3px;
-  background: var(--bg);
-  color: var(--ink);
-  border-radius: 5px;
-  padding: 1px 5px;
-  font: 600 12.5px/1 var(--font-host);
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
-
-.shot-count {
-  font: 550 12.5px/1 var(--font-host);
-  color: var(--ink2);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.lightbox {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: grid;
-  place-items: center;
-  padding: 14px;
-  background: color-mix(in srgb, var(--well) 92%, transparent);
-}
-
-.lightbox-inner {
-  position: relative;
-  max-width: 100%;
-  max-height: 100%;
-}
-
-.lightbox-inner img {
-  display: block;
-  max-width: calc(100vw - 28px);
-  max-height: calc(100vh - 28px);
-  border-radius: 12px;
-  border: 1px solid var(--edge);
-  object-fit: contain;
-  cursor: zoom-out;
-}
-
-.lightbox-close {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-}
-
 /* the composer is a field, so the cat sits on it. same drawing, same place as on a page */
 .box {
   background: var(--well);
@@ -1050,10 +843,6 @@ body,
   padding: 12px 10px 10px 14px;
   position: relative;
   z-index: 1;
-}
-
-.box.menu-open {
-  z-index: 5;
 }
 
 .box:focus-within {
@@ -1098,178 +887,6 @@ body,
 
 .tools > .key {
   margin-left: auto;
-}
-
-.tools-anchor {
-  position: static;
-  display: inline-flex;
-  align-items: center;
-}
-
-.tools-count {
-  margin-left: 2px;
-  font: 600 12.5px/1 var(--font-host);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink);
-}
-
-/* + menu: raised sheet, radius 12, rows 36px, opens from its key in 120ms */
-.menu {
-  position: absolute;
-  bottom: calc(100% + 12px);
-  left: -15px;
-  z-index: 30;
-  width: min(260px, calc(100vw - 24px));
-  background: var(--raise);
-  border: 1px solid var(--edge);
-  border-radius: 12px;
-  padding: 5px;
-  box-shadow: 0 12px 30px -10px #00141a70, 0 2px 8px #00141a24;
-  transform-origin: 76px bottom;
-  opacity: 0;
-  transform: translateY(6px) scale(0.96);
-  visibility: hidden;
-  pointer-events: none;
-  transition: opacity 100ms ease-in, transform 100ms ease-in, visibility 0ms linear 100ms;
-}
-
-.menu[data-open='true'] {
-  opacity: 1;
-  transform: translateY(0) scale(1);
-  visibility: visible;
-  pointer-events: auto;
-  transition:
-    opacity 120ms cubic-bezier(0.22, 1, 0.36, 1),
-    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
-    visibility 0ms linear 0ms;
-}
-
-.menu-row {
-  width: 100%;
-  min-height: 36px;
-  padding: 0 10px;
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  border: 0;
-  background: none;
-  color: var(--ink);
-  font: 550 14px/1 var(--font-host);
-  border-radius: 8px;
-  cursor: pointer;
-  text-align: left;
-}
-
-.menu-row:hover:not(:disabled) {
-  background: var(--line);
-}
-
-.menu-row:disabled {
-  opacity: 0.45;
-  cursor: default;
-  pointer-events: none;
-}
-
-.menu-row svg {
-  width: 16px;
-  height: 16px;
-  color: var(--ink2);
-  flex: none;
-}
-
-.menu-row-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.menu-row-meta {
-  font: 550 12.5px/1 var(--font-host);
-  color: var(--ink2);
-  font-variant-numeric: tabular-nums;
-  flex: none;
-}
-
-.tab-list-sub {
-  margin-top: 4px;
-  padding-top: 4px;
-  border-top: 1px solid var(--line);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 180px;
-  overflow-y: auto;
-}
-
-.tab-sub-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 0 4px 0 8px;
-  font-size: 12.5px;
-  color: var(--ink2);
-}
-
-.tab-sub-btn {
-  width: 100%;
-  border: 0;
-  background: none;
-  color: var(--ink);
-  text-align: left;
-  padding: 6px 8px;
-  border-radius: 8px;
-  cursor: pointer;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.tab-sub-btn:hover:not(:disabled) {
-  background: var(--line);
-}
-
-.tab-sub-btn:disabled {
-  opacity: 0.55;
-  cursor: default;
-}
-
-.tab-sub-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font: 550 13.5px/1.25 var(--font-host);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tab-sub-host {
-  font-size: 12.5px;
-  color: var(--ink2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.usage-line {
-  display: flex;
-  align-items: baseline;
-  gap: 10px;
-  margin-top: 8px;
-  padding: 0 4px;
-  font: 500 12.5px/1.3 var(--font-host);
-  font-variant-numeric: tabular-nums;
-  color: var(--ink2);
-}
-
-.usage-model {
-  margin-left: auto;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-width: 50%;
 }
 
 .puss {
@@ -1465,36 +1082,6 @@ body,
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
-}
-
-.mem-ignored h3 {
-  margin-bottom: 6px;
-}
-
-.mem-ignored-list {
-  display: flex;
-  flex-direction: column;
-}
-
-.mem-ignored-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 0;
-  border-bottom: 1px solid var(--line);
-}
-
-.mem-ignored-row:last-child {
-  border-bottom: 0;
-}
-
-.mem-ignored-row span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  overflow-wrap: anywhere;
 }
 
 .tabular {

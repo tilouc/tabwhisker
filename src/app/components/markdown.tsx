@@ -121,47 +121,6 @@ function flattenReactText(node: ReactNode): string {
 
 export { toCsv };
 
-function RemoteImage({
-  src,
-  alt,
-  lang,
-}: {
-  src?: string;
-  alt?: string;
-  lang: UiLanguage;
-}): JSX.Element {
-  const [loaded, setLoaded] = useState(false);
-  const safe = safeMarkdownHref(src);
-  const host = safe ? linkHost(safe) : null;
-  if (!safe || !host) {
-    return <span className="soft" style={{ fontSize: '12.5px' }}>{t(lang, 'md.imageBlocked')}</span>;
-  }
-  if (!loaded) {
-    return (
-      <button
-        type="button"
-        data-remote-image
-        onClick={() => setLoaded(true)}
-        className="key sm"
-        style={{ margin: '6px 0' }}
-        title={t(lang, 'md.showImageTitle', { host })}
-      >
-        <span>{t(lang, 'md.showImage', { host })}</span>
-        {alt ? <small>{alt}</small> : null}
-      </button>
-    );
-  }
-  return (
-    <img
-      src={safe}
-      alt={alt ?? ''}
-      referrerPolicy="no-referrer"
-      loading="lazy"
-      style={{ maxHeight: '260px', maxWidth: '100%', borderRadius: '10px', margin: '8px 0' }}
-    />
-  );
-}
-
 function TableBlock({
   children,
   lang,
@@ -249,7 +208,7 @@ function markdownComponentsFor(lang: UiLanguage): Components {
   const map: Components = {
     pre: ({ children: inner }) => <CodeBlock lang={lang}>{inner}</CodeBlock>,
     table: ({ children: inner }) => <TableBlock lang={lang}>{inner}</TableBlock>,
-    img: ({ src, alt }) => <RemoteImage src={src} alt={alt} lang={lang} />,
+    img: ({ alt }) => (alt ? <>{alt}</> : null),
     a: ({ children: inner, href }) => {
       const safe = safeMarkdownHref(href);
       if (!safe) {

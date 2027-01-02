@@ -2,7 +2,6 @@
   "manifest_version": 3,
   "name": "tabwhisker",
   "version": "1.0.0",
-  "default_locale": "en",
   "description": "one key for the boring part of websites: a cat fills your forms and rejects cookie banners. your answers stay in your browser.",
   "minimum_chrome_version": "120",
   "icons": {
@@ -27,8 +26,7 @@
   "permissions": [
     "activeTab",
     "scripting",
-    "storage",
-    "contextMenus"
+    "storage"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -68,16 +66,6 @@
         "mac": "Alt+Shift+W"
       },
       "description": "show / hide tabwhisker"
-    },
-    "capture": {
-      "description": "capture this tab"
-    },
-    "cat-action": {
-      "suggested_key": {
-        "default": "Alt+C",
-        "mac": "Alt+C"
-      },
-      "description": "let the cat act on this page"
     }
   }
 }

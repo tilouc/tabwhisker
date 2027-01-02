@@ -57,13 +57,11 @@ export function capabilitiesFor(model: string): ModelCapabilities {
 
 export const FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 
-type AnthropicContentBlock =
-  | { type: 'text'; text: string; cache_control?: { type: 'ephemeral' } }
-  | {
-      type: 'image';
-      source: { type: 'base64'; media_type: 'image/jpeg' | 'image/png' | 'image/webp'; data: string };
-      cache_control?: { type: 'ephemeral' };
-    };
+type AnthropicContentBlock = {
+  type: 'text';
+  text: string;
+  cache_control?: { type: 'ephemeral' };
+};
 
 export interface AnthropicMessageParam {
   role: 'user' | 'assistant';
@@ -80,15 +78,8 @@ interface RawAnthropicUsage {
 function toContent(turn: Turn): AnthropicContentBlock[] {
   const blocks: AnthropicContentBlock[] = [];
   for (const part of turn.parts) {
-    if (part.kind === 'text') {
-      if (part.text.length > 0) {
-        blocks.push({ type: 'text', text: part.text });
-      }
-    } else {
-      blocks.push({
-        type: 'image',
-        source: { type: 'base64', media_type: part.mediaType, data: part.base64 },
-      });
+    if (part.text.length > 0) {
+      blocks.push({ type: 'text', text: part.text });
     }
   }
   return blocks.length ? blocks : [{ type: 'text', text: ' ' }];
@@ -176,7 +167,8 @@ export function buildParams(request: Request): Record<string, unknown> {
     params.thinking = { type: 'adaptive', display: 'summarized' };
   }
   if (capabilities.effort) {
-    const outputConfig: Record<string, unknown> = { effort: request.effort };
+    // fixed to `low` so Anthropic does not default to slow `high` effort.
+    const outputConfig: Record<string, unknown> = { effort: 'low' };
     if (request.jsonSchema) {
       outputConfig.format = {
         type: 'json_schema',
